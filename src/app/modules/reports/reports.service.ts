@@ -10,8 +10,20 @@ import { randomUUID } from "crypto";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { reportAssignedQueue } from "../../../queue/email.queue";
 const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
-  payload.reportedBy = user.id;
-  const report = await Reports.create(payload);
+  const [trip, reportedUser] = await Promise.all([
+    Booking.exists({ _id: payload.tripId }),
+    User.exists({ _id: payload.userId }),
+  ]);
+  if (!trip) throw new ApiError(StatusCodes.NOT_FOUND, "Trip not found");
+  if (!reportedUser) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Reported user not found");
+  }
+
+  const report = await Reports.create({
+    ...payload,
+    reason: String(payload.reason).trim(),
+    reportedBy: user.id,
+  });
   if (!report) {
     throw new ApiError(
       StatusCodes.INTERNAL_SERVER_ERROR,

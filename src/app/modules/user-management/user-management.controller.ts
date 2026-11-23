@@ -8,13 +8,13 @@ const createUserManagement = catchAsync(async (req: Request, res: Response) => {
   const result = await UserManagementServices.createUserManagement(req.body);
   sendResponse(res, {
     success: true,
-    statusCode: StatusCodes.OK,
-    message: "User management created successfully",
+    statusCode: StatusCodes.CREATED,
+    message: result.credentialsEmailSent
+      ? "Rider created and verified. Login details were emailed to the rider."
+      : "Rider created and verified, but the login email could not be sent.",
     data: result,
   });
 });
-
-
 
 export const UserManagementController = {
   createUserManagement,

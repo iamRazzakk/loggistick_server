@@ -104,19 +104,31 @@ const pendingTripsFromDB = async (query: Record<string, any>) => {
 
 // admin dashboard
 const getAdminDashboardOverviewFromDB = async () => {
-  // total vehicles, total Driver, total Trip (This month), total Revenue
+  // Totals: vehicles, drivers. Monthly (current calendar month, server
+  // time zone): trips and revenue.
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  // serviceDate is stored as a "YYYY-MM-DD" string, so match its month prefix
+  // (a Date here would be cast to text and never match).
+  const monthPrefix = format(now, "yyyy-MM");
+
   const [totalVehicles, totalDrivers, totalTrips, totalRevenue] =
     await Promise.all([
       Vehicle.countDocuments(),
       User.countDocuments({ role: USER_ROLES.DRIVER }),
       Booking.countDocuments({
-        serviceDate: {
-          $gte: new Date(new Date().setMonth(new Date().getMonth() - 1)),
-        },
+        serviceDate: { $regex: `^${monthPrefix}` },
+        bookingStatus: { $ne: "cancelled" },
       }),
-
+      // A payment becomes "paid" by an update, so updatedAt is when it was paid.
       Payment.aggregate([
-        { $match: { paymentStatus: "paid" } },
+        {
+          $match: {
+            paymentStatus: "paid",
+            updatedAt: { $gte: monthStart, $lt: nextMonthStart },
+          },
+        },
         { $group: { _id: null, totalRevenue: { $sum: "$price" } } },
       ]).then((result) => result[0]?.totalRevenue ?? 0),
     ]);

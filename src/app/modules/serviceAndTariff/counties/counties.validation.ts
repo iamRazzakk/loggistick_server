@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { AppointmentType } from "../../../../enums/AppointmentType";
 import { checkValidID } from "../../../../shared/checkValidID";
 import { bracketError } from "../../booking/pricing/tripPricing";
 
@@ -85,18 +84,14 @@ const geofenceSchema = z.object({
   isActive: z.boolean().optional().default(true),
 });
 
-const TRIP_REASON_NAMES = Object.values(AppointmentType) as [
-  AppointmentType,
-  ...AppointmentType[],
-];
-
 const tripReasonSchema = z.object({
-  // Must match a booking trip reason, otherwise riders could never book it.
-  name: z.enum(TRIP_REASON_NAMES, {
-    errorMap: (_issue, ctx) => ({
-      message: `Trip reason "${String(ctx.data)}" is not valid. Use one of: ${TRIP_REASON_NAMES.join(", ")}`,
-    }),
-  }),
+  // Free text: the funding source defines its own trip reasons, and bookings
+  // under it must use one of these names (see booking contract rules).
+  name: z
+    .string({ required_error: "Trip reason name is required" })
+    .trim()
+    .min(1, "Trip reason name is required")
+    .max(100, "Trip reason must be 100 characters or fewer"),
   inside: z.enum(["allowed", "blocked"]).default("allowed"),
   outside: z.enum(["allowed", "blocked"]).default("allowed"),
   maxMiles: z.coerce.number().min(0).nullable().optional(),
@@ -218,7 +213,23 @@ const countyBodyBaseSchema = z.object({
       companionsAllowed: z.boolean().optional(),
       maximumCompanions: z.coerce.number().min(0).optional(),
       companionCharge: z.coerce.number().min(0).optional(),
-      tripReasons: z.array(tripReasonSchema).optional(),
+      tripReasons: z
+        .array(tripReasonSchema)
+        .superRefine((reasons, ctx) => {
+          const seen = new Set<string>();
+          reasons.forEach((reason, index) => {
+            const key = reason.name.trim().toLowerCase();
+            if (seen.has(key)) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: [index, "name"],
+                message: `Trip reason "${reason.name.trim()}" is listed more than once`,
+              });
+            }
+            seen.add(key);
+          });
+        })
+        .optional(),
     })
     .optional(),
   reporting: z
@@ -226,10 +237,7 @@ const countyBodyBaseSchema = z.object({
       templateName: z.string().optional(),
       columns: z.array(z.string()).optional(),
       complaintResponseDeadlineHours: z.coerce.number().min(0).optional(),
-      safetyIncidentReportingDeadlineHours: z.coerce
-        .number()
-        .min(0)
-        .optional(),
+      safetyIncidentReportingDeadlineHours: z.coerce.number().min(0).optional(),
     })
     .optional(),
   effectiveFrom: z
@@ -269,7 +277,9 @@ const addRateCardIssues = (
   if (card.priceMethod === "mileage_based") {
     const brackets = card.mileage_brackets;
     const legacy = card.mileage_based_price;
-    const hasLegacy = Array.isArray(legacy) ? legacy.length > 0 : legacy != null;
+    const hasLegacy = Array.isArray(legacy)
+      ? legacy.length > 0
+      : legacy != null;
     if ((!brackets || brackets.length === 0) && !hasLegacy) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

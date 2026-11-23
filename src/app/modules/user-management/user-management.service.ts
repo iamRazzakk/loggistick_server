@@ -4,39 +4,88 @@ import { IUser } from "../user/user.interface";
 import { User } from "../user/user.model";
 import { USER_ROLES } from "../../../enums/user";
 import crypto from "crypto";
+import { Types } from "mongoose";
 import { generateDateOfBirth } from "../../../util/generateDateOfBirth";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { emailHelper } from "../../../helpers/emailHelper";
+import { errorLogger } from "../../../shared/logger";
 
 const generateLoggPassword = () => {
   const randomValue = crypto.randomInt(100000, 1000000);
   return `logg${randomValue}`;
 };
 
-const createUserManagement = async (payload: IUser) => {
-  const user = await User.findOne({ email: payload.email });
-  if (user) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "User already exists");
+type CreateRiderInput = {
+  firstName: string;
+  middleName?: string;
+  lastName: string;
+  email: string;
+  contact: string;
+  dateOfBirth?: string;
+  authorizationID?: string;
+  location?: string;
+  county?: string;
+};
+
+/**
+ * Admin/dispatcher creates a rider account (role USER).
+ * The account is verified immediately and the login credentials are emailed
+ * to the rider. Only whitelisted fields are taken from the request so the
+ * caller cannot set role, ban state, driver data, etc.
+ */
+const createUserManagement = async (input: CreateRiderInput) => {
+  const email = input.email.trim().toLowerCase();
+  const existing = await User.findOne({ email });
+  if (existing) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "A user with this email already exists",
+    );
   }
 
   const generatedPassword = generateLoggPassword();
-  payload.role = USER_ROLES.USER;
-  payload.dateOfBirth = generateDateOfBirth();
-  payload.password = generatedPassword;
-  payload.verified = true;
+  const payload: Partial<IUser> = {
+    firstName: input.firstName.trim(),
+    lastName: input.lastName.trim(),
+    email,
+    contact: input.contact,
+    role: USER_ROLES.USER,
+    password: generatedPassword,
+    verified: true,
+    dateOfBirth: input.dateOfBirth
+      ? new Date(input.dateOfBirth)
+      : generateDateOfBirth(),
+  };
+  if (input.middleName?.trim()) payload.middleName = input.middleName.trim();
+  if (input.authorizationID?.trim())
+    payload.authorizationID = input.authorizationID.trim();
+  if (input.location?.trim()) payload.location = input.location.trim();
+  if (input.county) payload.county = new Types.ObjectId(input.county);
 
   const result = await User.create(payload);
 
   const name =
     `${result.firstName} ${result.middleName ? result.middleName + " " : ""}${result.lastName}`.trim();
-  const credentialsEmail = emailTemplate.userCredentials({
-    name,
-    email: result.email,
-    password: generatedPassword,
-  });
-  await emailHelper.sendEmail(credentialsEmail);
 
-  return result;
+  // The account already exists at this point; a mail-queue failure must not
+  // turn a successful creation into an error response.
+  let credentialsEmailSent = true;
+  try {
+    const credentialsEmail = emailTemplate.userCredentials({
+      name,
+      email: result.email,
+      password: generatedPassword,
+    });
+    await emailHelper.sendEmail(credentialsEmail);
+  } catch (error) {
+    credentialsEmailSent = false;
+    errorLogger.error("Failed to queue rider credentials email", error);
+  }
+
+  const rider = result.toObject();
+  delete (rider as Partial<IUser>).password;
+
+  return { ...rider, credentialsEmailSent };
 };
 
 export const UserManagementServices = {

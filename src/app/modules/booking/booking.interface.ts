@@ -1,5 +1,4 @@
 import { Model, Types } from "mongoose";
-import { AppointmentType } from "../../../enums/AppointmentType";
 import { BookingStatus } from "../../../enums/BookingStatus";
 import { ChargeOutcome, PricedLeg } from "./pricing/tripPricing";
 
@@ -12,7 +11,7 @@ export type IBooking = {
   tripNote?: string;
   internalPrivateNote?: string;
   tripType: "one-way" | "round-trip";
-  tripReason: AppointmentType;
+  tripReason: string;
   passengerSeats: number;
   /** Payer org for this trip (County.payersId / booking create). */
   payerSource?: Types.ObjectId;
@@ -72,6 +71,7 @@ export type IBooking = {
   cancelledBy?: Types.ObjectId;
   driverArrivedAt?: string;
   driverPicupAt?: string;
+  driverDropOffAt?: string;
   noShowReason?: string;
   noShowAt?: string;
   noShowBy?: Types.ObjectId;

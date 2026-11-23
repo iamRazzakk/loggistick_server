@@ -24,6 +24,7 @@ export type TripHistoryBooking = {
   returnTime?: string;
   driverArrivedAt?: string;
   driverPicupAt?: string;
+  driverDropOffAt?: string;
   recurringBooking?: boolean;
   selectedDate?: string | string[];
   endDate?: string;
@@ -198,6 +199,12 @@ const COLUMNS: TripColumn[] = [
     key: "driverPicupAt",
     width: 22,
     pick: (booking) => text(booking.driverPicupAt),
+  },
+  {
+    header: "Driver Drop-off At",
+    key: "driverDropOffAt",
+    width: 22,
+    pick: (booking) => text(booking.driverDropOffAt),
   },
   {
     header: "Recurring",

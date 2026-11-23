@@ -1,16 +1,10 @@
 import { z } from "zod";
 import { checkValidID } from "../../../shared/checkValidID";
-import { AppointmentType } from "../../../enums/AppointmentType";
 import { WEEKDAYS } from "./booking.constant";
 import { BOOKING_STATUSES } from "./booking.constant";
 import { pickupAppointmentError } from "../appApi/apiBooking/booking.helper";
 
 const TRIP_TYPES = ["one-way", "round-trip"] as const;
-
-const APPOINTMENT_TYPES = Object.values(AppointmentType) as [
-  AppointmentType,
-  ...AppointmentType[],
-];
 
 const bookingBodySchema = z.object({
   userId: checkValidID("Valid userId is required").optional(),
@@ -35,9 +29,12 @@ const bookingBodySchema = z.object({
   tripType: z.enum(TRIP_TYPES, {
     required_error: "Trip type is required",
   }),
-  tripReason: z.enum(APPOINTMENT_TYPES, {
-    required_error: "Trip reason is required",
-  }),
+  // Free text: each funding source defines its own trip reasons.
+  tripReason: z
+    .string({ required_error: "Trip reason is required" })
+    .trim()
+    .min(1, "Trip reason is required")
+    .max(100, "Trip reason must be 100 characters or fewer"),
   passengerSeats: z
     .number({ required_error: "Passenger seats is required" })
     .int()
@@ -112,20 +109,37 @@ const createBookingZodSchema = z.object({
   body: bookingBodySchema.superRefine(bookingBodyRefine),
 });
 
+// Trip timestamps staff can correct by hand ("" clears the value).
+const tripTimestamp = z
+  .string()
+  .trim()
+  .regex(
+    /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?)?$/,
+    "Use the format YYYY-MM-DD HH:mm:ss",
+  )
+  .optional();
+
 const updateBookingZodSchema = z.object({
-  body: bookingBodySchema.partial().superRefine((data, ctx) => {
-    if (!data.pickupTime || !data.appointmentTime) return;
-    const timeError = pickupAppointmentError(
-      data.pickupTime,
-      data.appointmentTime,
-    );
-    if (!timeError) return;
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["pickupTime"],
-      message: timeError,
-    });
-  }),
+  body: bookingBodySchema
+    .partial()
+    .extend({
+      driverArrivedAt: tripTimestamp,
+      driverPicupAt: tripTimestamp,
+      driverDropOffAt: tripTimestamp,
+    })
+    .superRefine((data, ctx) => {
+      if (!data.pickupTime || !data.appointmentTime) return;
+      const timeError = pickupAppointmentError(
+        data.pickupTime,
+        data.appointmentTime,
+      );
+      if (!timeError) return;
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["pickupTime"],
+        message: timeError,
+      });
+    }),
 });
 
 const bulkAssignZodSchema = z.object({

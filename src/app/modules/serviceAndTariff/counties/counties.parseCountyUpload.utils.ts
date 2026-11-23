@@ -159,13 +159,19 @@ export const parseCountyUpload = (
     );
 
     const files = req.files as
-      | Record<string, Express.Multer.File[]>
-      | undefined;
+      Record<string, Express.Multer.File[]> | undefined;
     const uploadedFile = files?.file?.[0] || files?.doc?.[0];
 
     if (uploadedFile) {
       assertJsonUpload(uploadedFile.originalname || uploadedFile.path);
-      const fileContent = fs.readFileSync(uploadedFile.path, "utf-8");
+      let fileContent: string;
+      try {
+        fileContent = fs.readFileSync(uploadedFile.path, "utf-8");
+      } finally {
+        // The geometry is stored in the county document; the raw upload
+        // (often 5–30 MB) is not needed afterwards.
+        fs.promises.unlink(uploadedFile.path).catch(() => undefined);
+      }
       let geoJson: unknown;
       try {
         geoJson = JSON.parse(fileContent);
@@ -202,7 +208,10 @@ export const parseCountyUpload = (
         additionalMileRate?: number;
         brackets?: Array<{ from: number; to?: number | null; amount: number }>;
       };
-      if (req.body.priceMethod === "flat_rate" && req.body.flat_rate_price == null) {
+      if (
+        req.body.priceMethod === "flat_rate" &&
+        req.body.flat_rate_price == null
+      ) {
         req.body.flat_rate_price = Number(first?.flatRate) || 0;
       }
       if (req.body.priceMethod === "first_x_miles") {

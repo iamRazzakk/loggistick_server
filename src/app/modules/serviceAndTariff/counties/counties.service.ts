@@ -16,6 +16,10 @@ import {
 } from "./counties.pricingRules.utils";
 import { getPriceFieldsToUnset } from "./counties.sanitizeByPriceMethod.utils";
 import { countyMergedRulesSchema } from "./counties.validation";
+import {
+  assertGeometryFitsDocument,
+  simplifyGeofences,
+} from "./counties.simplify.utils";
 
 const prepareCountyPayload = (payload: Partial<ICounty>): Partial<ICounty> => {
   const next = { ...payload };
@@ -24,7 +28,10 @@ const prepareCountyPayload = (payload: Partial<ICounty>): Partial<ICounty> => {
     next.geofences = geofencesFromLegacyPolygon(next.coversAreasGeoJSON);
   }
   if (next.geofences?.length) {
+    // Large boundary files would not fit in one document; see simplify utils.
+    next.geofences = simplifyGeofences(next.geofences);
     next.coversAreasGeoJSON = unionGeometryFromGeofences(next.geofences);
+    assertGeometryFitsDocument(next);
   }
   if (next.pricingRules?.length) {
     next.zonePricing = zonePricingFromPricingRules(
@@ -49,15 +56,52 @@ const clearCountyCaches = async (
   countyId: string,
   payerIds: Array<unknown>,
 ) => {
-  const keys = new Set<string>(["counties", `county:${countyId}`, `counties:${countyId}`]);
+  const keys = new Set<string>([
+    "counties",
+    `county:${countyId}`,
+    `counties:${countyId}`,
+  ]);
   for (const v of LIST_CACHE_VERSIONS) keys.add(`counties:list${v}`);
   for (const raw of payerIds) {
     if (!raw) continue;
     const payerId = String(raw);
     keys.add(`counties:${payerId}`);
-    for (const v of LIST_CACHE_VERSIONS) keys.add(`counties:payer:${payerId}${v}`);
+    for (const v of LIST_CACHE_VERSIONS)
+      keys.add(`counties:payer:${payerId}${v}`);
   }
   await Promise.all([...keys].map((key) => redisService.del(key)));
+};
+
+// MongoDB rejects polygons it cannot index (self-crossing edges, too few
+// points). Turn that into a message the admin can act on.
+const withGeofenceErrors = async <T>(run: () => Promise<T>): Promise<T> => {
+  try {
+    return await run();
+  } catch (error) {
+    const err = error as { code?: number; message?: string };
+    if (
+      err?.code === 16755 ||
+      /geo keys|Loop is not valid|Edges \d+ and \d+ cross/i.test(
+        err?.message ?? "",
+      )
+    ) {
+      throw new ApiError(
+        StatusCodes.BAD_REQUEST,
+        "One of the geofence boundaries is not a valid polygon (its edges cross or a ring is not closed). Fix the GeoJSON file and upload it again.",
+      );
+    }
+    if (
+      /BSONObj size|object to insert too large|document is larger/i.test(
+        err?.message ?? "",
+      )
+    ) {
+      throw new ApiError(
+        StatusCodes.REQUEST_TOO_LONG,
+        "The geofence boundaries are too large to save. Upload fewer files at once or use lower-detail boundary files.",
+      );
+    }
+    throw error;
+  }
 };
 
 const createCountiesIntoDB = async (payload: ICounty) => {
@@ -74,7 +118,7 @@ const createCountiesIntoDB = async (payload: ICounty) => {
     );
   }
 
-  const result = await County.create(prepared);
+  const result = await withGeofenceErrors(() => County.create(prepared));
   if (!result) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to create county");
   }
@@ -165,8 +209,7 @@ const getSingleCountyFromDB = async (id: string) => {
     return JSON.parse(cachedCounty);
   }
 
-  const result = await County.findById(id)
-    .lean();
+  const result = await County.findById(id).lean();
 
   if (!result) {
     throw new ApiError(StatusCodes.NOT_FOUND, "County not found");
@@ -272,10 +315,12 @@ const updateCountiesFromDB = async (id: string, payload: Partial<ICounty>) => {
     }
   }
 
-  const result = await County.findByIdAndUpdate(
-    id,
-    Object.keys(unset).length ? { ...update, $unset: unset } : update,
-    { new: true, runValidators: true },
+  const result = await withGeofenceErrors(() =>
+    County.findByIdAndUpdate(
+      id,
+      Object.keys(unset).length ? { ...update, $unset: unset } : update,
+      { new: true, runValidators: true },
+    ),
   );
 
   if (!result) {
@@ -316,8 +361,7 @@ const findCountyByLocationFromDB = async (lng: number, lat: number) => {
   const result = await County.find({
     isActive: true,
     ...countyPointGeoFilter([lng, lat]),
-  })
-    .lean();
+  }).lean();
 
   return result;
 };
@@ -329,10 +373,12 @@ const updateCountiesAdminFromDB = async (
   const existing = await County.findById(id).select("payersId").lean();
 
   const prepared = prepareCountyPayload(payload);
-  const result = await County.findByIdAndUpdate(id, prepared, {
-    new: true,
-    runValidators: true,
-  });
+  const result = await withGeofenceErrors(() =>
+    County.findByIdAndUpdate(id, prepared, {
+      new: true,
+      runValidators: true,
+    }),
+  );
 
   if (!result) {
     throw new ApiError(StatusCodes.NOT_FOUND, "County not found");

@@ -149,10 +149,7 @@ const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) => {
     adminOverrideReason: bookingExtras.adminOverrideReason,
     priorViolations: rules.violations,
   });
-  const companionFee = companionChargeFor(
-    rules.county,
-    payload.passengerSeats,
-  );
+  const companionFee = companionChargeFor(rules.county, payload.passengerSeats);
   if (companionFee > 0) {
     quote.fundingSourceCharge = toMoney(
       quote.fundingSourceCharge + companionFee,
@@ -454,8 +451,7 @@ export const buildTripHistoryFile = async (
     ])
     .lean();
 
-  const selectedFields =
-    query.fields ?? query.selectedFields ?? query.columns;
+  const selectedFields = query.fields ?? query.selectedFields ?? query.columns;
 
   return writeTabularExport({
     format: exportTypeFromQuery(query),
@@ -537,6 +533,19 @@ const assertCanMarkNoShow = (
   }
 };
 
+const TRIP_TIMESTAMP_FIELDS = [
+  "driverArrivedAt",
+  "driverPicupAt",
+  "driverDropOffAt",
+] as const;
+type TripTimestampField = (typeof TRIP_TIMESTAMP_FIELDS)[number];
+
+// "2026-11-23 09:05" -> "2026-11-23 09:05:00"; "" stays "" (clears it).
+const normalizeTripTimestamp = (value: unknown): string => {
+  const v = String(value ?? "").trim();
+  return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(v) ? `${v}:00` : v;
+};
+
 const updateBookingInDB = async (
   id: string,
   payload: IBooking,
@@ -556,12 +565,28 @@ const updateBookingInDB = async (
     delete payload[key];
   }
 
+  // Arrived / pickup / drop-off times are normally stamped by the server when
+  // the status changes. Staff may also correct them by hand; riders and
+  // drivers may not set them directly.
+  const manualTimes: Partial<Record<TripTimestampField, string>> = {};
+  for (const field of TRIP_TIMESTAMP_FIELDS) {
+    if (payload[field] === undefined) continue;
+    if (STAFF.has(user.role))
+      manualTimes[field] = normalizeTripTimestamp(payload[field]);
+    delete payload[field];
+  }
+
+  const now = format(new Date(), "yyyy-MM-dd HH:mm:ss");
   if (payload.bookingStatus === "confirmed") {
-    payload.driverArrivedAt = format(new Date(), "yyyy-MM-dd HH:mm:ss");
+    payload.driverArrivedAt = now;
   }
   if (payload.bookingStatus === "trip-started") {
-    payload.driverPicupAt = format(new Date(), "yyyy-MM-dd HH:mm:ss");
+    payload.driverPicupAt = now;
   }
+  if (payload.bookingStatus === "trip-completed") {
+    payload.driverDropOffAt = now;
+  }
+  Object.assign(payload, manualTimes);
 
   const existing = await Booking.findById(id);
   if (!existing) {
@@ -606,6 +631,15 @@ const updateBookingInDB = async (
   }
 
   if (payload.bookingStatus === "completed") {
+    // This path only runs payment, so save the drop-off time first.
+    const dropOff =
+      manualTimes.driverDropOffAt ?? (existing.driverDropOffAt || now);
+    if (dropOff !== existing.driverDropOffAt) {
+      await Booking.updateOne(
+        { _id: id },
+        { $set: { driverDropOffAt: dropOff } },
+      );
+    }
     const payment = await handlePayment(id);
     const paymentBooking = payment.booking as unknown as Record<
       string,
@@ -676,7 +710,7 @@ const updateBookingInDB = async (
       isNoShow ||
       Boolean(
         (payload as { isNoShow?: boolean }).isNoShow ??
-          (payload as { noShow?: boolean }).noShow,
+        (payload as { noShow?: boolean }).noShow,
       );
     const outcome = chargeAsNoShow
       ? (existing.noShowOutcome ?? "both")
@@ -687,12 +721,10 @@ const updateBookingInDB = async (
       payload.organizationContribution ??
       existing.organizationContribution ??
       0;
-    let passengerCopay =
-      payload.passengerCoPay ?? existing.passengerCoPay ?? 0;
+    let passengerCopay = payload.passengerCoPay ?? existing.passengerCoPay ?? 0;
 
-    const countyId = (
-      existing as IBooking & { countyId?: Types.ObjectId }
-    ).countyId;
+    const countyId = (existing as IBooking & { countyId?: Types.ObjectId })
+      .countyId;
     if (countyId) {
       const county = await County.findById(countyId)
         .select("cancellationNoShow")
@@ -715,8 +747,7 @@ const updateBookingInDB = async (
             Number.isFinite(pickupMs) && !Number.isNaN(pickupMs)
               ? (pickupMs - Date.now()) / (1000 * 60 * 60)
               : null;
-          const freeCancel =
-            hoursBefore != null && hoursBefore >= windowHrs;
+          const freeCancel = hoursBefore != null && hoursBefore >= windowHrs;
           if (freeCancel) {
             passengerCopay = 0;
             fundingSourceCharge = 0;

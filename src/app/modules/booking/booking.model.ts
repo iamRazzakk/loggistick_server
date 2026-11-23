@@ -1,6 +1,5 @@
 import { Schema, model } from "mongoose";
 import { BookingModel, IBooking } from "./booking.interface";
-import { AppointmentType } from "../../../enums/AppointmentType";
 
 const bookingSchema = new Schema<IBooking, BookingModel>(
   {
@@ -47,10 +46,11 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
       enum: ["one-way", "round-trip"],
       required: true,
     },
+    // Free text; funding sources define their own trip reasons.
     tripReason: {
       type: String,
-      enum: Object.values(AppointmentType),
       required: true,
+      trim: true,
     },
     passengerSeats: {
       type: Number,
@@ -211,6 +211,11 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
     noShowAt: { type: String, required: false },
     noShowBy: { type: Schema.Types.ObjectId, ref: "User", required: false },
     driverPicupAt: {
+      type: String,
+      required: false,
+    },
+    // When the trip was completed (rider dropped off). "yyyy-MM-dd HH:mm:ss".
+    driverDropOffAt: {
       type: String,
       required: false,
     },

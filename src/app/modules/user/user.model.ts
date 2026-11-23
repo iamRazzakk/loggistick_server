@@ -50,6 +50,19 @@ function isLocalAccount(this: IUser) {
   return !this.authProvider || this.authProvider === AUTH_PROVIDERS.LOCAL;
 }
 
+// "+1 (202) 555-0123" -> "+12025550123", "0044 7911 123456" -> "+447911123456".
+// Anything that is not a phone-like string is left untouched so `match` rejects it.
+function normalizeContactValue(value: unknown) {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (!/^\+?[\d\s\-().]+$/.test(trimmed)) return trimmed;
+  const hasPlus = trimmed.startsWith("+");
+  const digits = trimmed.replace(/\D/g, "");
+  if (hasPlus) return `+${digits}`;
+  if (digits.startsWith("00")) return `+${digits.slice(2)}`;
+  return digits;
+}
+
 const userSchema = new Schema<IUser, UserModal>(
   {
     firstName: {
@@ -109,6 +122,9 @@ const userSchema = new Schema<IUser, UserModal>(
     contact: {
       type: String,
       required: [isLocalAccount, "Contact is required!"],
+      // Accept any country: strip formatting (spaces, dashes, dots, parentheses)
+      // and turn a `00` international prefix into `+` before validating E.164.
+      set: normalizeContactValue,
       match: [/^\+?[1-9]\d{1,14}$/, "Please provide a valid contact number!"],
     },
     isAdminVerifiedDriver: {
