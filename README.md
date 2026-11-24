@@ -15,15 +15,16 @@ Clients: **Rider app** and **Driver app** (Flutter), **Admin / Dispatcher dashbo
 3. [Project structure](#3-project-structure)
 4. [Authentication & roles](#4-authentication--roles)
 5. [Security](#5-security)
-6. [Trip pricing](#6-trip-pricing)
-7. [Payments (Stripe)](#7-payments-stripe)
-8. [Background jobs (BullMQ)](#8-background-jobs-bullmq)
-9. [Real-time (Socket.IO)](#9-real-time-socketio)
-10. [Database](#10-database)
-11. [API reference](#11-api-reference)
-12. [Environment variables](#12-environment-variables)
-13. [Testing](#13-testing)
-14. [Deployment](#14-deployment)
+6. [Bookings and contract rules](#6-bookings-and-contract-rules)
+7. [Trip pricing](#7-trip-pricing)
+8. [Payments (Stripe)](#8-payments-stripe)
+9. [Background jobs (BullMQ)](#9-background-jobs-bullmq)
+10. [Real-time (Socket.IO)](#10-real-time-socketio)
+11. [Database](#11-database)
+12. [API reference](#12-api-reference)
+13. [Environment variables](#13-environment-variables)
+14. [Testing](#14-testing)
+15. [Deployment](#15-deployment)
 
 ---
 
@@ -33,7 +34,7 @@ Clients: **Rider app** and **Driver app** (Flutter), **Admin / Dispatcher dashbo
 
 ```bash
 npm install                 # use npm, not yarn (package-lock.json + "overrides")
-cp .env.example .env        # then fill in the values (see section 12)
+cp .env.example .env        # then fill in the values (see section 13)
 npm run dev                 # ts-node-dev with auto-reload
 ```
 
@@ -52,6 +53,8 @@ npm run dev                 # ts-node-dev with auto-reload
 | `npm run redis:clear` | Flush the Redis container (`loggistick-redis`) |
 
 > ⚠️ Use **npm** for this repo. The `qs` security fix is an npm `overrides` entry that yarn ignores, and `yarn.lock` is not committed.
+
+`npm run dev`, `npm run build` and `npm start` first run the malware guard (`scripts/security/scan-malware.cjs`) and stop if it finds anything (see section 5). `npm install` runs `prepare`, which turns on the git hooks in `.githooks/`.
 
 ---
 
@@ -131,8 +134,17 @@ src/
 ├── queue/  worker/         # BullMQ queues and their workers
 ├── shared/  util/          # logger, response helpers, parsers
 └── firebase.ts             # Firebase Admin (Auth + Messaging)
-tests/security/             # security regression tests
+tests/
+├── security/               # security regression tests
+├── pricing/                # contract rules, inside/outside pricing, round-trip zones
+└── riders/                 # rider home address
+scripts/security/           # malware guard scanner
+.githooks/                  # pre-commit, pre-push, post-merge (malware guard)
+.github/workflows/          # malware-scan.yml (CI), deploy.yaml
+docs/                       # pricing spec, API changes, client hand-off notes
 ```
+
+Booking-specific files: `booking.contractRules.ts` (contract rules), `booking.utils.ts` (county resolution, price quote), `pricing/tripPricing.ts` (formulas), `booking.bulkAssign.ts` (bulk driver assignment).
 
 Each module follows the same pattern:
 
@@ -246,25 +258,86 @@ The public signup route only accepts the image fields (20 MB). Uploads always ru
 
 > Built-in checks catch disguised and script-carrying files. Recognising actual virus signatures (for example inside compressed PDF streams or ZIP entries) needs ClamAV — enable it in production.
 
+### Repository malware guard
+
+In November 2026 injected code was found in this repository: a root `init` loader, `node init &&` added to npm scripts, obfuscated code hidden after long runs of spaces in config files, and `.env` removed from `.gitignore`. `scripts/security/scan-malware.cjs` looks for these patterns, plus `eval(`, `new Function(`, install-time scripts and `curl … | sh`. It only reads files and has no dependencies.
+
+| When | Where | On failure |
+| :--- | :--- | :--- |
+| `git commit` | `.githooks/pre-commit` (staged files) | Commit is refused |
+| `git push` | `.githooks/pre-push` (every commit not yet on the remote) | Push is refused |
+| `git pull` | `.githooks/post-merge` | The pull is undone (`reset --hard ORIG_HEAD`) |
+| `npm run dev` / `build` / `start` | `predev` / `prebuild` / `prestart` | The command does not run |
+| GitHub push / PR | `.github/workflows/malware-scan.yml` | The check fails |
+
+Run it by hand with `node scripts/security/scan-malware.cjs`. Large data folders it skips are listed in `EXTRA_SKIP_PATHS`.
+
 ---
 
-## 6. Trip pricing
+## 6. Bookings and contract rules
 
-Code: `src/app/modules/booking/pricing/tripPricing.ts` and `booking.utils.ts`. The price is always calculated **on the server**; fare fields sent by a client are ignored.
+A **county** in this codebase is a funding-source contract: its service area (geofences), pricing rules, eligibility rules and program rules. Every booking belongs to one county.
 
-### Step 1 — Distance
+### Which county a booking uses
 
-Straight-line distance uses the Haversine formula with the Earth radius in miles:
+1. `countyId` in the request body (dashboard bookings send it).
+2. Otherwise the rider's profile `county` (set at sign-up). Rider-app bookings use this.
+3. Otherwise the active county whose geofence contains the pickup point.
+
+The county must be active, and the service date must fall between `effectiveFrom` and `effectiveTo`.
+
+### Booking fields with fixed values
+
+| Field | Values |
+| :--- | :--- |
+| `tripType` | `one-way` or `round-trip` (round trip adds `returnTime` and a second billable leg) |
+| `tripReason` | Free text, 1–100 characters. When the county has a trip reason list, it must match one of the names (case-insensitive, trimmed) |
+| `bookingStatus` | `pending`, `assigned`, `confirmed`, `in-progress`, `trip-started`, `trip-completed`, `completed`, `cancelled`, `no-show` |
+| `pickupLocation`, `dropOffLocation`, `stopAddress` | `[longitude, latitude]` |
+| `serviceDate` | `yyyy-MM-dd` |
+| `driverArrivedAt`, `driverPicupAt`, `driverDropOffAt` | `yyyy-MM-dd HH:mm:ss`, stamped by the server on status changes. Staff may correct them; `yyyy-MM-dd HH:mm` is accepted and gets `:00` |
+
+No-show is allowed only from `assigned`, `confirmed` or `in-progress`, and needs a `noShowReason`.
+
+### Contract rules (checked before pricing)
+
+Code: `src/app/modules/booking/booking.contractRules.ts`. A trip that breaks a rule is **blocked**; no price is calculated for it.
+
+| Rule | County field | Blocks when |
+| :--- | :--- | :--- |
+| Authorization ID | `eligibility.authorizationIdRequired` | The rider has no `authorizationID` |
+| Monthly trip limit | `eligibility.monthlyTripLimit` (0 = no limit) | The rider's non-cancelled trips this month reach the limit |
+| Daily trip limit | `eligibility.dailyTripLimit` (0 = no limit) | The rider's non-cancelled trips on the service date reach the limit |
+| Trip reason | `programRules.tripReasons[]` | The reason is not in the list, or is `blocked` for the trip's zone (`inside` / `outside`) |
+| Trip reason max miles | `tripReasons[].maxMiles` | Billed miles exceed it (a hard stop, not extra-mile pricing) |
+| Extra stops | `programRules.extraStopsAllowed` | A stop is sent while it is `false` |
+| Companions | `programRules.companionsAllowed`, `maximumCompanions` | `passengerSeats − 1` companions are not allowed or exceed the maximum |
+
+When `eligibility.allowAdminOverride` is on, staff can book anyway with `adminOverride: true` and an `adminOverrideReason`.
+
+`POST /booking/check-rules` runs the same checks without creating a booking and returns `{ countyId, zone, violations[], allowAdminOverride }`, so forms can show problems as soon as a field changes. Apps load a county's trip reasons from the public `GET /counties?countyId=<id>&fields=name,programRules.tripReasons`.
+
+---
+
+## 7. Trip pricing
+
+Code: `src/app/modules/booking/pricing/tripPricing.ts` (formulas) and `booking.utils.ts` (`getTripPrice`). The price is always calculated **on the server**; fare fields sent by a client are ignored. Full spec with worked examples: [`docs/PRICE_CALCULATION.md`](docs/PRICE_CALCULATION.md).
+
+Order: contract rules (section 6) → zone → billing class → billed miles → pricing rule → funding-source charge → passenger copay → companion fee.
+
+### Step 1 — Zone
 
 ```math
-a = \sin^2\left(\frac{\Delta\varphi}{2}\right) + \cos\varphi_1 \cos\varphi_2 \sin^2\left(\frac{\Delta\lambda}{2}\right)
+\text{zone} = \begin{cases} \text{inside} & \text{if pickup, stop and drop-off are all inside the county geofence} \\ \text{outside} & \text{otherwise} \end{cases}
 ```
 
-```math
-d = 2R \cdot \operatorname{atan2}\left(\sqrt{a},\ \sqrt{1-a}\right), \qquad R = 3958.8 \text{ miles}
-```
+A round trip is priced as two legs (`outbound`, `return`). The return leg is classified again with its ends swapped. Each leg gets its own zone, charge and copay; the legs are stored in `pricingLegs`.
 
-where φ is latitude and λ is longitude, both in radians, and R is the Earth radius.
+### Step 2 — Billing class
+
+The county's `mobilityBillingMap` maps the rider's mobility / space type (Walker, WAV, …) to a **billing class**. Rows with `status: "disabled"` are skipped. Each county can map the same mobility to a different class.
+
+### Step 3 — Billed miles
 
 The county's `mileageSource` decides which distance is billed:
 
@@ -274,29 +347,46 @@ The county's `mileageSource` decides which distance is billed:
 | `actual_gps` | Distance recorded during the trip |
 | `straight_line` | Haversine distance |
 
-If the chosen value is missing, the straight-line distance is used (`straight_line_fallback`). The miles are then rounded with `mileageRounding` (`none`, `nearest`, `up`, `down`) to `mileagePrecision` decimal places.
+If the chosen value is missing, the straight-line distance is used and `billingMileageSource` is set to `straight_line_fallback`. All three distances are stored when available.
 
-### Step 2 — Zone
+The straight-line distance uses the Haversine formula, with φ = latitude and λ = longitude in radians and R = 3958.8 miles:
 
 ```math
-\text{zone} = \begin{cases} \text{inside} & \text{if pickup and drop-off are both inside the county} \\ \text{outside} & \text{otherwise} \end{cases}
+a = \sin^2\left(\frac{\Delta\varphi}{2}\right) + \cos\varphi_1 \cos\varphi_2 \sin^2\left(\frac{\Delta\lambda}{2}\right)
 ```
 
-Each zone has its own rate card and passenger copay. A county is only used when the service date is between `effectiveFrom` and `effectiveTo`.
+```math
+d = 2R \cdot \text{atan2}\left(\sqrt{a},\ \sqrt{1-a}\right)
+```
 
-### Step 3 — Funding-source charge
+The miles are then rounded **before** any formula with `mileageRounding` (`none`, `nearest`, `up`, `down`) to `mileagePrecision` decimal places. Example: 8.3 miles, `up`, precision 0 → 9 miles.
+
+### Step 4 — Pricing rule
+
+The admin sets `pricingRules[]` on the county. Each rule has a `billingClass`, an `area` (`inside`, `outside` or `both`) and a `method`. On save they are synced into `zonePricing.inside` / `zonePricing.outside` (`counties.pricingRules.utils.ts`).
+
+At quote time the engine takes the zone's card, then the `classRates` row for the trip's billing class. If there is none, it uses the zone-level card, then the county's legacy top-level fields (`priceMethod`, `flat_rate_price`, …).
+
+| Contract method (dashboard) | Engine method |
+| :--- | :--- |
+| `flat_rate` | `flat_rate` |
+| `per_mile` | `per_mile` |
+| `base_plus_additional_mileage` | `first_x_miles` |
+| `mileage_brackets` | `mileage_based` |
+
+### Step 5 — Funding-source charge
 
 Symbols used below:
 
-| Symbol | Field |
+| Symbol | Meaning |
 | :--- | :--- |
 | *m* | billed miles (after rounding) |
-| *F* | `flat_rate_price` |
-| *B* | `base_rate` |
-| *r* | `per_mile_rate` |
-| *I* | `initial_charge` |
-| *n* | `initial_miles` |
-| *p* | `additional_per_mile` |
+| *F* | flat rate |
+| *B* | base rate |
+| *r* | per-mile rate |
+| *I* | charge for the included miles |
+| *n* | included miles |
+| *p* | rate per additional mile |
 
 **`flat_rate`**
 
@@ -310,48 +400,56 @@ C = F
 C = B + m \cdot r
 ```
 
-**`first_x_miles`** — the first *n* miles are included in *I*:
+**`first_x_miles`**: the first *n* miles are included in *I*.
 
 ```math
 C = I + \max(0,\ m - n) \cdot p
 ```
 
-**`mileage_based`** — fixed charge from the matching bracket in `mileage_brackets`:
+**`mileage_based`**: the fixed charge of the bracket that contains *m* (not cumulative).
 
 ```math
-C = \text{charge of the bracket where } \text{min} \le m \le \text{max}
+C = \text{charge of the bracket where } \text{min} < m \le \text{max}
 ```
 
-Brackets must start at the given minimum, must not overlap or leave gaps, and only the last one may be open-ended (no `max_mileage`). An exact `max_mileage` belongs to that bracket. All money values are rounded to 2 decimals.
+The first bracket also includes its minimum. An exact `max` belongs to the lower bracket. Brackets must not overlap or leave gaps, and only the last one may be open-ended. Miles beyond the last closed bracket are a pricing error.
 
-A round trip is priced as two legs (`outbound`, `return`); each leg gets its own zone and charge. The legs are stored in `pricingLegs`.
-
-### Step 4 — Split and totals
+**Companion fee** is added to the funding-source charge:
 
 ```math
-\text{organizationContribution} = C
+\text{companionFee} = \max(0,\ \text{passengerSeats} - 1) \cdot \text{companionCharge}
+```
+
+It is 0 when `companionsAllowed` is `false`. All money values are rounded to 2 decimals.
+
+### Step 6 — Split and totals
+
+```math
+\text{organizationContribution} = C + \text{companionFee}
 ```
 
 ```math
 \text{totalPrice} = \text{organizationContribution} + \text{passengerCoPay}
 ```
 
-The passenger copay comes from the zone (`passengerCopayInside` / `passengerCopayOutside`) and is **not** subtracted from the funding-source charge. When the copay is `0`, the booking is created with `paymentStatus: "paid"`.
+The passenger copay comes from the zone (`passengerCopayInside` / `passengerCopayOutside`) and is **not** subtracted from the funding-source charge. For a round trip, both are the sum of the legs. When the copay is `0`, the booking is created with `paymentStatus: "paid"`.
 
-For cancellations and no-shows, the county's `cancellationNoShow` rules pick an outcome:
+Example: WAV, outside, `first_x_miles` with the first 5 miles = $30 and $4 per extra mile, 9 miles, outside copay $10 → `organizationContribution` = 30 + 4 × 4 = **$46**, `passengerCoPay` = **$10**, `totalPrice` = **$56**.
+
+For cancellations and no-shows, the county's `cancellationNoShow` amounts and `chargeRules` pick an outcome:
 
 | Outcome | Funding source pays | Passenger pays |
 | :--- | :--- | :--- |
 | `none` | 0 | 0 |
-| `passenger_only` | 0 | copay |
-| `funding_source_only` | charge | 0 |
-| `both` | charge | copay |
+| `passenger_only` | 0 | passenger amount |
+| `funding_source_only` | funding amount | 0 |
+| `both` | funding amount | passenger amount |
 
-Riders never see `organizationContribution` or `totalPrice` — only their copay.
+Riders never see `organizationContribution` or `totalPrice`, only their copay.
 
 ---
 
-## 7. Payments (Stripe)
+## 8. Payments (Stripe)
 
 Only the **passenger copay** is charged through Stripe; the funding-source share is billed outside the app.
 
@@ -373,13 +471,13 @@ stateDiagram-v2
 
 ---
 
-## 8. Background jobs (BullMQ)
+## 9. Background jobs (BullMQ)
 
 Queues live in Redis (`BULLMQIP` / `BULLMQPORT`). Workers are started by `server.ts` in the same process.
 
 | Queue | Worker | Job |
 | :--- | :--- | :--- |
-| `booking` | `booking.worker.ts` | Create the bookings of a recurring series |
+| `booking` | `booking.worker.ts` | Create the bookings of a recurring series; bulk driver assignment |
 | `send-email` | `email.worker.ts` | OTP, account and notice emails |
 | `broadcast-notification` | `notification.worker.ts` | Admin broadcasts to a role / everyone |
 | push queue | `pushNotification.worker.ts` | FCM push; removes dead device tokens |
@@ -389,7 +487,7 @@ Queues live in Redis (`BULLMQIP` / `BULLMQPORT`). Workers are started by `server
 
 ---
 
-## 9. Real-time (Socket.IO)
+## 10. Real-time (Socket.IO)
 
 **A valid access token is required** — connections without one are refused.
 
@@ -443,7 +541,7 @@ sequenceDiagram
 
 ---
 
-## 10. Database
+## 11. Database
 
 MongoDB is the system of record; each module owns one collection. Lines are Mongoose `ObjectId` references, labelled with the field that holds them. The diagram shows key fields only.
 
@@ -467,6 +565,9 @@ erDiagram
         object driverData
         string fcmToken
         string stripeCustomerId
+        ObjectId county FK
+        string authorizationID
+        object homeAddress
     }
     Booking {
         ObjectId _id PK
@@ -474,7 +575,9 @@ erDiagram
         ObjectId driverId FK
         ObjectId countyId FK
         string tripType
+        string tripReason
         string serviceDate
+        string driverDropOffAt
         string bookingStatus
         string isApproved
         string paymentStatus
@@ -493,6 +596,13 @@ erDiagram
         string mileageSource
         float passengerCopayInside
         float passengerCopayOutside
+        array geofences
+        array pricingRules
+        object zonePricing
+        array mobilityBillingMap
+        object eligibility
+        object programRules
+        object cancellationNoShow
         string effectiveFrom
         string effectiveTo
         boolean isActive
@@ -540,6 +650,7 @@ erDiagram
     User ||--o{ Booking : "userId"
     User |o--o{ Booking : "driverId"
     County |o--o{ Booking : "countyId"
+    County |o--o{ User : "county"
     Mobility |o--o{ Booking : "mobilityRequirements"
     Payers ||--o{ County : "payersId"
     FundingSource |o--o{ County : "fundingSourceId"
@@ -569,7 +680,7 @@ Other collections without relationships: `Faq`, `Rule`, `Facility`, `CompanySupp
 
 ---
 
-## 11. API reference
+## 12. API reference
 
 ### Conventions
 
@@ -627,13 +738,15 @@ All `/auth` routes have the strict auth rate limit.
 | GET | `/user/riders` | SA DP | `/riders` | Rider list |
 | GET | `/user/driver-applications` | SA DP | `/applications` | Pending driver applications |
 | PATCH | `/user/driver-application` 📎 | DR | | Driver updates own application |
-| POST | `/user-management` | SA DP | `/riders` | Create rider with generated password (emailed) |
+| POST | `/user-management` | SA DP | `/riders` | Create rider with generated password (emailed); optional `county`, `authorizationID`, `homeAddress: { address, coordinates: [lng, lat] }` |
 
 ### Bookings — `/booking`, `/bookings`, `/my-ongoing-bookings`
 
 | Method | Path | Roles | Scope | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| POST | `/booking/calculate-price` | SA DP US | | Price quote (section 6) |
+| POST | `/booking/check-rules` | SA DP US | | Contract-rule check without creating a booking → `{ countyId, zone, violations, allowAdminOverride }` (section 6) |
+| POST | `/booking/calculate-price` | SA DP US | | Price quote (section 7) |
+| POST | `/booking/bulk-assign` | SA DP | `/bookings` | Assign on-duty drivers to unassigned approved bookings (queued) |
 | POST | `/booking` | SA DP US | | Create booking; recurring: `recurringBooking: true, selectedDate: ["monday", …], endDate` |
 | GET | `/booking` | SA DP DR | | Pending bookings |
 | GET | `/booking/approved` | SA DP | `/bookings` | Approved, ready to assign |
@@ -662,7 +775,7 @@ All `/auth` routes have the strict auth rate limit.
 
 | Method | Path | Roles | Scope | Description |
 | :--- | :--- | :--- | :--- | :--- |
-| GET | `/counties` | Public | | Active counties |
+| GET | `/counties` | Public | | Active counties. `?countyId=<id>[,<id>]` filters, `?fields=a,b.c` selects fields (e.g. `name,programRules.tripReasons`) |
 | GET | `/counties/check-location` | SA DP DR US | `/coverage` | `?lat=&lng=` — is the point covered? |
 | GET | `/counties/:id` | SA DP DR US | `/coverage` | County details |
 | GET | `/counties/admin/:id` | SA DP | `/coverage` | Admin view |
@@ -708,7 +821,7 @@ All `/auth` routes have the strict auth rate limit.
 | GET | `/payment/overview` | SA | | Revenue overview |
 | GET | `/payment/export` | SA | | Excel export |
 | POST / GET | `/bankcard` | SA US | | Save / get card details |
-| POST | `/api/stripe/webhook` | Stripe | | Signature-verified webhook (section 7) |
+| POST | `/api/stripe/webhook` | Stripe | | Signature-verified webhook (section 8) |
 
 ### Communication — `/chat`, `/message`, `/notification`, `/notifications`, `/push-notification`
 
@@ -763,7 +876,7 @@ All `/auth` routes have the strict auth rate limit.
 
 ---
 
-## 12. Environment variables
+## 13. Environment variables
 
 Copy `.env.example` to `.env`. Never commit `.env`.
 
@@ -796,19 +909,29 @@ Copy `.env.example` to `.env`. Never commit `.env`.
 
 ---
 
-## 13. Testing
+## 14. Testing
 
 ```bash
-npx jest tests/security --forceExit
+npm test                                  # everything
+npx jest tests/security --forceExit       # security suite
+npx jest tests/pricing --runInBand        # pricing and contract rules
 ```
 
-The security suite (`tests/security/`, 94 tests) covers signup and profile mass assignment, dispatcher scope escalation, NoSQL injection, booking / chat / rating ownership, socket authentication, CSRF, session revocation, upload extension rules, malware detection (including a fake ClamAV server and the EICAR test file) and script removal from text input. The tests mock MongoDB, Redis and Firebase, so no services are needed.
+`npm run test:pricing` points to `jest.pricing.config.js`, which is not in the repo; use the `npx jest tests/pricing` command above.
+
+| Folder | Covers |
+| :--- | :--- |
+| `tests/pricing/` | Contract rules (trip reasons, limits, stops, companions), inside / outside pricing, round-trip zones |
+| `tests/riders/` | Rider home address |
+| `tests/security/` | See below |
+
+The security suite covers signup and profile mass assignment, dispatcher scope escalation, NoSQL injection, booking / chat / rating ownership, socket authentication, CSRF, session revocation, upload extension rules, malware detection (including a fake ClamAV server and the EICAR test file) and script removal from text input. The tests mock MongoDB, Redis and Firebase, so no services are needed.
 
 Type check: `npx tsc --noEmit`.
 
 ---
 
-## 14. Deployment
+## 15. Deployment
 
 ### Docker Compose
 
