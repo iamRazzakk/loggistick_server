@@ -5,6 +5,16 @@ const objectId = z
   .trim()
   .regex(/^[a-f\d]{24}$/i, "Must be a valid id");
 
+const homeAddressSchema = z.object({
+  address: z.string().trim().min(1, "Home address is required").max(300),
+  coordinates: z
+    .tuple([
+      z.number().min(-180).max(180), // longitude
+      z.number().min(-90).max(90), // latitude
+    ])
+    .optional(),
+});
+
 // Admin/dispatcher creates a rider (role USER). Role, password and
 // verification are set by the server, so they are not accepted here.
 const createRiderZodSchema = z.object({
@@ -39,6 +49,7 @@ const createRiderZodSchema = z.object({
       .optional(),
     authorizationID: z.string().trim().max(100).optional(),
     location: z.string().trim().max(300).optional(),
+    homeAddress: homeAddressSchema.optional(),
     county: objectId.optional(),
   }),
 });

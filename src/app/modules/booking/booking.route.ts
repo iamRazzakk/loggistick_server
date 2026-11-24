@@ -101,6 +101,13 @@ router
     validateRequest(BookingValidations.bulkAssignZodSchema),
     BookingController.bulkAssignDrivers,
   );
+// live contract-rule check for the booking form (zone from real geofence)
+router
+  .route("/check-rules")
+  .post(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN, USER_ROLES.USER),
+    BookingController.checkContractRules,
+  );
 // calculate total trip price
 router
   .route("/calculate-price")

@@ -197,6 +197,7 @@ const countySchema = new Schema<ICounty>(
     eligibility: {
       authorizationIdRequired: { type: Boolean, default: false },
       monthlyTripLimit: { type: Number, default: 0 },
+      dailyTripLimit: { type: Number, default: 0 },
       allowAdminOverride: { type: Boolean, default: false },
       eligibilityNotes: { type: String },
     },

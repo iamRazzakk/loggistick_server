@@ -24,6 +24,7 @@ type CreateRiderInput = {
   dateOfBirth?: string;
   authorizationID?: string;
   location?: string;
+  homeAddress?: { address: string; coordinates?: [number, number] };
   county?: string;
 };
 
@@ -60,6 +61,14 @@ const createUserManagement = async (input: CreateRiderInput) => {
   if (input.authorizationID?.trim())
     payload.authorizationID = input.authorizationID.trim();
   if (input.location?.trim()) payload.location = input.location.trim();
+  if (input.homeAddress?.address?.trim()) {
+    payload.homeAddress = {
+      address: input.homeAddress.address.trim(),
+      ...(input.homeAddress.coordinates
+        ? { coordinates: input.homeAddress.coordinates }
+        : {}),
+    };
+  }
   if (input.county) payload.county = new Types.ObjectId(input.county);
 
   const result = await User.create(payload);

@@ -384,7 +384,15 @@ const updateDispatcherRoutesIntoDB = async (
   return dispatcher;
 };
 
+const MIN_PASSWORD_LENGTH = 8;
+
 const createDriverAsAdminIntoDB = async (payload: IUser) => {
+  if (!payload.password || String(payload.password).length < MIN_PASSWORD_LENGTH) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
+    );
+  }
   // role is always DRIVER here — never taken from the body.
   const result = await User.create({
     ...pickFields(payload, ADMIN_DRIVER_FIELDS),

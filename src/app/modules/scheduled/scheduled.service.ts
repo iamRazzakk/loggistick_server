@@ -10,7 +10,8 @@ const escapeRegex = (value: string) =>
 const getAllBookingScheduledTodayFromDB = async (
   query: Record<string, any>,
 ) => {
-  const { date, serviceDate, searchTerm, countyId, ...restQuery } = query;
+  const { date, serviceDate, searchTerm, countyId, unassign, ...restQuery } =
+    query;
   const targetDate =
     (date as string) ||
     (serviceDate as string) ||
@@ -37,6 +38,16 @@ const getAllBookingScheduledTodayFromDB = async (
     };
   } else if (countyIds.length) {
     filter.countyId = { $in: countyIds };
+  }
+
+  // ?unassign=true → no driver; ?unassign=false → driver set; absent → both.
+  // Must be pulled out of restQuery, or QueryBuilder.filter() matches on a
+  // non-existent `unassign` field and returns nothing.
+  if (unassign !== undefined && String(unassign).trim() !== "") {
+    filter.driverId =
+      String(unassign).toLowerCase() === "true"
+        ? { $in: [null] }
+        : { $exists: true, $ne: null };
   }
 
   const qb = new QueryBuilder(Booking.find(filter), restQuery)

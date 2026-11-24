@@ -331,7 +331,14 @@ export const getTripPrice = async (input: {
   const dropoffInside = Boolean(
     await countyCoversPoint(pickupCounty._id, input.dropoff),
   );
-  const outboundZone = classifyZone(pickupInside, dropoffInside);
+  // A stop outside the service area makes the outbound leg "outside" even when
+  // pickup and dropoff are both inside (you still travelled out of the area).
+  const stopInside = input.stop
+    ? Boolean(await countyCoversPoint(pickupCounty._id, input.stop))
+    : true;
+  const outboundZone = classifyZone(pickupInside && stopInside, dropoffInside);
+  // Return leg runs dropoff → pickup (no stop). Inside only when BOTH ends are
+  // inside, so Inside → Outside → back is "outside" on both legs.
   const returnZone = classifyZone(dropoffInside, pickupInside);
   const billingClass = billingClassFor(
     pickupCounty,

@@ -203,6 +203,7 @@ const countyBodyBaseSchema = z.object({
     .object({
       authorizationIdRequired: z.boolean().optional(),
       monthlyTripLimit: z.coerce.number().min(0).optional(),
+      dailyTripLimit: z.coerce.number().int().min(0).optional(),
       allowAdminOverride: z.boolean().optional(),
       eligibilityNotes: z.string().optional(),
     })

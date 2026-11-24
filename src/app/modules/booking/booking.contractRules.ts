@@ -106,16 +106,24 @@ const monthRange = (serviceDay: string) => {
 };
 
 /**
- * Program / eligibility gates that must run before persisting a booking.
- * Collects all violations (PDF §21). Override allowed only when configured.
+ * Runs every program / eligibility rule and returns the violations without
+ * throwing. Used by the booking form's live check and by the assert below.
  */
-export const assertContractRulesBeforePrice = async (
+export const evaluateContractRules = async (
   input: ContractRuleInput,
-): Promise<ContractRuleContext> => {
+): Promise<{
+  county: { _id: Types.ObjectId } & ICounty;
+  zone: ZoneName;
+  violations: string[];
+}> => {
   const county = await loadCounty(input);
   const pickupInside = await pointInsideCounty(county._id, input.pickup);
   const dropoffInside = await pointInsideCounty(county._id, input.dropoff);
-  const zone = classifyZone(pickupInside, dropoffInside);
+  const stopInside = input.stop
+    ? await pointInsideCounty(county._id, input.stop)
+    : true;
+  // Same rule as pricing: any point outside the area makes the trip "outside".
+  const zone = classifyZone(pickupInside && stopInside, dropoffInside);
   const violations: string[] = [];
 
   const eligibility = county.eligibility ?? {};
@@ -146,6 +154,20 @@ export const assertContractRulesBeforePrice = async (
       violations.push(
         `Monthly trip limit has been reached (${monthlyLimit}).`,
       );
+    }
+  }
+
+  const dailyLimit = eligibility.dailyTripLimit ?? 0;
+  if (dailyLimit > 0 && input.userId) {
+    const day = serviceDayOf(input.serviceDate);
+    const usedToday = await Booking.countDocuments({
+      userId: new Types.ObjectId(input.userId),
+      countyId: county._id,
+      serviceDate: day,
+      bookingStatus: { $nin: ["cancelled", "rejected"] },
+    });
+    if (usedToday >= dailyLimit) {
+      violations.push(`Daily trip limit has been reached (${dailyLimit}).`);
     }
   }
 
@@ -191,6 +213,18 @@ export const assertContractRulesBeforePrice = async (
     }
   }
 
+  return { county, zone, violations };
+};
+
+/**
+ * Program / eligibility gates that must run before persisting a booking.
+ * Collects all violations (PDF §21). Override allowed only when configured.
+ */
+export const assertContractRulesBeforePrice = async (
+  input: ContractRuleInput,
+): Promise<ContractRuleContext> => {
+  const { county, zone, violations } = await evaluateContractRules(input);
+  const eligibility = county.eligibility ?? {};
   const allowOverride = Boolean(eligibility.allowAdminOverride);
   const wantsOverride = Boolean(input.adminOverride);
   if (violations.length && wantsOverride) {

@@ -75,6 +75,8 @@ export type IPricingRule = {
 export type ICountyEligibility = {
   authorizationIdRequired?: boolean;
   monthlyTripLimit?: number;
+  /** Max trips per rider per service day (0 = no limit). */
+  dailyTripLimit?: number;
   allowAdminOverride?: boolean;
   eligibilityNotes?: string;
 };

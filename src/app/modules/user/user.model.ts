@@ -135,7 +135,8 @@ const userSchema = new Schema<IUser, UserModal>(
       type: String,
       required: [isLocalAccount, "Password is required!"],
       select: 0,
-      minlength: 8,
+      // Custom message: Mongoose's default one echoes the plain-text password.
+      minlength: [8, "Password must be at least 8 characters long."],
     },
     applicationStatus: {
       type: String,
@@ -162,6 +163,18 @@ const userSchema = new Schema<IUser, UserModal>(
     },
     location: {
       type: String,
+      required: false,
+    },
+    // Passenger's home — used as the default pickup when booking for them.
+    homeAddress: {
+      type: new Schema(
+        {
+          address: { type: String, trim: true },
+          // [longitude, latitude], same order as booking pickupLocation.
+          coordinates: { type: [Number], default: undefined },
+        },
+        { _id: false },
+      ),
       required: false,
     },
     profile: {

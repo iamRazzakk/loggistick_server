@@ -34,6 +34,7 @@ export type IUser = {
 
   password: string;
   location: string;
+  homeAddress?: { address?: string; coordinates?: [number, number] };
   profile: string;
   verified: boolean;
   authProvider?: AUTH_PROVIDERS;

@@ -6,6 +6,13 @@ import { StatusCodes } from "http-status-codes";
 import { USER_ROLES } from "../../../enums/user";
 import { presentQuoteForViewer } from "./booking.utils";
 import { sendDownload } from "../../../helpers/sendDownload";
+import ApiError from "../../../errors/ApiErrors";
+import { evaluateContractRules } from "./booking.contractRules";
+
+const isLngLat = (value: unknown): value is [number, number] =>
+  Array.isArray(value) &&
+  value.length === 2 &&
+  value.every((n) => typeof n === "number" && Number.isFinite(n));
 
 const createBooking = catchAsync(async (req: Request, res: Response) => {
   const booking = await BookingServices.createBookingIntoDB(req.user, req.body);
@@ -209,7 +216,49 @@ const calculateTotalTripPrice = catchAsync(
   },
 );
 
+/**
+ * Live pre-check for the booking form: resolves the real zone from the
+ * funding source geofence and returns contract-rule violations (trip reason
+ * blocked inside/outside, stops, companions, trip limits) without throwing.
+ */
+const checkContractRules = catchAsync(async (req: Request, res: Response) => {
+  const pickup = req.body.pickup ?? req.body.pickupLocation;
+  const dropoff = req.body.dropoff ?? req.body.dropOffLocation;
+  const stop = req.body.stop ?? req.body.stopAddress;
+  if (!isLngLat(pickup) || !isLngLat(dropoff) || (stop != null && !isLngLat(stop))) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Pickup, dropoff and stop must be [longitude, latitude].",
+    );
+  }
+  const userId =
+    req.user?.role === USER_ROLES.USER ? req.user?.id : req.body.userId;
+  const { county, zone, violations } = await evaluateContractRules({
+    pickup,
+    dropoff,
+    stop: stop ?? undefined,
+    countyId: req.body.countyId,
+    userId,
+    serviceDate: req.body.serviceDate,
+    tripReason: req.body.tripReason,
+    passengerSeats:
+      req.body.passengerSeats == null ? undefined : Number(req.body.passengerSeats),
+  });
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: violations.length ? "Contract rules violated" : "Contract rules passed",
+    data: {
+      countyId: county._id,
+      zone,
+      violations,
+      allowAdminOverride: Boolean(county.eligibility?.allowAdminOverride),
+    },
+  });
+});
+
 export const BookingController = {
+  checkContractRules,
   createBooking,
   getAllMyBookings,
   getAllBookings,

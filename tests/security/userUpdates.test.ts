@@ -55,6 +55,7 @@ describe("#3 admin driver creation", () => {
   it("always creates a DRIVER, never the role from the body", async () => {
     await UserService.createDriverAsAdminIntoDB({
       firstName: "D",
+      password: "longenough",
       role: "SUPER_ADMIN",
       accessScope: ["/staff"],
       driverData: { licenseNumber: "L", evil: 1 },
@@ -63,6 +64,13 @@ describe("#3 admin driver creation", () => {
     expect(doc.role).toBe("DRIVER");
     expect(doc).not.toHaveProperty("accessScope");
     expect(doc.driverData).toEqual({ licenseNumber: "L" });
+  });
+
+  it("rejects a password shorter than 8 characters with a clear message", async () => {
+    await expect(
+      UserService.createDriverAsAdminIntoDB({ firstName: "D", password: "123456" } as any),
+    ).rejects.toThrow("Password must be at least 8 characters long.");
+    expect(create).not.toHaveBeenCalled();
   });
 });
 
