@@ -98,8 +98,18 @@ export const zonePricingFromPricingRules = (
     outside: existing?.outside ? { ...existing.outside } : undefined,
   };
 
-  for (const rule of rules) {
+  // "both" rules first, then inside/outside-specific ones, so a specific rule
+  // always wins for its zone no matter how the rules are ordered in the form.
+  const ordered = [
+    ...rules.filter((r) => (r.area ?? "both") === "both"),
+    ...rules.filter((r) => (r.area ?? "both") !== "both"),
+  ];
+  // Zones whose default (no billing class match) card came from a specific rule.
+  const specificDefault = new Set<"inside" | "outside">();
+
+  for (const rule of ordered) {
     const card = ruleToRateCard(rule);
+    const isSpecific = (rule.area ?? "both") !== "both";
     for (const zone of zonesForArea(rule.area ?? "both")) {
       const current = zonePricing[zone] ?? {
         priceMethod: card.priceMethod,
@@ -108,14 +118,13 @@ export const zonePricingFromPricingRules = (
         (row) => row.billingClass !== card.billingClass,
       );
       classRates.push(card);
-      zonePricing[zone] = withZoneRateDefaults(
-        {
-          ...current,
-          priceMethod: current.priceMethod ?? card.priceMethod,
-          classRates,
-        },
-        card,
-      );
+      // First specific rule for a zone replaces a default inherited from "both".
+      const resetDefaults = isSpecific && !specificDefault.has(zone);
+      if (resetDefaults) specificDefault.add(zone);
+      const base = resetDefaults
+        ? { priceMethod: card.priceMethod, classRates }
+        : { ...current, priceMethod: current.priceMethod ?? card.priceMethod, classRates };
+      zonePricing[zone] = withZoneRateDefaults(base, card);
     }
   }
 

@@ -114,3 +114,36 @@ describe("getTripPrice zones", () => {
     expect(q.legs[1].zone).toBe("inside");
   });
 });
+
+describe("copay source of truth", () => {
+  const original = { ...county.zonePricing };
+  afterEach(() => {
+    county.zonePricing = { ...original } as any;
+  });
+
+  it("configured Outside copay wins over a stale zonePricing.passenger_copay", async () => {
+    // Old data: both zone cards still carry the inside copay (2).
+    county.zonePricing = {
+      inside: { ...original.inside, passenger_copay: 2 },
+      outside: { ...original.outside, passenger_copay: 2 },
+    } as any;
+    const q = await quote(DHAKA_A, CHATTOGRAM, "round-trip");
+    expect(q.legs.map((l) => l.passengerCoPay)).toEqual([5, 5]);
+    expect(q.passengerCoPay).toBe(10);
+  });
+
+  it("falls back to the zone card copay when no top-level copay is set", async () => {
+    const saved = county.passengerCopayOutside;
+    (county as any).passengerCopayOutside = undefined;
+    county.zonePricing = {
+      ...original,
+      outside: { ...original.outside, passenger_copay: 7 },
+    } as any;
+    try {
+      const q = await quote(DHAKA_A, CHATTOGRAM, "one-way");
+      expect(q.passengerCoPay).toBe(7);
+    } finally {
+      county.passengerCopayOutside = saved;
+    }
+  });
+});

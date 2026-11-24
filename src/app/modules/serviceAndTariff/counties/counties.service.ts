@@ -259,6 +259,8 @@ const mergeNested = (stored: unknown, incoming: unknown): unknown => {
   return result;
 };
 
+const REPLACE_ON_UPDATE = new Set(["zonePricing"]);
+
 /** Only the keys the client sent, with nested objects merged onto the stored county. */
 const buildCountyUpdate = (
   existing: Record<string, unknown>,
@@ -267,7 +269,9 @@ const buildCountyUpdate = (
   const update: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(incoming)) {
     if (value === undefined) continue;
-    update[key] = mergeNested(existing[key], value);
+    // zonePricing is rebuilt from pricingRules as a whole; merging would keep a
+    // removed zone's old rates (e.g. an outside card after its rule was deleted).
+    update[key] = REPLACE_ON_UPDATE.has(key) ? value : mergeNested(existing[key], value);
   }
   return update;
 };
