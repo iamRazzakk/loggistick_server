@@ -144,7 +144,9 @@ scripts/security/           # malware guard scanner
 docs/                       # pricing spec, API changes, client hand-off notes
 ```
 
-Booking-specific files: `booking.contractRules.ts` (contract rules), `booking.utils.ts` (county resolution, price quote), `pricing/tripPricing.ts` (formulas), `booking.bulkAssign.ts` (bulk driver assignment).
+Booking-specific files: `booking.contractRules.ts` (contract rules), `pricing/tripQuote.ts` (county resolution, price quote), `pricing/tripPricing.ts` (formulas), `booking.copay.ts` (co-pay collection), `booking.bulkAssign.ts` (bulk driver assignment).
+
+Modules talk to each other only through their `index.ts` (and workers through `jobs.ts`). See [ARCHITECTURE.md](ARCHITECTURE.md) for the rules and how to move a module to its own service.
 
 Each module follows the same pattern:
 
@@ -298,6 +300,24 @@ The county must be active, and the service date must fall between `effectiveFrom
 | `driverArrivedAt`, `driverPicupAt`, `driverDropOffAt` | `yyyy-MM-dd HH:mm:ss`, stamped by the server on status changes. Staff may correct them; `yyyy-MM-dd HH:mm` is accepted and gets `:00` |
 
 No-show is allowed only from `assigned`, `confirmed` or `in-progress`, and needs a `noShowReason`.
+
+### Authorization IDs and 100% free funding sources
+
+- **Authorization IDs.** An admin uploads the valid IDs for a funding source
+  (`POST /funding-sources/:id/authorizations` with `{ codes: [...] }`). They
+  are stored in the `FundingAuthorization` collection, one row per code.
+- **Signup check.** On signup, on the app's "complete profile" step and when
+  staff create a rider, the rider's ID is checked against the funding source of
+  the selected county. A valid ID is marked `used` for that rider in a single
+  atomic update. A fake, already-used, revoked or expired ID gets the same
+  400 message. The check starts once a source has at least one ID uploaded;
+  before that, the old rule applies (required ID must not be empty).
+- **Revoked IDs.** A rider whose ID the admin revoked, or whose ID has
+  expired, cannot book new trips.
+- **100% free.** `FundingSources.isFullyCovered = true` sets the co-pay to 0
+  for every rider under that source. No Stripe checkout URL is created and the
+  app does not ask for a card (`cardRequired: false`). This works like the
+  per-rider `isCoPayExempt` flag.
 
 ### Contract rules (checked before pricing)
 
