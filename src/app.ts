@@ -25,7 +25,9 @@ app.post(
 app.use(Morgan.successHandler);
 app.use(Morgan.errorHandler);
 app.disable("x-powered-by");
-app.use(helmet());
+// Allow the admin dashboard (a different site, e.g. another dev-tunnel port)
+// to embed /image/... files; helmet's default "same-origin" blocks them.
+app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 // CORS: CORS_ORIGINS="https://admin.example.com,https://app.example.com"
 // → only those sites may call the API with cookies. If it is not set, any
 // site may call the API but browsers won't send cookies (Bearer still works;
