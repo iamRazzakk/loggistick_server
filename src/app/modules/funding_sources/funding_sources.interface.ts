@@ -15,6 +15,8 @@ export type IFundingSources = {
   effectiveUntil?: string | null;
   /** Optional default county tariff for this funding source contract. */
   defaultCountyId?: Types.ObjectId | null;
+  /** 100% free: riders under this source pay no co-pay (no Stripe). */
+  isFullyCovered?: boolean;
   status: boolean;
   isDeleted: boolean;
 };

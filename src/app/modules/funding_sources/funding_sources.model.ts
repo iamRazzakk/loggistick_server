@@ -17,6 +17,7 @@ const fundingSourcesSchema = new Schema<IFundingSources, FundingSourcesModel>(
       ref: "County",
       default: null,
     },
+    isFullyCovered: { type: Boolean, default: false },
     status: { type: Boolean, default: true },
     isDeleted: { type: Boolean, default: false },
   },

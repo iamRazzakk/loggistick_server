@@ -5,6 +5,7 @@ import { ICounty } from "../serviceAndTariff/counties/counties.interface";
 import { County } from "../serviceAndTariff/counties/counties.model";
 import { countyPointGeoFilter } from "../serviceAndTariff/counties/counties.geofence.utils";
 import { User } from "../user/user.model";
+import { FundingAuthorizationServices } from "../funding_sources/funding_authorization.service";
 import { Booking } from "./booking.model";
 import { clockToMinutes } from "../appApi/apiBooking/booking.helper";
 import { classifyZone, isCountyEffective, ZoneName } from "./pricing/tripPricing";
@@ -132,15 +133,25 @@ export const evaluateContractRules = async (
   const eligibility = county.eligibility ?? {};
   const program = county.programRules ?? {};
 
-  if (eligibility.authorizationIdRequired && input.userId) {
+  if (input.userId) {
     const rider = await User.findById(input.userId)
-      .select("authorizationID")
+      .select("authorizationID fundingAuthorizationId")
       .lean();
-    if (!rider?.authorizationID || !String(rider.authorizationID).trim()) {
+    if (
+      eligibility.authorizationIdRequired &&
+      (!rider?.authorizationID || !String(rider.authorizationID).trim())
+    ) {
       violations.push(
         "Authorization ID is required for this funding source program.",
       );
     }
+    // A verified ID the admin later revoked (or that expired) blocks new trips.
+    const authorizationProblem =
+      await FundingAuthorizationServices.getRiderAuthorizationProblem(
+        rider?.fundingAuthorizationId,
+        input.userId,
+      );
+    if (authorizationProblem) violations.push(authorizationProblem);
   }
 
   const monthlyLimit = eligibility.monthlyTripLimit ?? 0;

@@ -12,6 +12,7 @@ import {
 } from "../../middlewares/fileUploaderHandlar";
 import { parseRequestBody } from "../../middlewares/parseBody";
 import { parseBody } from "../../../util/parse";
+import { signupLimiter } from "../../../services/rate-limiter";
 
 const router = express.Router();
 
@@ -47,6 +48,7 @@ router.get(
 router
   .route("/")
   .post(
+    signupLimiter,
     // Public route: only license/profile images, max 20MB each
     getUploadFields([
       "image",

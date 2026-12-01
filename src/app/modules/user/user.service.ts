@@ -18,6 +18,11 @@ import {
 } from "../../../helpers/dispatcherRouteCache";
 import { findInvalidDispatcherRoutes } from "../../../util/permissionRouteList";
 import QueryBuilder from "../../builder/queryBuilder";
+import {
+  AuthorizationClaim,
+  FundingAuthorizationServices,
+} from "../funding_sources/funding_authorization.service";
+import { isRiderFullyCovered } from "../funding_sources/fundingCoverage";
 
 // Public signup: only riders and drivers can self-register.
 const SIGNUP_ROLES: string[] = [USER_ROLES.USER, USER_ROLES.DRIVER];
@@ -100,7 +105,35 @@ const createUserToDB = async (payload: Partial<IUser>): Promise<IUser> => {
     safePayload.driverData = pickFields(payload.driverData, DRIVER_DATA_FIELDS);
   }
 
-  const createUser = await User.create(safePayload);
+  // Riders: verify the authorization ID against the county's funding source
+  // and reserve it for this new account before the user is saved.
+  const userId = new Types.ObjectId();
+  let claim: AuthorizationClaim | null = null;
+  if (payload.role === USER_ROLES.USER) {
+    claim = await FundingAuthorizationServices.claimAuthorization({
+      countyId: safePayload.county,
+      code: safePayload.authorizationID,
+      userId,
+    });
+    if (claim.code) safePayload.authorizationID = claim.code;
+    else delete safePayload.authorizationID;
+    if (claim.authorizationId) {
+      safePayload.fundingAuthorizationId = claim.authorizationId;
+    }
+  } else {
+    delete safePayload.authorizationID;
+  }
+
+  let createUser;
+  try {
+    createUser = await User.create({ ...safePayload, _id: userId });
+  } catch (error) {
+    await FundingAuthorizationServices.releaseAuthorization(
+      claim?.authorizationId ?? null,
+      userId,
+    );
+    throw error;
+  }
   if (!createUser) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to create user");
   }
@@ -146,12 +179,17 @@ const getUserProfileFromDB = async (
   // Riders: the app shows the one-time "add your card" screen while this is false.
   const profile =
     typeof isExistUser.toJSON === "function" ? isExistUser.toJSON() : isExistUser;
+  // Free = admin-exempt rider or a 100% free funding source.
+  const fullyCovered =
+    profile.role === USER_ROLES.USER
+      ? await isRiderFullyCovered(id)
+      : Boolean(profile.isCoPayExempt);
   return {
     ...profile,
+    isFullyCovered: fullyCovered,
     hasSavedCard:
-      Boolean(profile.stripeDefaultPaymentMethodId) ||
-      Boolean(profile.isCoPayExempt),
-    cardRequired: !profile.isCoPayExempt,
+      Boolean(profile.stripeDefaultPaymentMethodId) || fullyCovered,
+    cardRequired: !fullyCovered,
   } as Partial<IUser>;
 };
 
@@ -173,6 +211,7 @@ const updateProfileToDB = async (
       ? PROFILE_UPDATE_FIELDS.filter((field) => field !== "middleName")
       : PROFILE_UPDATE_FIELDS;
   const safePayload: Record<string, unknown> = pickFields(payload, allowedFields);
+  let claim: AuthorizationClaim | null = null;
 
   // The app's "Complete your profile" popup asks a rider for these when they
   // are missing (e.g. a rider created from the admin dashboard without them).
@@ -192,15 +231,31 @@ const updateProfileToDB = async (
     }
     const authId = String(payload.authorizationID ?? "").trim();
     if (!isExistUser.authorizationID?.trim() && authId) {
-      safePayload.authorizationID = authId;
+      claim = await FundingAuthorizationServices.claimAuthorization({
+        countyId: safePayload.county ?? isExistUser.county,
+        code: authId,
+        userId: new Types.ObjectId(String(id)),
+      });
+      safePayload.authorizationID = claim.code;
+      if (claim.authorizationId) {
+        safePayload.fundingAuthorizationId = claim.authorizationId;
+      }
     }
   }
 
-  const updateDoc = await User.findOneAndUpdate({ _id: id }, safePayload, {
-    new: true,
-    runValidators: true,
-  });
-  return updateDoc;
+  try {
+    const updateDoc = await User.findOneAndUpdate({ _id: id }, safePayload, {
+      new: true,
+      runValidators: true,
+    });
+    return updateDoc;
+  } catch (error) {
+    await FundingAuthorizationServices.releaseAuthorization(
+      claim?.authorizationId ?? null,
+      new Types.ObjectId(String(id)),
+    );
+    throw error;
+  }
 };
 
 // driver list

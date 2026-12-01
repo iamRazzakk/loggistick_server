@@ -35,3 +35,15 @@ export const authLimiter = rateLimit({
     message: "Too many auth attempts, please try again later",
   },
 });
+
+// Public signup: limits brute-forcing authorization IDs.
+export const signupLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipInTest,
+  message: {
+    message: "Too many signup attempts, please try again later",
+  },
+});

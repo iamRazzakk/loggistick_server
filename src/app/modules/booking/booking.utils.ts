@@ -8,6 +8,7 @@ import { ICounty } from "../serviceAndTariff/counties/counties.interface";
 import { County } from "../serviceAndTariff/counties/counties.model";
 import { Booking } from "./booking.model";
 import { User } from "../user/user.model";
+import { isRiderFullyCovered } from "../funding_sources/fundingCoverage";
 import stripe from "../../../config/stripe";
 import config from "../../../config";
 import { IBooking } from "./booking.interface";
@@ -317,12 +318,13 @@ const rateCardFor = (
   };
 };
 
-/** True when the rider is marked 100% free (no passenger co-pay). */
-export const isCoPayExemptRider = async (userId?: unknown) => {
-  if (!userId || !Types.ObjectId.isValid(String(userId))) return false;
-  const rider = await User.findById(userId).select("isCoPayExempt").lean();
-  return Boolean(rider?.isCoPayExempt);
-};
+/**
+ * True when the rider pays no passenger co-pay: marked exempt by an admin, or
+ * their funding source is 100% free. `countyId` is the trip's county, used
+ * only when the rider has no county of their own.
+ */
+export const isCoPayExemptRider = (userId?: unknown, countyId?: unknown) =>
+  isRiderFullyCovered(userId, countyId);
 
 export const getTripPrice = async (input: {
   pickup: LngLat;
@@ -446,7 +448,7 @@ export const getTripPrice = async (input: {
 
   // 100% free rider: the passenger pays nothing. The funding-source share is
   // unchanged, so totalPrice drops by the co-pay.
-  if (await isCoPayExemptRider(input.userId)) {
+  if (await isCoPayExemptRider(input.userId, pickupCounty._id)) {
     for (const leg of legs) leg.passengerCoPay = 0;
   }
 
@@ -564,7 +566,7 @@ const coPayAmount = (booking: { passengerCoPay?: number; price?: number }) =>
  */
 export const handlePayment = async (id: string) => {
   const existing = await Booking.findById(id).select(
-    "price passengerCoPay userId bookingStatus paymentStatus stripeCheckoutSessionId",
+    "price passengerCoPay userId countyId bookingStatus paymentStatus stripeCheckoutSessionId",
   );
   if (!existing) throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
   if (existing.bookingStatus !== "trip-completed") {
@@ -580,7 +582,7 @@ export const handlePayment = async (id: string) => {
     );
   }
 
-  const amount = (await isCoPayExemptRider(existing.userId))
+  const amount = (await isCoPayExemptRider(existing.userId, existing.countyId))
     ? 0
     : coPayAmount(existing);
   if (amount <= 0) {
@@ -655,11 +657,11 @@ export const handlePayment = async (id: string) => {
 export const chargeCopayOnArrival = async (id: string) => {
   try {
     const booking = await Booking.findById(id).select(
-      "price passengerCoPay userId paymentStatus stripeCheckoutSessionId",
+      "price passengerCoPay userId countyId paymentStatus stripeCheckoutSessionId",
     );
     if (!booking || booking.paymentStatus === "paid") return;
 
-    const amount = (await isCoPayExemptRider(booking.userId))
+    const amount = (await isCoPayExemptRider(booking.userId, booking.countyId))
       ? 0
       : coPayAmount(booking);
     if (amount <= 0) {

@@ -9,6 +9,7 @@ import { generateDateOfBirth } from "../../../util/generateDateOfBirth";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { emailHelper } from "../../../helpers/emailHelper";
 import { errorLogger } from "../../../shared/logger";
+import { FundingAuthorizationServices } from "../funding_sources/funding_authorization.service";
 
 const generateLoggPassword = () => {
   const randomValue = crypto.randomInt(100000, 1000000);
@@ -60,8 +61,6 @@ const createUserManagement = async (input: CreateRiderInput) => {
       : generateDateOfBirth(),
   };
   if (input.middleName?.trim()) payload.middleName = input.middleName.trim();
-  if (input.authorizationID?.trim())
-    payload.authorizationID = input.authorizationID.trim();
   if (input.location?.trim()) payload.location = input.location.trim();
   if (input.homeAddress?.address?.trim()) {
     payload.homeAddress = {
@@ -74,7 +73,28 @@ const createUserManagement = async (input: CreateRiderInput) => {
   if (input.county) payload.county = new Types.ObjectId(input.county);
   if (input.isCoPayExempt) payload.isCoPayExempt = true;
 
-  const result = await User.create(payload);
+  // Same authorization-ID check as public signup.
+  const userId = new Types.ObjectId();
+  const claim = await FundingAuthorizationServices.claimAuthorization({
+    countyId: input.county,
+    code: input.authorizationID,
+    userId,
+  });
+  if (claim.code) payload.authorizationID = claim.code;
+  if (claim.authorizationId) {
+    payload.fundingAuthorizationId = claim.authorizationId;
+  }
+
+  let result;
+  try {
+    result = await User.create({ ...payload, _id: userId });
+  } catch (error) {
+    await FundingAuthorizationServices.releaseAuthorization(
+      claim.authorizationId,
+      userId,
+    );
+    throw error;
+  }
 
   const name =
     `${result.firstName} ${result.middleName ? result.middleName + " " : ""}${result.lastName}`.trim();

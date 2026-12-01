@@ -3,6 +3,7 @@ import ApiError from "../../../errors/ApiErrors";
 import stripe from "../../../config/stripe";
 import { USER_ROLES } from "../../../enums/user";
 import { User } from "../user/user.model";
+import { isRiderFullyCovered } from "../funding_sources/fundingCoverage";
 import {
   CARD_SETUP,
   createCardSetupCheckoutSession,
@@ -53,12 +54,14 @@ const getCardStatus = async (userId: string, sessionId?: string) => {
   // A 100% free rider never pays a co-pay, so the app must not ask for a card.
   // `hasSavedCard` is also true for them, so app builds that only read
   // `hasSavedCard` skip the add-card screen too.
-  const cardRequired = !user.isCoPayExempt;
+  // Also true when the rider's funding source is 100% free.
+  const fullyCovered = await isRiderFullyCovered(userId);
+  const cardRequired = !fullyCovered;
   const saved = Boolean(user.stripeDefaultPaymentMethodId);
   return {
     hasSavedCard: saved || !cardRequired,
     cardRequired,
-    isCoPayExempt: Boolean(user.isCoPayExempt),
+    isCoPayExempt: fullyCovered,
   };
 };
 

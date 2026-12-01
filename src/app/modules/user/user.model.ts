@@ -94,6 +94,11 @@ const userSchema = new Schema<IUser, UserModal>(
       type: String,
       required: false,
     },
+    fundingAuthorizationId: {
+      type: Schema.Types.ObjectId,
+      ref: "FundingAuthorization",
+      default: null,
+    },
     accessScope: {
       type: [String],
       default: [],
