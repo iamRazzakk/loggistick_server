@@ -1,7 +1,6 @@
 // Signup must reject fake / already-used authorization IDs once a funding
 // source has an ID list, and must reserve a valid ID atomically.
 const countyFindById = jest.fn();
-const authExists = jest.fn();
 const authFindOneAndUpdate = jest.fn();
 
 jest.mock("../../src/app/modules/serviceAndTariff/counties/counties.model", () => ({
@@ -13,7 +12,6 @@ jest.mock("../../src/app/modules/serviceAndTariff/counties/counties.model", () =
 }));
 jest.mock("../../src/app/modules/funding_sources/funding_authorization.model", () => ({
   FundingAuthorization: {
-    exists: (...args: unknown[]) => authExists(...args),
     findOneAndUpdate: (...args: unknown[]) => ({
       select: () => ({ lean: () => authFindOneAndUpdate(...args) }),
     }),
@@ -42,7 +40,6 @@ beforeEach(() => {
     fundingSourceId,
     eligibility: { authorizationIdRequired: true },
   });
-  authExists.mockResolvedValue({ _id: new Types.ObjectId() });
 });
 
 describe("claimAuthorization", () => {
@@ -73,10 +70,9 @@ describe("claimAuthorization", () => {
     expect(update.$set).toMatchObject({ status: "used", assignedUserId: userId });
   });
 
-  it("keeps the old behavior while the source has no ID list", async () => {
-    authExists.mockResolvedValue(null);
-    const result = await claim("anything-1");
-    expect(result).toEqual({ code: "ANYTHING-1", authorizationId: null });
+  it("rejects any code when the county has no funding source", async () => {
+    countyFindById.mockResolvedValue({ fundingSourceId: null, eligibility: {} });
+    await expect(claim("ANYTHING-1")).rejects.toThrow(INVALID_AUTHORIZATION_MESSAGE);
     expect(authFindOneAndUpdate).not.toHaveBeenCalled();
   });
 });

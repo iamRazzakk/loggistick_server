@@ -310,8 +310,8 @@ No-show is allowed only from `assigned`, `confirmed` or `in-progress`, and needs
   staff create a rider, the rider's ID is checked against the funding source of
   the selected county. A valid ID is marked `used` for that rider in a single
   atomic update. A fake, already-used, revoked or expired ID gets the same
-  400 message. The check starts once a source has at least one ID uploaded;
-  before that, the old rule applies (required ID must not be empty).
+  400 message ("Wrong authorization ID…"), which the app shows as a toast.
+  No admin approval is involved.
 - **Revoked IDs.** A rider whose ID the admin revoked, or whose ID has
   expired, cannot book new trips.
 - **100% free.** `FundingSources.isFullyCovered = true` sets the co-pay to 0

@@ -18,7 +18,7 @@ const INSERT_BATCH = 1000;
  * endpoint cannot be used to discover which codes exist.
  */
 export const INVALID_AUTHORIZATION_MESSAGE =
-  "Invalid authorization ID for the selected county. Please check the ID or contact your provider.";
+  "Wrong authorization ID for the selected county. Please check the ID and try again.";
 
 export const normalizeAuthorizationCode = (value: unknown) =>
   String(value ?? "")
@@ -224,7 +224,7 @@ const fundingSourceIdOfCounty = async (countyId: unknown) => {
 export type AuthorizationClaim = {
   /** Normalized code to store on the user ("" when none was given). */
   code: string;
-  /** Claimed record, or null when the source has no ID list yet. */
+  /** Claimed record, or null when no ID was given (and none is required). */
   authorizationId: Types.ObjectId | null;
 };
 
@@ -233,9 +233,9 @@ export type AuthorizationClaim = {
  * `countyId` and, when valid, marks it used by `userId` in one atomic update
  * so two signups can never take the same code.
  *
- * Verification is enforced only once the funding source has at least one ID
- * uploaded; before that the old behavior applies (required → must not be
- * empty). Call `releaseAuthorization` if creating/updating the user fails.
+ * Any ID that is not in the funding source's list is rejected; no admin
+ * approval step is involved. Call `releaseAuthorization` if creating or
+ * updating the user fails.
  */
 const claimAuthorization = async (input: {
   countyId: unknown;
@@ -247,12 +247,6 @@ const claimAuthorization = async (input: {
 
   if (!county) return { code, authorizationId: null };
 
-  const listEnabled = county.fundingSourceId
-    ? Boolean(
-        await FundingAuthorization.exists({ fundingSourceId: county.fundingSourceId }),
-      )
-    : false;
-
   if (!code) {
     if (county.required) {
       throw new ApiError(
@@ -263,9 +257,7 @@ const claimAuthorization = async (input: {
     return { code, authorizationId: null };
   }
 
-  if (!listEnabled) return { code, authorizationId: null };
-
-  if (!CODE_PATTERN.test(code)) {
+  if (!county.fundingSourceId || !CODE_PATTERN.test(code)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, INVALID_AUTHORIZATION_MESSAGE);
   }
 
