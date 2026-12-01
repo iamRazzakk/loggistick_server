@@ -1,3 +1,4 @@
+import { assignFcmToken, clearFcmToken } from "./fcmToken";
 import { NextFunction, Request, Response } from "express";
 import { StatusCodes } from "http-status-codes";
 import { UserService } from "./user.service";
@@ -167,7 +168,31 @@ const updateDriverApplication = catchAsync(
   },
 );
 
+/** App sends its current push token (after login, on app start, on refresh). */
+const updateFcmToken = catchAsync(async (req: Request, res: Response) => {
+  const saved = await assignFcmToken(req.user.id, req.body?.fcmToken);
+  sendResponse(res, {
+    success: true,
+    statusCode: StatusCodes.OK,
+    message: saved ? "Device token saved" : "No valid device token given",
+    data: { saved },
+  });
+});
+
+/** Logout: this device should get no more pushes for this user. */
+const removeFcmToken = catchAsync(async (req: Request, res: Response) => {
+  await clearFcmToken(req.user.id, req.body?.fcmToken);
+  sendResponse(res, {
+    success: true,
+    statusCode: StatusCodes.OK,
+    message: "Device token removed",
+    data: null,
+  });
+});
+
 export const UserController = {
+  updateFcmToken,
+  removeFcmToken,
   createUser,
   getUserProfile,
   updateProfile,

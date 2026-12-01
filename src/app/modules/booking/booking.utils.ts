@@ -11,6 +11,7 @@ import { User } from "../user/user.model";
 import stripe from "../../../config/stripe";
 import config from "../../../config";
 import { IBooking } from "./booking.interface";
+import { errorLogger } from "../../../shared/logger";
 import {
   chargeSavedCard,
   createCopayCheckoutSession,
@@ -316,6 +317,13 @@ const rateCardFor = (
   };
 };
 
+/** True when the rider is marked 100% free (no passenger co-pay). */
+export const isCoPayExemptRider = async (userId?: unknown) => {
+  if (!userId || !Types.ObjectId.isValid(String(userId))) return false;
+  const rider = await User.findById(userId).select("isCoPayExempt").lean();
+  return Boolean(rider?.isCoPayExempt);
+};
+
 export const getTripPrice = async (input: {
   pickup: LngLat;
   dropoff: LngLat;
@@ -434,6 +442,12 @@ export const getTripPrice = async (input: {
       fundingSourceCharge: priced.charge,
       passengerCoPay: toMoney(card.passenger_copay ?? 0),
     });
+  }
+
+  // 100% free rider: the passenger pays nothing. The funding-source share is
+  // unchanged, so totalPrice drops by the co-pay.
+  if (await isCoPayExemptRider(input.userId)) {
+    for (const leg of legs) leg.passengerCoPay = 0;
   }
 
   const fundingSourceCharge = toMoney(
@@ -566,9 +580,13 @@ export const handlePayment = async (id: string) => {
     );
   }
 
-  const amount = coPayAmount(existing);
+  const amount = (await isCoPayExemptRider(existing.userId))
+    ? 0
+    : coPayAmount(existing);
   if (amount <= 0) {
+    // Nothing to collect: close the trip the same way a paid co-pay does.
     existing.paymentStatus = "paid";
+    existing.bookingStatus = "completed";
     await existing.save();
     return { booking: existing.toObject(), checkoutUrl: null as string | null };
   }
@@ -624,6 +642,62 @@ export const handlePayment = async (id: string) => {
   await existing.save();
 
   return { booking: existing.toObject(), checkoutUrl: session.url };
+};
+
+/**
+ * Collect the passenger co-pay when the driver taps "I've Arrived".
+ * - 100% free rider or zero co-pay: marked paid, no Stripe call.
+ * - Saved card: charged off-session right away.
+ * - No card, or the charge fails: payment stays open. The trip goes on, and
+ *   the rider can still pay from the app ("Pay now") after drop-off.
+ * Never throws: a payment problem must not stop the driver.
+ */
+export const chargeCopayOnArrival = async (id: string) => {
+  try {
+    const booking = await Booking.findById(id).select(
+      "price passengerCoPay userId paymentStatus stripeCheckoutSessionId",
+    );
+    if (!booking || booking.paymentStatus === "paid") return;
+
+    const amount = (await isCoPayExemptRider(booking.userId))
+      ? 0
+      : coPayAmount(booking);
+    if (amount <= 0) {
+      await Booking.updateOne(
+        { _id: id, paymentStatus: { $ne: "paid" } },
+        { $set: { paymentStatus: "paid" } },
+      );
+      return;
+    }
+
+    const rider = await User.findById(booking.userId)
+      .select(
+        "email firstName middleName lastName stripeCustomerId stripeDefaultPaymentMethodId",
+      )
+      .lean();
+    if (!rider?.email || !rider.stripeDefaultPaymentMethodId) return;
+
+    const customerId = await getOrCreateStripeCustomer(rider);
+    await expireCheckoutSession(booking.stripeCheckoutSessionId);
+    const paid = await chargeSavedCard({
+      bookingId: id,
+      amount,
+      customerId,
+      paymentMethodId: rider.stripeDefaultPaymentMethodId,
+      userId: String(booking.userId),
+    });
+    if (!paid) {
+      await Booking.updateOne(
+        { _id: id, paymentStatus: { $ne: "paid" } },
+        {
+          $set: { paymentStatus: "failed" },
+          $unset: { stripeCheckoutSessionId: 1 },
+        },
+      );
+    }
+  } catch (error) {
+    errorLogger.error(`Co-pay charge on arrival failed for booking ${id}`, error);
+  }
 };
 
 export const userDisplayName = (

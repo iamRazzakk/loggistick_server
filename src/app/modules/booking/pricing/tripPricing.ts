@@ -13,6 +13,12 @@ export type MileageSource = "calculated_route" | "actual_gps" | "straight_line";
 
 export type MileageRounding = "none" | "nearest" | "up" | "down";
 
+/** Extra "Mileage rounding" row added from the dashboard ("Add rule"). */
+export type MileageRoundingRule = {
+  mode: MileageRounding;
+  miles?: number | null;
+};
+
 export type ChargeOutcome =
   | "none"
   | "passenger_only"

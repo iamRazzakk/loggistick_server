@@ -10,7 +10,7 @@ const WEEKDAY_MINUTES = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i;
  * Accepts "h:mm AM/PM" and "HH:mm". Returns minutes from midnight, or null.
  */
 
-const clockToMinutes = (time: string) => {
+export const clockToMinutes = (time: string) => {
   if (typeof time !== "string") return null;
   const match = time.trim().match(WEEKDAY_MINUTES);
   if (!match) return null;

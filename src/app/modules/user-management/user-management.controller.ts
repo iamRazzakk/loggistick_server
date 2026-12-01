@@ -16,6 +16,24 @@ const createUserManagement = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+const updateRiderCoPayExempt = catchAsync(
+  async (req: Request, res: Response) => {
+    const result = await UserManagementServices.updateRiderCoPayExempt(
+      String(req.params.id),
+      req.body.isCoPayExempt,
+    );
+    sendResponse(res, {
+      success: true,
+      statusCode: StatusCodes.OK,
+      message: result.isCoPayExempt
+        ? "Rider is now 100% free (no co-pay)."
+        : "Rider now pays the normal co-pay.",
+      data: result,
+    });
+  },
+);
+
 export const UserManagementController = {
   createUserManagement,
+  updateRiderCoPayExempt,
 };

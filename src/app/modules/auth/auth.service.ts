@@ -24,6 +24,7 @@ import { setDispatcherRoutes } from "../../../helpers/dispatcherRouteCache";
 import { Booking } from "../booking/booking.model";
 import { getFirebaseAuth } from "../../../firebase";
 import { AUTH_PROVIDERS } from "../user/user.interface";
+import { assignFcmToken } from "../user/fcmToken";
 
 //login
 const loginUserFromDB = async (payload: ILoginData) => {
@@ -39,9 +40,6 @@ const loginUserFromDB = async (payload: ILoginData) => {
       StatusCodes.BAD_REQUEST,
       "Please verify your account first!",
     );
-  }
-  if (user.role != USER_ROLES.SUPER_ADMIN && !fcmToken) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Device token is required!");
   }
   if (user.role === USER_ROLES.DRIVER) {
     if (!user.isAdminVerifiedDriver) {
@@ -73,13 +71,10 @@ const loginUserFromDB = async (payload: ILoginData) => {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Password is incorrect!");
   }
 
-  if (fcmToken && user.fcmToken !== fcmToken) {
-    await User.updateMany(
-      { _id: { $ne: user._id }, fcmToken },
-      { $set: { fcmToken: null } },
-    );
-    await User.findByIdAndUpdate(user._id, { fcmToken });
-  }
+  // Device push token. Not required: some devices get none at login, and
+  // the app sends it later with PATCH /user/fcm-token. The old
+  // "test_fcm_token" placeholder is never saved.
+  await assignFcmToken(user._id, fcmToken);
 
   if (user.role === USER_ROLES.DISPATCHER) {
     setDispatcherRoutes(user._id.toString(), user.accessScope ?? []);
@@ -186,10 +181,7 @@ const socialLoginFromDB = async (payload: ISocialLoginData) => {
     });
   }
 
-  // 3. Same checks as normal login
-  if (!fcmToken) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Device token is required!");
-  }
+  // 3. Same checks as normal login (device token is optional, see login)
   if (user.role === USER_ROLES.DRIVER && !user.isAdminVerifiedDriver) {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
@@ -203,13 +195,7 @@ const socialLoginFromDB = async (payload: ISocialLoginData) => {
     );
   }
 
-  if (user.fcmToken !== fcmToken) {
-    await User.updateMany(
-      { _id: { $ne: user._id }, fcmToken },
-      { $set: { fcmToken: null } },
-    );
-    await User.findByIdAndUpdate(user._id, { fcmToken });
-  }
+  await assignFcmToken(user._id, fcmToken);
 
   const accessToken = jwtHelpers.createAccessToken({
     id: user._id.toString(),

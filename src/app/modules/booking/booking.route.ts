@@ -113,6 +113,9 @@ router
   .route("/calculate-price")
   .post(
     auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN, USER_ROLES.USER),
+    // Dispatchers need the "Fare & Payment" route; the fare is still
+    // calculated by the server when the booking is created.
+    checkDispatcherRoute("/bookings/fare-payment"),
     BookingController.calculateTotalTripPrice,
   );
 router

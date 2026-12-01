@@ -47,6 +47,7 @@ const COMMON_KEYS = [
   "mileageSource",
   "mileageRounding",
   "mileagePrecision",
+  "mileageRoundingRules",
   "mobilityBillingMap",
   "chargeRules",
   "cancellationNoShow",

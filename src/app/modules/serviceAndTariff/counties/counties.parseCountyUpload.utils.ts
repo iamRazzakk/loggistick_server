@@ -37,6 +37,7 @@ const JSON_FIELDS = [
   "mileage_brackets",
   "zonePricing",
   "mobilityBillingMap",
+  "mileageRoundingRules",
   "chargeRules",
   "geofences",
   "pricingRules",

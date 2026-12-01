@@ -26,6 +26,8 @@ type CreateRiderInput = {
   location?: string;
   homeAddress?: { address: string; coordinates?: [number, number] };
   county?: string;
+  /** 100% free rider: no co-pay, no card needed at login. */
+  isCoPayExempt?: boolean;
 };
 
 /**
@@ -70,6 +72,7 @@ const createUserManagement = async (input: CreateRiderInput) => {
     };
   }
   if (input.county) payload.county = new Types.ObjectId(input.county);
+  if (input.isCoPayExempt) payload.isCoPayExempt = true;
 
   const result = await User.create(payload);
 
@@ -97,6 +100,24 @@ const createUserManagement = async (input: CreateRiderInput) => {
   return { ...rider, credentialsEmailSent };
 };
 
+/**
+ * Admin/dispatcher turns "100% free" on or off for a rider. Only trips priced
+ * after the change use the new value; an unpaid trip is also checked again when
+ * the co-pay is collected.
+ */
+const updateRiderCoPayExempt = async (id: string, isCoPayExempt: boolean) => {
+  const rider = await User.findOneAndUpdate(
+    { _id: id, role: USER_ROLES.USER },
+    { $set: { isCoPayExempt } },
+    { new: true },
+  )
+    .select("firstName middleName lastName email isCoPayExempt")
+    .lean();
+  if (!rider) throw new ApiError(StatusCodes.NOT_FOUND, "Rider not found");
+  return rider;
+};
+
 export const UserManagementServices = {
   createUserManagement,
+  updateRiderCoPayExempt,
 };

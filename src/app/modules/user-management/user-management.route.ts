@@ -16,4 +16,13 @@ router.post(
   UserManagementController.createUserManagement,
 );
 
+// Turn "100% free" (no co-pay, no card) on or off for a rider.
+router.patch(
+  "/:id/copay-exempt",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/riders"),
+  validateRequest(UserManagementValidations.updateCoPayExemptZodSchema),
+  UserManagementController.updateRiderCoPayExempt,
+);
+
 export const UserManagementRoutes = router;

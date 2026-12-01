@@ -6,8 +6,10 @@ import config from "../config";
 import stripe from "../config/stripe";
 import { Booking } from "../app/modules/booking/booking.model";
 import {
+  CARD_SETUP,
   COPAY_CHARGE,
   finalizePassengerCopay,
+  saveCardFromSetupSession,
   saveUserPaymentMethod,
   stripeId,
 } from "./stripeCopay";
@@ -54,6 +56,13 @@ const handleStripeWebhook = async (req: Request, res: Response) => {
     switch (eventType) {
       case "checkout.session.completed": {
         const session = event.data.object as Stripe.Checkout.Session;
+        // One-time "save your card" checkout after login (no charge).
+        if (session.mode === "setup") {
+          if (session.metadata?.charge === CARD_SETUP) {
+            await saveCardFromSetupSession(session);
+          }
+          break;
+        }
         const bookingId = session.metadata?.bookingId;
         /**
          * Only a paid Checkout marks paymentStatus "paid".

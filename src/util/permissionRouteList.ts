@@ -2,6 +2,8 @@ export const DISPATCHER_FRONTEND_ROUTES = [
   "/dashboard",
   "/operations",
   "/bookings",
+  // Step 8 "Fare & Payment" of the manual booking form.
+  "/bookings/fare-payment",
   "/live",
   "/drivers",
   "/riders",

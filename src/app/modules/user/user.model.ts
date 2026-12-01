@@ -217,6 +217,11 @@ const userSchema = new Schema<IUser, UserModal>(
       type: String,
       required: false,
     },
+    // 100% free rider: no co-pay and no card needed. Admin/dispatcher only.
+    isCoPayExempt: {
+      type: Boolean,
+      default: false,
+    },
   },
   {
     timestamps: true,

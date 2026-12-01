@@ -7,6 +7,7 @@ import {
   SEND_PUSH_NOTIFICATION_JOB,
 } from "../queue/pushNotification.queue";
 import { logger } from "../shared/logger";
+import { userRoom } from "./socketRooms";
 
 // export const sendNotifications = async (data: any): Promise<INotification> => {
 //   const result = await Notification.create(data);
@@ -21,16 +22,40 @@ import { logger } from "../shared/logger";
 //   return result;
 // };
 
+/**
+ * Send a socket event only to the given users. Every authenticated socket
+ * joins its own `user:<id>` room (see socketHelper), so nobody else gets it.
+ * Never throws: a socket problem must not break the request.
+ */
+export const emitToUsers = (
+  userIds: unknown | unknown[],
+  event: string,
+  payload: unknown,
+) => {
+  try {
+    const socketIo = (global as typeof globalThis & { io?: any }).io;
+    if (!socketIo) return;
+    const ids = [
+      ...new Set(
+        (Array.isArray(userIds) ? userIds : [userIds])
+          .map((id) => (id == null ? "" : String(id).trim()))
+          .filter(Boolean),
+      ),
+    ];
+    if (!ids.length) return;
+    socketIo.to(ids.map(userRoom)).emit(event, payload);
+  } catch (error) {
+    logger.error(`Socket emit "${event}" failed: ${error}`);
+  }
+};
+
 export const sendNotifications = async (data: any): Promise<INotification> => {
   const result = await Notification.create(data);
 
-  try {
-    const socketIo = (global as typeof globalThis & { io?: any }).io;
-    if (socketIo && data?.receiver) {
-      socketIo.emit(`get-notification::${data.receiver}`, result);
-    }
-  } catch (error) {
-    logger.error(`Socket notification failed: ${error}`);
+  // Was io.emit (every connected user got everyone's notifications).
+  // Same event name, now only to the receiver.
+  if (data?.receiver) {
+    emitToUsers(data.receiver, `get-notification::${data.receiver}`, result);
   }
 
   return result;

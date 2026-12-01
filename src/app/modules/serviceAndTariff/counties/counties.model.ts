@@ -172,6 +172,16 @@ const countySchema = new Schema<ICounty>(
       enum: ["none", "nearest", "up", "down"],
     },
     mileagePrecision: { type: Number },
+    mileageRoundingRules: {
+      type: [
+        {
+          _id: false,
+          mode: { type: String, enum: ["none", "nearest", "up", "down"], required: true },
+          miles: { type: Number, default: null },
+        },
+      ],
+      default: undefined,
+    },
     mobilityBillingMap: {
       type: [mobilityBillingMapSchema],
       default: undefined,
@@ -207,6 +217,8 @@ const countySchema = new Schema<ICounty>(
       maximumCompanions: { type: Number },
       companionCharge: { type: Number },
       tripReasons: { type: [tripReasonSchema], default: undefined },
+      advanceBookingHoursInside: { type: Number, default: 0, min: 0 },
+      advanceBookingHoursOutside: { type: Number, default: 0, min: 0 },
     },
     reporting: {
       templateName: { type: String },

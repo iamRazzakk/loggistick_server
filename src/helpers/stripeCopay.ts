@@ -5,8 +5,13 @@ import config from "../config";
 import { User } from "../app/modules/user/user.model";
 import { Booking } from "../app/modules/booking/booking.model";
 import { Payment } from "../app/modules/payment/payment.model";
-import { sendNotifications, sendPushNotification } from "./notificationsHelper";
+import {
+  emitToUsers,
+  sendNotifications,
+  sendPushNotification,
+} from "./notificationsHelper";
 import { USER_ROLES } from "../enums/user";
+import { emitBookingStatus } from "../app/modules/booking/booking.events";
 
 export const COPAY_CHARGE = "passenger-copay";
 
@@ -111,18 +116,26 @@ export const finalizePassengerCopay = async (params: {
   bookingId: string;
   txnNumber: string;
 }) => {
-  const booking = await Booking.findOneAndUpdate(
+  // The co-pay is now charged when the driver taps "I've Arrived", so the trip
+  // is usually still running here: only mark it paid. If the rider is paying
+  // late (after drop-off), the trip is closed as "completed" as before.
+  let booking = await Booking.findOneAndUpdate(
     { _id: params.bookingId, paymentStatus: { $ne: "paid" } },
     {
-      $set: {
-        bookingStatus: "completed",
-        paymentStatus: "paid",
-      },
+      $set: { paymentStatus: "paid" },
       $unset: { stripeCheckoutSessionId: 1 },
     },
     { new: true },
   );
   if (!booking) return null;
+  if (booking.bookingStatus === "trip-completed") {
+    booking =
+      (await Booking.findOneAndUpdate(
+        { _id: booking._id, bookingStatus: "trip-completed" },
+        { $set: { bookingStatus: "completed" } },
+        { new: true },
+      )) ?? booking;
+  }
 
   await Payment.updateOne(
     { bookingId: booking._id },
@@ -141,6 +154,12 @@ export const finalizePassengerCopay = async (params: {
     { upsert: true },
   );
 
+  // Live update for the rider's and driver's apps (paid, maybe completed).
+  emitBookingStatus(booking.toObject(), {
+    title: "Co-pay paid",
+    body: "Your trip co-pay has been paid.",
+  });
+
   const admin = await User.find({ role: USER_ROLES.SUPER_ADMIN })
     .select("_id")
     .lean();
@@ -152,13 +171,13 @@ export const finalizePassengerCopay = async (params: {
   await Promise.all([
     sendPushNotification({
       userIds: recipients,
-      title: "Co-pay received",
-      body: "Passenger co-pay is paid. The route can start.",
+      title: "Co-pay paid",
+      body: "Your trip co-pay has been paid.",
       data: { screen: "booking", referenceId: String(booking._id) },
     }),
     sendNotifications({
-      text: "Trip completed",
-      description: "The trip has been completed.",
+      text: "Co-pay paid",
+      description: "Your trip co-pay has been paid.",
       sender: admin?.[0]?._id,
       receiver: booking.userId,
       referenceId: String(booking._id),
@@ -227,6 +246,83 @@ export const expireCheckoutSession = async (sessionId?: string) => {
     // Session is already expired, completed, or missing.
   }
 };
+
+/** Metadata tag for the one-time "save your card" Checkout (setup mode, no charge). */
+export const CARD_SETUP = "card-setup";
+
+/**
+ * Checkout in setup mode: the rider enters a card once, nothing is charged.
+ * The saved card is later charged off-session by `chargeSavedCard`.
+ */
+export const createCardSetupCheckoutSession = async (params: {
+  customerId: string;
+  userId: string;
+}) => {
+  const metadata = { charge: CARD_SETUP, userId: params.userId };
+  return stripe.checkout.sessions.create({
+    mode: "setup",
+    currency: "usd",
+    customer: params.customerId,
+    payment_method_types: ["card"],
+    client_reference_id: params.userId,
+    setup_intent_data: { metadata },
+    metadata,
+    success_url: `${config.stripe.paymentSuccess}?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${config.stripe.paymentCancel}`,
+  });
+};
+
+/**
+ * Save the card from a completed setup-mode Checkout session.
+ * Safe to call more than once (webhook + app polling).
+ */
+export const saveCardFromSetupSession = async (
+  session: Stripe.Checkout.Session,
+) => {
+  if (session.mode !== "setup" || session.status !== "complete") return false;
+  const userId = session.metadata?.userId;
+  const setupIntentId = stripeId(session.setup_intent);
+  if (!userId || !setupIntentId) return false;
+  const intent = await stripe.setupIntents.retrieve(setupIntentId);
+  if (intent.status !== "succeeded") return false;
+
+  const before = await User.findById(userId)
+    .select("stripeDefaultPaymentMethodId")
+    .lean();
+  await saveUserPaymentMethod(
+    userId,
+    stripeId(intent.customer) ?? stripeId(session.customer),
+    stripeId(intent.payment_method),
+  );
+  const after = await User.findById(userId)
+    .select("stripeDefaultPaymentMethodId")
+    .lean();
+
+  // The webhook and the app's card-status check can both land here for the
+  // same card; only tell the rider once, when the saved card really changed.
+  if (
+    after?.stripeDefaultPaymentMethodId &&
+    after.stripeDefaultPaymentMethodId !== before?.stripeDefaultPaymentMethodId
+  ) {
+    emitToUsers(userId, CARD_SAVED_EVENT, { hasSavedCard: true });
+    try {
+      await sendNotifications({
+        text: "Card added",
+        description: "Your payment card was saved successfully.",
+        sender: userId,
+        receiver: userId,
+        screen: "push_notification",
+        type: "admin",
+      });
+    } catch (error) {
+      // The card is saved; a failed notification must not undo that.
+    }
+  }
+  return true;
+};
+
+/** Socket event: the rider's card was saved. Payload `{ hasSavedCard: true }`. */
+export const CARD_SAVED_EVENT = "card:saved";
 
 const copayMetadata = (bookingId: string, userId: string) => ({
   bookingId,

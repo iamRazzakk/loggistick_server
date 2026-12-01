@@ -7,8 +7,8 @@ import { User } from "../app/modules/user/user.model";
 
 export type SocketUser = { id: string; role: string };
 
-/** Room every authenticated socket joins — emit to a person with io.to(userRoom(id)). */
-export const userRoom = (userId: string) => `user:${userId}`;
+import { userRoom } from "./socketRooms";
+export { userRoom };
 
 // Token from: io(url, { auth: { token } }) · Authorization: Bearer header · ?token=
 const readToken = (socket: Socket): string | undefined => {

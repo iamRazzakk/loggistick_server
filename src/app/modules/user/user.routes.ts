@@ -15,6 +15,23 @@ import { parseBody } from "../../../util/parse";
 
 const router = express.Router();
 
+const ANY_LOGGED_IN = [
+  USER_ROLES.SUPER_ADMIN,
+  USER_ROLES.DISPATCHER,
+  USER_ROLES.USER,
+  USER_ROLES.DRIVER,
+];
+
+// Device push token: save the current one / remove it on logout.
+router
+  .route("/fcm-token")
+  .patch(
+    auth(...ANY_LOGGED_IN),
+    validateRequest(UserValidation.fcmTokenZodSchema),
+    UserController.updateFcmToken,
+  )
+  .delete(auth(...ANY_LOGGED_IN), UserController.removeFcmToken);
+
 router.get(
   "/profile",
   auth(

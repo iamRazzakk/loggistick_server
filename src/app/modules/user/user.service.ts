@@ -1,6 +1,9 @@
 import { IUser } from "./user.interface";
 import { JwtPayload } from "jsonwebtoken";
 import { User } from "./user.model";
+import { Types } from "mongoose";
+import { County } from "../serviceAndTariff/counties/counties.model";
+import { Booking } from "../booking/booking.model";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
 import generateOTP from "../../../util/generateOTP";
@@ -140,7 +143,16 @@ const getUserProfileFromDB = async (
   if (!isExistUser) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "User doesn't exist!");
   }
-  return isExistUser;
+  // Riders: the app shows the one-time "add your card" screen while this is false.
+  const profile =
+    typeof isExistUser.toJSON === "function" ? isExistUser.toJSON() : isExistUser;
+  return {
+    ...profile,
+    hasSavedCard:
+      Boolean(profile.stripeDefaultPaymentMethodId) ||
+      Boolean(profile.isCoPayExempt),
+    cardRequired: !profile.isCoPayExempt,
+  } as Partial<IUser>;
 };
 
 const updateProfileToDB = async (
@@ -160,7 +172,29 @@ const updateProfileToDB = async (
     isExistUser.role === USER_ROLES.DISPATCHER
       ? PROFILE_UPDATE_FIELDS.filter((field) => field !== "middleName")
       : PROFILE_UPDATE_FIELDS;
-  const safePayload = pickFields(payload, allowedFields);
+  const safePayload: Record<string, unknown> = pickFields(payload, allowedFields);
+
+  // The app's "Complete your profile" popup asks a rider for these when they
+  // are missing (e.g. a rider created from the admin dashboard without them).
+  // A rider may fill them in once; changing them later stays with staff.
+  if (isExistUser.role === USER_ROLES.USER) {
+    const county = (payload as { county?: unknown }).county;
+    if (!isExistUser.county && county != null && county !== "") {
+      const countyId = String(county);
+      if (!Types.ObjectId.isValid(countyId)) {
+        throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid county");
+      }
+      const exists = await County.exists({ _id: countyId });
+      if (!exists) {
+        throw new ApiError(StatusCodes.BAD_REQUEST, "County not found");
+      }
+      safePayload.county = new Types.ObjectId(countyId);
+    }
+    const authId = String(payload.authorizationID ?? "").trim();
+    if (!isExistUser.authorizationID?.trim() && authId) {
+      safePayload.authorizationID = authId;
+    }
+  }
 
   const updateDoc = await User.findOneAndUpdate({ _id: id }, safePayload, {
     new: true,
@@ -173,16 +207,59 @@ const updateProfileToDB = async (
 const PUBLIC_DRIVER_FIELDS =
   "firstName middleName lastName profile trip isOnDuty location";
 
+/** Never sent in a user list (internal or payment ids). */
+const HIDDEN_LIST_FIELDS =
+  "-tokenVersion -socialId -stripeCustomerId -stripeDefaultPaymentMethodId";
+
+/** Page size for user lists: default 10, never more than this per request. */
+const USER_LIST_MAX_LIMIT = 200;
+
+const listPaging = (query: Record<string, any>) => {
+  const toInt = (value: unknown, fallback: number) => {
+    const n = Math.floor(Number(value));
+    return Number.isFinite(n) && n >= 1 ? n : fallback;
+  };
+  return {
+    page: toInt(query.page, 1),
+    limit: Math.min(toInt(query.limit, 10), USER_LIST_MAX_LIMIT),
+  };
+};
+
+const FINISHED_TRIP_STATUSES = ["completed", "trip-completed"];
+
+/**
+ * The `trip` field on User is never updated, so lists showed 0 trips.
+ * Count finished trips from bookings instead (by rider or by driver).
+ */
+const withTripCounts = async <T extends { _id: unknown }>(
+  users: T[],
+  by: "userId" | "driverId",
+) => {
+  if (!users.length) return users;
+  const counts = await Booking.aggregate<{ _id: Types.ObjectId; count: number }>([
+    {
+      $match: {
+        [by]: { $in: users.map((u) => u._id) },
+        bookingStatus: { $in: FINISHED_TRIP_STATUSES },
+      },
+    },
+    { $group: { _id: `$${by}`, count: { $sum: 1 } } },
+  ]);
+  const byId = new Map(counts.map((c) => [String(c._id), c.count]));
+  return users.map((u) => ({ ...u, trip: byId.get(String(u._id)) ?? 0 }));
+};
+
 const getAllDriversFromDB = async (
   query: Record<string, any>,
   actor?: JwtPayload,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
   const { searchTerm, ...restQuery } = query;
   const term = String(searchTerm ?? "").trim();
-  const filter: Record<string, unknown> = {
+  const base = {
     role: USER_ROLES.DRIVER,
     isAdminVerifiedDriver: true,
   };
+  const filter: Record<string, unknown> = { ...base };
 
   if (term) {
     const words = term
@@ -199,17 +276,28 @@ const getAllDriversFromDB = async (
     }));
   }
 
+  const isRider = actor?.role === USER_ROLES.USER;
   // Riders only see public driver info; admins/dispatchers see everything.
-  const baseQuery = User.find(filter);
-  if (actor?.role === USER_ROLES.USER) {
-    baseQuery.select(PUBLIC_DRIVER_FIELDS);
-  }
+  const baseQuery = User.find(filter).select(
+    isRider ? PUBLIC_DRIVER_FIELDS : HIDDEN_LIST_FIELDS,
+  );
 
-  const qb = new QueryBuilder(baseQuery, restQuery).filter().paginate();
-  const [data, meta] = await Promise.all([
+  // Riders may only search and page. Staff may also filter by fields.
+  const qb = new QueryBuilder(baseQuery, {
+    ...(isRider ? {} : restQuery),
+    ...listPaging(query),
+  }).filter();
+  // Query-string filters must not replace the base conditions
+  // (e.g. ?role=SUPER_ADMIN used to list admins here).
+  qb.modelQuery = qb.modelQuery.where(base).sort("-createdAt _id");
+  qb.paginate();
+
+  const [docs, meta] = await Promise.all([
     qb.modelQuery.exec(),
     qb.getPaginationInfo(),
   ]);
+  const plain = docs.map((d) => d.toJSON() as IUser & { _id: Types.ObjectId });
+  const data = await withTripCounts(plain, "driverId");
   return { data, meta };
 };
 
@@ -217,20 +305,27 @@ const getAllDriversFromDB = async (
 const getAllRidersFromDB = async (
   query: Record<string, any>,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
-  const qb = new QueryBuilder(User.find({ role: USER_ROLES.USER }), query)
+  const base = { role: USER_ROLES.USER };
+  const qb = new QueryBuilder(User.find(base).select(HIDDEN_LIST_FIELDS), {
+    ...query,
+    ...listPaging(query),
+  })
     .filter()
     .sort()
-    .search(["firstName", "lastName", "middleName", "email", "contact"])
-    .paginate();
-  qb.modelQuery = qb.modelQuery.populate({
+    .search(["firstName", "lastName", "middleName", "email", "contact"]);
+  // Query-string filters must not replace the role (?role=SUPER_ADMIN).
+  qb.modelQuery = qb.modelQuery.where(base).populate({
     path: "county",
     select: "name programName",
   });
+  qb.paginate();
 
-  const [data, meta] = await Promise.all([
+  const [docs, meta] = await Promise.all([
     qb.modelQuery.exec(),
     qb.getPaginationInfo(),
   ]);
+  const plain = docs.map((d) => d.toJSON() as IUser & { _id: Types.ObjectId });
+  const data = await withTripCounts(plain, "userId");
   return { data, meta };
 };
 

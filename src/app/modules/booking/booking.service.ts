@@ -20,6 +20,7 @@ import { User } from "../user/user.model";
 import { USER_ROLES } from "../../../enums/user";
 import {
   applyServerFare,
+  chargeCopayOnArrival,
   fareAfterChargeOutcome,
   getTripPrice,
   handlePayment,
@@ -39,6 +40,7 @@ import {
   sendNotifications,
   sendPushNotification,
 } from "../../../helpers/notificationsHelper";
+import { bookingStatusCopy, emitBookingStatus } from "./booking.events";
 
 import { Driverrating } from "../driverrating/driverrating.model";
 import {
@@ -85,7 +87,11 @@ const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) => {
   if (timeError) throw new ApiError(StatusCodes.BAD_REQUEST, timeError);
   const actor = await User.findById(user.id).select("role").lean();
 
-  if (actor?.role === USER_ROLES.SUPER_ADMIN) {
+  // Manual entry: a dispatcher books the same way as an admin.
+  if (
+    actor?.role === USER_ROLES.SUPER_ADMIN ||
+    actor?.role === USER_ROLES.DISPATCHER
+  ) {
     payload.isApproved = "approved";
     payload.bookingStatus = payload.driverId ? "assigned" : "confirmed";
     if (payload.driverId) {
@@ -122,6 +128,7 @@ const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) => {
     countyId: bookingExtras.countyId?.toString(),
     userId: riderId,
     serviceDate: payload.serviceDate,
+    pickupTime: payload.pickupTime,
     tripReason: payload.tripReason,
     passengerSeats: payload.passengerSeats,
     adminOverride: bookingExtras.adminOverride,
@@ -167,7 +174,8 @@ const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) => {
   applyServerFare(payload, quote);
 
   const notifyAdminOfPendingBooking = async (referenceId: string) => {
-    if (actor?.role === USER_ROLES.SUPER_ADMIN) return;
+    // Admin / dispatcher bookings are approved on create — nothing pending.
+    if (payload.isApproved === "approved") return;
     const rider = await User.findById(payload.userId)
       .select("firstName middleName lastName")
       .lean();
@@ -641,6 +649,11 @@ const updateBookingInDB = async (
       );
     }
     const payment = await handlePayment(id);
+    // Settled right away (saved card / nothing owed): tell both apps live.
+    // A Stripe page payment is announced later by finalizePassengerCopay.
+    if (payment.booking.paymentStatus === "paid") {
+      emitBookingStatus(payment.booking as never, undefined, user.id?.toString());
+    }
     const paymentBooking = payment.booking as unknown as Record<
       string,
       unknown
@@ -775,9 +788,29 @@ const updateBookingInDB = async (
     if (!isNoShow) payload.cancelledBy = new Types.ObjectId(user.id);
   }
 
-  const booking = await Booking.findByIdAndUpdate(id, payload, { new: true });
+  // Driver taps "I've Arrived" (status "confirmed" on an assigned trip):
+  // the passenger co-pay is charged now instead of at "Pay now".
+  const isDriverArrival =
+    payload.bookingStatus === "confirmed" &&
+    Boolean(existing.driverId) &&
+    ["assigned", "in-progress"].includes(existing.bookingStatus);
+
+  // Drop-off: a trip whose co-pay is already settled is closed right away.
+  // If it is still unpaid, it stays "trip-completed" so the rider can pay.
+  if (
+    payload.bookingStatus === "trip-completed" &&
+    existing.paymentStatus === "paid"
+  ) {
+    payload.bookingStatus = "completed";
+  }
+
+  let booking = await Booking.findByIdAndUpdate(id, payload, { new: true });
   if (!booking) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
+  }
+  if (isDriverArrival) {
+    await chargeCopayOnArrival(id);
+    booking = (await Booking.findById(id)) ?? booking;
   }
   const changes = collectSystemLogChanges(
     existing.toObject() as unknown as Record<string, unknown>,
@@ -793,25 +826,60 @@ const updateBookingInDB = async (
     description: `Updated booking ${booking._id.toString()}`,
     changes,
   });
-  const userData = await User.findById(booking.userId).select(
-    "firstName lastName role",
-  );
   const actorId = user.id?.toString();
   const recipientIds = [booking.userId, booking.driverId]
     .map((id) => id?.toString())
     .filter((id): id is string => Boolean(id) && id !== actorId);
 
+  const statusChanged = booking.bookingStatus !== existing.bookingStatus;
+  const paymentChanged = booking.paymentStatus !== existing.paymentStatus;
+  // Was "<rider name> <raw status> your trip" (the rider's own name, even
+  // when the driver made the change). Now plain wording per status.
+  const copy = isNoShow
+    ? {
+        title: "Trip marked as no-show",
+        body: `Reason: ${booking.noShowReason ?? "Passenger did not show up"}`,
+      }
+    : statusChanged
+      ? bookingStatusCopy(booking.bookingStatus)
+      : { title: "Trip updated", body: "Your trip details were updated." };
+
+  // Live update for the rider's and driver's apps.
+  if (statusChanged || paymentChanged) {
+    emitBookingStatus(booking.toObject(), copy, actorId);
+  }
+
+  // Rider's in-app notification list (also sent live by socket):
+  // driver arrived and pickup are the ones riders asked for.
+  if (
+    statusChanged &&
+    ["confirmed", "trip-started"].includes(booking.bookingStatus) &&
+    booking.driverId &&
+    String(booking.userId) !== actorId
+  ) {
+    try {
+      await sendNotifications({
+        text: copy.title,
+        description: copy.body,
+        sender: booking.driverId,
+        receiver: booking.userId,
+        referenceId: booking._id.toString(),
+        screen: "booking",
+        type: "user",
+      });
+    } catch (error) {
+      // The trip is updated; a failed notification must not fail the request.
+    }
+  }
+
   await sendPushNotification({
     userIds: recipientIds,
-    title: isNoShow
-      ? "Trip marked as no-show"
-      : `${userData?.firstName} ${userData?.lastName} ${booking.bookingStatus} your trip`,
-    body: isNoShow
-      ? `Reason: ${booking.noShowReason ?? "Passenger did not show up"}`
-      : `${booking.bookingStatus} your trip`,
+    title: copy.title,
+    body: copy.body,
     data: {
       screen: "booking",
       referenceId: booking._id.toString(),
+      bookingStatus: booking.bookingStatus,
     },
   });
   return presentBookingForViewer(booking.toObject(), user.role);

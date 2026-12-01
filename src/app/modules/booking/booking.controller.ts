@@ -240,6 +240,7 @@ const checkContractRules = catchAsync(async (req: Request, res: Response) => {
     countyId: req.body.countyId,
     userId,
     serviceDate: req.body.serviceDate,
+    pickupTime: req.body.pickupTime,
     tripReason: req.body.tripReason,
     passengerSeats:
       req.body.passengerSeats == null ? undefined : Number(req.body.passengerSeats),

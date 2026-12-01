@@ -51,9 +51,18 @@ const createRiderZodSchema = z.object({
     location: z.string().trim().max(300).optional(),
     homeAddress: homeAddressSchema.optional(),
     county: objectId.optional(),
+    isCoPayExempt: z.boolean().optional(),
+  }),
+});
+
+const updateCoPayExemptZodSchema = z.object({
+  params: z.object({ id: objectId }),
+  body: z.object({
+    isCoPayExempt: z.boolean({ required_error: "isCoPayExempt is required" }),
   }),
 });
 
 export const UserManagementValidations = {
   createRiderZodSchema,
+  updateCoPayExemptZodSchema,
 };

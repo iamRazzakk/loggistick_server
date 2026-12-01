@@ -3,6 +3,7 @@ import {
   ChargeOutcome,
   MileageBracket,
   MileageRounding,
+  MileageRoundingRule,
   MileageSource,
   PriceMethod,
   RateCard,
@@ -87,6 +88,10 @@ export type ICountyProgramRules = {
   maximumCompanions?: number;
   companionCharge?: number;
   tripReasons?: ITripReasonRule[];
+  /** Book at least this many hours before pickup for inside trips (0 = no limit). */
+  advanceBookingHoursInside?: number;
+  /** Book at least this many hours before pickup for outside trips (0 = no limit). */
+  advanceBookingHoursOutside?: number;
 };
 
 export type ICancellationNoShowCharges = {
@@ -156,6 +161,8 @@ export interface ICounty {
   mileageSource?: MileageSource;
   mileageRounding?: MileageRounding;
   mileagePrecision?: number;
+  /** Extra mileage rounding rows added with "Add rule". */
+  mileageRoundingRules?: MileageRoundingRule[];
   mobilityBillingMap?: IMobilityBillingMap[];
   chargeRules?: IChargeRules;
   cancellationNoShow?: ICancellationNoShowCharges;

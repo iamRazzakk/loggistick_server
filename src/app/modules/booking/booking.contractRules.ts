@@ -6,6 +6,7 @@ import { County } from "../serviceAndTariff/counties/counties.model";
 import { countyPointGeoFilter } from "../serviceAndTariff/counties/counties.geofence.utils";
 import { User } from "../user/user.model";
 import { Booking } from "./booking.model";
+import { clockToMinutes } from "../appApi/apiBooking/booking.helper";
 import { classifyZone, isCountyEffective, ZoneName } from "./pricing/tripPricing";
 
 type LngLat = [number, number];
@@ -17,6 +18,8 @@ export type ContractRuleInput = {
   countyId?: string;
   userId?: string;
   serviceDate?: string;
+  /** "HH:mm" or "h:mm AM/PM"; enables the advance-booking-hours check. */
+  pickupTime?: string;
   tripReason?: string;
   passengerSeats?: number;
   adminOverride?: boolean;
@@ -189,6 +192,23 @@ export const evaluateContractRules = async (
       violations.push(
         `Maximum companions allowed is ${program.maximumCompanions}.`,
       );
+    }
+  }
+
+  const advanceHours =
+    zone === "inside"
+      ? program.advanceBookingHoursInside ?? 0
+      : program.advanceBookingHoursOutside ?? 0;
+  if (advanceHours > 0 && input.serviceDate && input.pickupTime) {
+    const minutes = clockToMinutes(input.pickupTime);
+    const dayMs = Date.parse(`${input.serviceDate}T00:00`);
+    if (minutes != null && Number.isFinite(dayMs)) {
+      const hoursBefore = (dayMs + minutes * 60_000 - Date.now()) / 3_600_000;
+      if (hoursBefore < advanceHours) {
+        violations.push(
+          `Trips ${zone} the service area must be booked at least ${advanceHours} hour${advanceHours === 1 ? "" : "s"} before pickup.`,
+        );
+      }
     }
   }
 

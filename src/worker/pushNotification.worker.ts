@@ -25,6 +25,8 @@ const pushNotificationWorker = new Worker<PushNotificationJobData>(
     const users = await User.find({
       _id: { $in: userIds },
       isBanned: false,
+      // Users who turned push off in settings get none (missing = on).
+      isPushNotificationEnabled: { $ne: false },
       fcmToken: { $exists: true, $nin: [null, ""] },
     }).select("fcmToken");
 

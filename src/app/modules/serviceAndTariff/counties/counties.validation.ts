@@ -174,6 +174,14 @@ const countyBodyBaseSchema = z.object({
     .optional(),
   mileageRounding: z.enum(["none", "nearest", "up", "down"]).optional(),
   mileagePrecision: z.coerce.number().int().min(0).max(6).optional(),
+  mileageRoundingRules: z
+    .array(
+      z.object({
+        mode: z.enum(["none", "nearest", "up", "down"]),
+        miles: z.coerce.number().min(0).nullable().optional(),
+      }),
+    )
+    .optional(),
   mobilityBillingMap: z
     .array(
       z.object({
@@ -214,6 +222,8 @@ const countyBodyBaseSchema = z.object({
       companionsAllowed: z.boolean().optional(),
       maximumCompanions: z.coerce.number().min(0).optional(),
       companionCharge: z.coerce.number().min(0).optional(),
+      advanceBookingHoursInside: z.coerce.number().min(0).optional(),
+      advanceBookingHoursOutside: z.coerce.number().min(0).optional(),
       tripReasons: z
         .array(tripReasonSchema)
         .superRefine((reasons, ctx) => {

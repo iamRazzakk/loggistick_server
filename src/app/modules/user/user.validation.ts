@@ -40,7 +40,18 @@ const updateDispatcherRoutesZodSchema = z.object({
     .strict(),
 });
 
+const fcmTokenZodSchema = z.object({
+  body: z.object({
+    fcmToken: z
+      .string({ required_error: "fcmToken is required" })
+      .trim()
+      .min(1, "fcmToken is required")
+      .max(4096),
+  }),
+});
+
 export const UserValidation = {
+  fcmTokenZodSchema,
   createAdminZodSchema,
   createUserZodSchema,
   updateDispatcherRoutesZodSchema,

@@ -28,17 +28,35 @@ const updateDriverApplicationsStatusToDB = async (
   return driver;
 };
 
+/** Driver list page size: default 10, never more than this per request. */
+const DRIVER_LIST_MAX_LIMIT = 200;
+
+const toPositiveInt = (value: unknown, fallback: number) => {
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) && n >= 1 ? n : fallback;
+};
+
 const getAllDriverFromDB = async (query: Record<string, any>) => {
+  // Only pass what this list supports; bad page/limit fall back to safe values.
+  const safeQuery: Record<string, unknown> = {
+    page: toPositiveInt(query.page, 1),
+    limit: Math.min(toPositiveInt(query.limit, 10), DRIVER_LIST_MAX_LIMIT),
+    ...(typeof query.searchTerm === "string" && query.searchTerm.trim()
+      ? { searchTerm: query.searchTerm }
+      : {}),
+    ...(typeof query.sort === "string" ? { sort: query.sort } : {}),
+  };
   const qb = new QueryBuilder(
     User.find({
       role: USER_ROLES.DRIVER,
       isAdminVerifiedDriver: true,
       applicationStatus: "approved",
     }),
-    query,
+    safeQuery,
   )
-    .paginate()
-    .sort();
+    .search(["firstName", "middleName", "lastName", "email", "contact"])
+    .sort()
+    .paginate();
   const [data, meta] = await Promise.all([
     qb.modelQuery.lean().exec(),
     qb.getPaginationInfo(),

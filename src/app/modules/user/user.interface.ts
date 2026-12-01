@@ -57,6 +57,11 @@ export type IUser = {
   stripeCustomerId?: string;
   /** Default card on the Stripe Customer, charged on later trips. */
   stripeDefaultPaymentMethodId?: string;
+  /**
+   * Rider rides fully free (100% covered). No passenger co-pay is charged and
+   * no saved card is required at login. Set by admin/dispatcher only.
+   */
+  isCoPayExempt?: boolean;
 };
 
 export type UserModal = {
