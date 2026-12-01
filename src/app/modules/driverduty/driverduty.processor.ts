@@ -1,6 +1,6 @@
 import { Types } from "mongoose";
 import { driverDutyQueue } from "../../../queue/driverduty.queue";
-import { User } from "../user/user.model";
+import { User } from "../user";
 import {
   loadDutyState,
   markDriverClean,

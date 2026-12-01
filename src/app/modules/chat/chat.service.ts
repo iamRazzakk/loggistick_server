@@ -1,5 +1,4 @@
-import { IMessage } from "../message/message.interface";
-import { Message } from "../message/message.model";
+import { IMessage, Message } from "../message";
 import { IChat } from "./chat.interface";
 import { Chat } from "./chat.model";
 

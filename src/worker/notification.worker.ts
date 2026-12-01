@@ -1,5 +1,5 @@
 import { Worker } from "bullmq";
-import { BroadcastNotificationService } from "../app/modules/broadcast_notification/broadcast.service";
+import { BroadcastNotificationService } from "../app/modules/broadcast_notification/jobs";
 import { connectionBullMQ } from "../config/bullMQ.config";
 import { SEND_BROADCAST_JOB } from "../queue/notification.queue";
 

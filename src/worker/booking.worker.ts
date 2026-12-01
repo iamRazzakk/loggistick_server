@@ -1,12 +1,12 @@
 import { Job, UnrecoverableError, Worker } from "bullmq";
 import { Types } from "mongoose";
 import { connectionBullMQ } from "../config/bullMQ.config";
-import { Booking } from "../app/modules/booking/booking.model";
+import { Booking } from "../app/modules/booking";
+import { bulkAssignDrivers } from "../app/modules/booking/jobs";
 import {
   BULK_ASSIGN_DRIVERS_JOB,
   CREATE_RECURRING_BOOKINGS_JOB,
 } from "../queue/booking.queue";
-import { bulkAssignDrivers } from "../app/modules/booking/booking.bulkAssign";
 
 const CHUNK_SIZE = 100;
 

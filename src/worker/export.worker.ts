@@ -2,8 +2,8 @@ import fs from "fs/promises";
 import path from "path";
 import { Job, UnrecoverableError, Worker } from "bullmq";
 import { connectionBullMQ } from "../config/bullMQ.config";
-import { buildTripHistoryFile } from "../app/modules/booking/booking.service";
-import { buildPaymentFile } from "../app/modules/payment/payment.service";
+import { buildTripHistoryFile } from "../app/modules/booking/jobs";
+import { buildPaymentFile } from "../app/modules/payment/jobs";
 import {
   EXPORT_PAYMENTS_JOB,
   EXPORT_TRIP_HISTORY_JOB,

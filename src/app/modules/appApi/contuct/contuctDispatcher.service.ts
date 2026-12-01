@@ -1,5 +1,5 @@
 import { USER_ROLES } from "../../../../enums/user";
-import { User } from "../../user/user.model";
+import { User } from "../../user";
 
 const contuctDispatcher = async () => {
   const result = await User.find({ role: USER_ROLES.SUPER_ADMIN })

@@ -7,7 +7,7 @@ import {
   notificationQueue,
 } from "../../../queue/notification.queue";
 import QueryBuilder from "../../builder/queryBuilder";
-import { User } from "../user/user.model";
+import { User } from "../user";
 import { BroadcastAudience } from "./broadcast.interface";
 import { BroadcastNotification } from "./broadcast.model";
 

@@ -1,9 +1,9 @@
 import colors from "colors";
 import { Server, Socket } from "socket.io";
 import { logger } from "../shared/logger";
-import { registerBookingLocationSocket } from "../app/modules/booking/booking.socket";
+import { registerBookingLocationSocket } from "../app/modules/booking";
 import { jwtHelpers } from "./jwtHelper";
-import { User } from "../app/modules/user/user.model";
+import { User } from "../app/modules/user";
 
 export type SocketUser = { id: string; role: string };
 

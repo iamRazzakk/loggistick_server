@@ -15,16 +15,14 @@ import {
 } from "../../../types/auth";
 import cryptoToken from "../../../util/cryptoToken";
 import generateOTP from "../../../util/generateOTP";
-import { ResetToken } from "../resetToken/resetToken.model";
-import { User } from "../user/user.model";
+import { ResetToken } from "../resetToken";
+import { assignFcmToken, AUTH_PROVIDERS, User } from "../user";
 import { jwtHelpers } from "../../../helpers/jwtHelper";
 import { redisService } from "../../../redis/redis.service";
 import { USER_ROLES } from "../../../enums/user";
 import { setDispatcherRoutes } from "../../../helpers/dispatcherRouteCache";
-import { Booking } from "../booking/booking.model";
+import { Booking } from "../booking";
 import { getFirebaseAuth } from "../../../firebase";
-import { AUTH_PROVIDERS } from "../user/user.interface";
-import { assignFcmToken } from "../user/fcmToken";
 
 //login
 const loginUserFromDB = async (payload: ILoginData) => {

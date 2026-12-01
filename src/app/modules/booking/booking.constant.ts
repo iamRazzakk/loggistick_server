@@ -64,3 +64,6 @@ export const NEXT_STATUS: Record<
   cancelled: [],
   "no-show": [],
 };
+
+/** How long an HTTP request waits for a booking-worker job to finish. */
+export const BOOKING_JOB_WAIT_MS = 120_000;

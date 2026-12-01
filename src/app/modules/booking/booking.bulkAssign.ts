@@ -2,15 +2,12 @@ import { UnrecoverableError } from "bullmq";
 import { JwtPayload } from "jsonwebtoken";
 import { Types } from "mongoose";
 import { Booking } from "./booking.model";
-import { User } from "../user/user.model";
+import { User } from "../user";
 import { USER_ROLES } from "../../../enums/user";
-import { isDriverOnDuty } from "../driverduty/driverduty.cache";
+import { isDriverOnDuty } from "../driverduty";
 import { countyIdsFromQuery } from "./booking.query";
 import { sendPushNotification } from "../../../helpers/notificationsHelper";
-import {
-  collectSystemLogChanges,
-  SystemLogServices,
-} from "../systemLog/systemLog.service";
+import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 
 export type BulkAssignPayload = {
   bookingIds?: string[];

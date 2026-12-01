@@ -4,7 +4,7 @@ import catchAsync from "../../../shared/catchAsync";
 import sendResponse from "../../../shared/sendResponse";
 import { StatusCodes } from "http-status-codes";
 import { USER_ROLES } from "../../../enums/user";
-import { presentQuoteForViewer } from "./booking.utils";
+import { presentQuoteForViewer } from "./booking.presenter";
 import { sendDownload } from "../../../helpers/sendDownload";
 import ApiError from "../../../errors/ApiErrors";
 import { evaluateContractRules } from "./booking.contractRules";

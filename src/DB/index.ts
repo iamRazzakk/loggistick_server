@@ -1,5 +1,5 @@
 import colors from "colors";
-import { User } from "../app/modules/user/user.model";
+import { User } from "../app/modules/user";
 import config from "../config";
 import { USER_ROLES } from "../enums/user";
 import { logger } from "../shared/logger";

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { checkValidID } from "../../../shared/checkValidID";
 import { WEEKDAYS } from "./booking.constant";
 import { BOOKING_STATUSES } from "./booking.constant";
-import { pickupAppointmentError } from "../appApi/apiBooking/booking.helper";
+import { pickupAppointmentError } from "../appApi";
 
 const TRIP_TYPES = ["one-way", "round-trip"] as const;
 

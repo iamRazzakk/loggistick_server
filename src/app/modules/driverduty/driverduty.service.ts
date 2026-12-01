@@ -3,7 +3,7 @@ import { JwtPayload } from "jsonwebtoken";
 import { Types } from "mongoose";
 import ApiError from "../../../errors/ApiErrors";
 import QueryBuilder from "../../builder/queryBuilder";
-import { User } from "../user/user.model";
+import { User } from "../user";
 import {
   listDirtyDrivers,
   peekDutyState,

@@ -4,7 +4,7 @@ import { Types } from "mongoose";
 import ApiError from "../../../errors/ApiErrors";
 import { USER_ROLES } from "../../../enums/user";
 import { userRoom } from "../../../helpers/socketHelper";
-import { Chat } from "../chat/chat.model";
+import { Chat } from "../chat";
 import { IMessage } from "./message.interface";
 import { Message } from "./message.model";
 

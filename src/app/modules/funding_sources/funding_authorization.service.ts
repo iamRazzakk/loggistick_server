@@ -1,7 +1,7 @@
 import { StatusCodes } from "http-status-codes";
 import { Types } from "mongoose";
 import ApiError from "../../../errors/ApiErrors";
-import { County } from "../serviceAndTariff/counties/counties.model";
+import { County } from "../serviceAndTariff";
 import { FundingSources } from "./funding_sources.model";
 import {
   AuthorizationStatus,

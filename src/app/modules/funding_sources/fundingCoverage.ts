@@ -1,6 +1,6 @@
 import { Types } from "mongoose";
-import { County } from "../serviceAndTariff/counties/counties.model";
-import { User } from "../user/user.model";
+import { County } from "../serviceAndTariff";
+import { User } from "../user";
 import { FundingSources } from "./funding_sources.model";
 
 /** True when the county's funding source is marked 100% free. */

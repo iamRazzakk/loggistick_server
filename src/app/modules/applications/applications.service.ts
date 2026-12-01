@@ -1,9 +1,9 @@
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
-import { User } from "../user/user.model";
+import { User } from "../user";
 import QueryBuilder from "../../builder/queryBuilder";
 import { USER_ROLES } from "../../../enums/user";
-import { VehicleAssign } from "../vehicleassign/vehicleassign.model";
+import { VehicleAssign } from "../vehicleassign";
 
 const updateDriverApplicationsStatusToDB = async (
   id: string,

@@ -2,8 +2,8 @@ import { IUser } from "./user.interface";
 import { JwtPayload } from "jsonwebtoken";
 import { User } from "./user.model";
 import { Types } from "mongoose";
-import { County } from "../serviceAndTariff/counties/counties.model";
-import { Booking } from "../booking/booking.model";
+import { County } from "../serviceAndTariff";
+import { Booking } from "../booking";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
 import generateOTP from "../../../util/generateOTP";
@@ -21,8 +21,8 @@ import QueryBuilder from "../../builder/queryBuilder";
 import {
   AuthorizationClaim,
   FundingAuthorizationServices,
-} from "../funding_sources/funding_authorization.service";
-import { isRiderFullyCovered } from "../funding_sources/fundingCoverage";
+  isRiderFullyCovered,
+} from "../funding_sources";
 
 // Public signup: only riders and drivers can self-register.
 const SIGNUP_ROLES: string[] = [USER_ROLES.USER, USER_ROLES.DRIVER];

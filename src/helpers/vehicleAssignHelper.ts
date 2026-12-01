@@ -1,5 +1,5 @@
-import { DRIVER_POPULATE_FIELDS } from "../app/modules/driverduty/driverduty.constants";
-import { VehicleAssign } from "../app/modules/vehicleassign/vehicleassign.model";
+import { DRIVER_POPULATE_FIELDS } from "../app/modules/driverduty";
+import { VehicleAssign } from "../app/modules/vehicleassign";
 
 type WithId = { _id: unknown };
 

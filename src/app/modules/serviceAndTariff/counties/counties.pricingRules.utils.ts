@@ -1,4 +1,4 @@
-import { PriceMethod, RateCard } from "../../booking/pricing/tripPricing";
+import { PriceMethod, RateCard } from "../../booking";
 import {
   IPricingRule,
   IZonePricing,

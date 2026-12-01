@@ -1,4 +1,4 @@
-import { User } from "../app/modules/user/user.model";
+import { User } from "../app/modules/user";
 
 const dispatcherRouteCache = new Map<string, Set<string>>();
 

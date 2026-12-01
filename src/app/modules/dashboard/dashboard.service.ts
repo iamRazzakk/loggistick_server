@@ -1,11 +1,11 @@
 import { endOfMonth, format } from "date-fns";
 import { USER_ROLES } from "../../../enums/user";
 import QueryBuilder from "../../builder/queryBuilder";
-import { Booking } from "../booking/booking.model";
-import { User } from "../user/user.model";
+import { Booking } from "../booking";
+import { User } from "../user";
 import { DASHBOARD_SEARCHABLE_FIELDS } from "./dashboard.constants";
-import { Vehicle } from "../vehicle/vehicle.model";
-import { Payment } from "../payment/payment.model";
+import { Vehicle } from "../vehicle";
+import { Payment } from "../payment";
 import { JwtPayload } from "jsonwebtoken";
 
 const dashboardOverviewFromDB = async () => {

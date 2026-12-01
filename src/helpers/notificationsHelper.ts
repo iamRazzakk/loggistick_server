@@ -1,7 +1,6 @@
 import { USER_ROLES } from "../enums/user";
-import { INotification } from "../app/modules/notification/notification.interface";
-import { Notification } from "../app/modules/notification/notification.model";
-import { User } from "../app/modules/user/user.model";
+import { INotification, Notification } from "../app/modules/notification";
+import { User } from "../app/modules/user";
 import {
   pushNotificationQueue,
   SEND_PUSH_NOTIFICATION_JOB,

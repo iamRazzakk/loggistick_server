@@ -1,6 +1,6 @@
 import { Queue } from "bullmq";
 import { connectionBullMQ } from "../config/bullMQ.config";
-import { DRIVER_DUTY_QUEUE } from "../app/modules/driverduty/driverduty.constants";
+import { DRIVER_DUTY_QUEUE } from "../app/modules/driverduty";
 
 export { DRIVER_DUTY_QUEUE };
 

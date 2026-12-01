@@ -1,7 +1,7 @@
 import { Types } from "mongoose";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
-import { User } from "../user/user.model";
+import { User } from "../user";
 import { format } from "date-fns";
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;

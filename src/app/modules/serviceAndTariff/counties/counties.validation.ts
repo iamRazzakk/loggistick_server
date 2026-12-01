@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { checkValidID } from "../../../../shared/checkValidID";
-import { bracketError } from "../../booking/pricing/tripPricing";
+import { bracketError } from "../../booking";
 
 const mileageBasedPriceItemSchema = z.object({
   starting_mileage: z.coerce

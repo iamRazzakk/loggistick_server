@@ -3,7 +3,7 @@ import { IVehicleAssign, VehicleAssignModel } from "./vehicleassign.interface";
 import { VehicleAssign } from "./vehicleassign.model";
 import { Types } from "mongoose";
 import QueryBuilder from "../../builder/queryBuilder";
-import { Driverrating } from "../driverrating/driverrating.model";
+import { Driverrating } from "../driverrating";
 import ApiError from "../../../errors/ApiErrors";
 import { StatusCodes } from "http-status-codes";
 

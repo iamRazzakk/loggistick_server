@@ -2,8 +2,8 @@ import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
 import stripe from "../../../config/stripe";
 import { USER_ROLES } from "../../../enums/user";
-import { User } from "../user/user.model";
-import { isRiderFullyCovered } from "../funding_sources/fundingCoverage";
+import { User } from "../user";
+import { isRiderFullyCovered } from "../funding_sources";
 import {
   CARD_SETUP,
   createCardSetupCheckoutSession,

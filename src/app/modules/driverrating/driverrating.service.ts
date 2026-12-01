@@ -3,7 +3,7 @@ import { IDriverrating } from "./driverrating.interface";
 import { Driverrating } from "./driverrating.model";
 import { Types } from "mongoose";
 import QueryBuilder from "../../builder/queryBuilder";
-import { Booking } from "../booking/booking.model";
+import { Booking } from "../booking";
 import ApiError from "../../../errors/ApiErrors";
 import { StatusCodes } from "http-status-codes";
 import { USER_ROLES } from "../../../enums/user";

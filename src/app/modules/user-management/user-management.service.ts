@@ -1,7 +1,6 @@
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
-import { IUser } from "../user/user.interface";
-import { User } from "../user/user.model";
+import { IUser, User } from "../user";
 import { USER_ROLES } from "../../../enums/user";
 import crypto from "crypto";
 import { Types } from "mongoose";
@@ -9,7 +8,7 @@ import { generateDateOfBirth } from "../../../util/generateDateOfBirth";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { emailHelper } from "../../../helpers/emailHelper";
 import { errorLogger } from "../../../shared/logger";
-import { FundingAuthorizationServices } from "../funding_sources/funding_authorization.service";
+import { FundingAuthorizationServices } from "../funding_sources";
 
 const generateLoggPassword = () => {
   const randomValue = crypto.randomInt(100000, 1000000);

@@ -5,7 +5,7 @@ import {
   PushNotificationJobData,
   SEND_PUSH_NOTIFICATION_JOB,
 } from "../queue/pushNotification.queue";
-import { User } from "../app/modules/user/user.model";
+import { User } from "../app/modules/user";
 
 const removeInvalidTokens = async (tokens: string[]) => {
   if (!tokens.length) return;

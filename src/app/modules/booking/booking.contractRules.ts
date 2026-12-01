@@ -1,13 +1,11 @@
 import { StatusCodes } from "http-status-codes";
 import { Types } from "mongoose";
 import ApiError from "../../../errors/ApiErrors";
-import { ICounty } from "../serviceAndTariff/counties/counties.interface";
-import { County } from "../serviceAndTariff/counties/counties.model";
-import { countyPointGeoFilter } from "../serviceAndTariff/counties/counties.geofence.utils";
-import { User } from "../user/user.model";
-import { FundingAuthorizationServices } from "../funding_sources/funding_authorization.service";
+import { County, countyPointGeoFilter, ICounty } from "../serviceAndTariff";
+import { User } from "../user";
+import { FundingAuthorizationServices } from "../funding_sources";
 import { Booking } from "./booking.model";
-import { clockToMinutes } from "../appApi/apiBooking/booking.helper";
+import { clockToMinutes } from "../appApi";
 import { classifyZone, isCountyEffective, ZoneName } from "./pricing/tripPricing";
 
 type LngLat = [number, number];

@@ -1,8 +1,7 @@
 import { format } from "date-fns";
 import QueryBuilder from "../../builder/queryBuilder";
-import { Booking } from "../booking/booking.model";
-import { County } from "../serviceAndTariff/counties/counties.model";
-import { countyIdsFromQuery } from "../booking/booking.query";
+import { Booking, countyIdsFromQuery } from "../booking";
+import { County } from "../serviceAndTariff";
 
 const escapeRegex = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

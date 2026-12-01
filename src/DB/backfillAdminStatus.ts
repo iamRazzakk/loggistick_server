@@ -1,5 +1,5 @@
 import colors from "colors";
-import { Booking } from "../app/modules/booking/booking.model";
+import { Booking } from "../app/modules/booking";
 import { logger } from "../shared/logger";
 
 /**

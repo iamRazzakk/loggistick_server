@@ -2,7 +2,7 @@ import { NextFunction, Request, Response } from "express";
 import { StatusCodes } from "http-status-codes";
 import { jwtHelpers } from "../../helpers/jwtHelper";
 import ApiError from "../../errors/ApiErrors";
-import { User } from "../modules/user/user.model";
+import { User } from "../modules/user";
 import crypto from "crypto";
 import { AUTH_COOKIE_ACCESS, AUTH_COOKIE_CSRF } from "../../util/cookie";
 

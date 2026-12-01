@@ -2,18 +2,16 @@ import { StatusCodes } from "http-status-codes";
 import { JwtPayload } from "jsonwebtoken";
 import ApiError from "../../../../errors/ApiErrors";
 import { USER_ROLES } from "../../../../enums/user";
-import { Booking } from "../../booking/booking.model";
-import { presentBookingForViewer } from "../../booking/booking.utils";
+import { Booking, IBooking, presentBookingForViewer } from "../../booking";
 import { Types } from "mongoose";
 import { addDays, format } from "date-fns";
-import { Driverrating } from "../../driverrating/driverrating.model";
+import { Driverrating } from "../../driverrating";
 import toMinutes from "./booking.helper";
 import {
   CLOSED_BOOKING_STATUSES,
   STORED_BOOKING_STATUSES,
 } from "./booking.contant";
 import QueryBuilder from "../../../builder/queryBuilder";
-import { IBooking } from "../../booking/booking.interface";
 
 const assertCanViewBooking = (
   user: JwtPayload,

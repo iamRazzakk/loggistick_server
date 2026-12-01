@@ -47,7 +47,7 @@ jest.mock("../../src/helpers/stripeCopay", () => ({}));
 jest.mock("../../src/config/redis.config", () => ({ RedisClient: {} }));
 jest.mock("../../src/redis/redis.service", () => ({ redisService: {} }));
 
-import { getTripPrice } from "../../src/app/modules/booking/booking.utils";
+import { getTripPrice } from "../../src/app/modules/booking/pricing/tripQuote";
 import { classifyZone } from "../../src/app/modules/booking/pricing/tripPricing";
 
 const quote = (

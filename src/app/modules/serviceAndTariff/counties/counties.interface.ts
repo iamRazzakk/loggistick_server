@@ -7,7 +7,7 @@ import {
   MileageSource,
   PriceMethod,
   RateCard,
-} from "../../booking/pricing/tripPricing";
+} from "../../booking";
 
 export interface IMileageBasedPrice {
   starting_mileage: number;

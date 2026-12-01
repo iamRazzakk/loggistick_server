@@ -3,7 +3,7 @@ import { USER_ROLES } from "../../../enums/user";
 import QueryBuilder from "../../builder/queryBuilder";
 import { ISystemLog, SystemLogChange } from "./systemLog.interface";
 import { SystemLog } from "./systemLog.model";
-import { User } from "../user/user.model";
+import { User } from "../user";
 
 const escapeRegex = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

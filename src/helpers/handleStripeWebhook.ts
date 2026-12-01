@@ -4,7 +4,7 @@ import colors from "colors";
 import { logger } from "../shared/logger";
 import config from "../config";
 import stripe from "../config/stripe";
-import { Booking } from "../app/modules/booking/booking.model";
+import { Booking } from "../app/modules/booking";
 import {
   CARD_SETUP,
   COPAY_CHARGE,

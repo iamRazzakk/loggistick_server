@@ -3,7 +3,7 @@ import ApiError from "../../../errors/ApiErrors";
 import { IPushNotification } from "./push_notification.interface";
 import { PushNotification } from "./push_notification.model";
 import QueryBuilder from "../../builder/queryBuilder";
-import { User } from "../user/user.model";
+import { User } from "../user";
 import { FirebaseHelperFMC } from "../../../helpers/firebaseHelperFMC";
 import { sendNotifications } from "../../../helpers/notificationsHelper";
 import { JwtPayload } from "jsonwebtoken";

@@ -2,16 +2,15 @@ import Stripe from "stripe";
 import { Types } from "mongoose";
 import stripe from "../config/stripe";
 import config from "../config";
-import { User } from "../app/modules/user/user.model";
-import { Booking } from "../app/modules/booking/booking.model";
-import { Payment } from "../app/modules/payment/payment.model";
+import { User } from "../app/modules/user";
+import { Booking, emitBookingStatus } from "../app/modules/booking";
+import { Payment } from "../app/modules/payment";
 import {
   emitToUsers,
   sendNotifications,
   sendPushNotification,
 } from "./notificationsHelper";
 import { USER_ROLES } from "../enums/user";
-import { emitBookingStatus } from "../app/modules/booking/booking.events";
 
 export const COPAY_CHARGE = "passenger-copay";
 
