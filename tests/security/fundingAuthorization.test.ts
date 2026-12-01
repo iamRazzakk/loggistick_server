@@ -17,8 +17,9 @@ jest.mock("../../src/app/modules/funding_sources/funding_authorization.model", (
     }),
   },
 }));
+const sourceExists = jest.fn();
 jest.mock("../../src/app/modules/funding_sources/funding_sources.model", () => ({
-  FundingSources: {},
+  FundingSources: { exists: (...args: unknown[]) => sourceExists(...args) },
 }));
 
 import { Types } from "mongoose";
@@ -40,6 +41,7 @@ beforeEach(() => {
     fundingSourceId,
     eligibility: { authorizationIdRequired: true },
   });
+  sourceExists.mockResolvedValue({ _id: fundingSourceId });
 });
 
 describe("claimAuthorization", () => {
@@ -73,6 +75,12 @@ describe("claimAuthorization", () => {
   it("rejects any code when the county has no funding source", async () => {
     countyFindById.mockResolvedValue({ fundingSourceId: null, eligibility: {} });
     await expect(claim("ANYTHING-1")).rejects.toThrow(INVALID_AUTHORIZATION_MESSAGE);
+    expect(authFindOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("rejects every code once the funding source is removed", async () => {
+    sourceExists.mockResolvedValue(null);
+    await expect(claim("AB-001")).rejects.toThrow(INVALID_AUTHORIZATION_MESSAGE);
     expect(authFindOneAndUpdate).not.toHaveBeenCalled();
   });
 });

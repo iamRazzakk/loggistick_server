@@ -257,7 +257,14 @@ const claimAuthorization = async (input: {
     return { code, authorizationId: null };
   }
 
-  if (!county.fundingSourceId || !CODE_PATTERN.test(code)) {
+  const sourceIsLive =
+    county.fundingSourceId &&
+    (await FundingSources.exists({
+      _id: county.fundingSourceId,
+      isDeleted: false,
+      status: true,
+    }));
+  if (!sourceIsLive || !CODE_PATTERN.test(code)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, INVALID_AUTHORIZATION_MESSAGE);
   }
 

@@ -354,6 +354,38 @@ const deleteCountiesFromDB = async (id: string) => {
   return result;
 };
 
+/**
+ * Turns off every county contract of a removed funding source (linked by
+ * `fundingSourceId`, plus its `defaultCountyId`) and drops their cached
+ * responses, so the contract disappears from lists, signup and pricing.
+ * Safe to run again: already-inactive counties only get their caches cleared.
+ */
+export const deactivateCountiesOfFundingSource = async (
+  fundingSourceId: Types.ObjectId,
+  defaultCountyId?: Types.ObjectId | null,
+) => {
+  const linkedCounties = await County.find({
+    $or: [
+      { fundingSourceId },
+      ...(defaultCountyId ? [{ _id: defaultCountyId }] : []),
+    ],
+  })
+    .select("_id payersId")
+    .lean();
+  if (!linkedCounties.length) return 0;
+
+  await County.updateMany(
+    { _id: { $in: linkedCounties.map((county) => county._id) } },
+    { $set: { isActive: false } },
+  );
+  await Promise.all(
+    linkedCounties.map((county) =>
+      clearCountyCaches(String(county._id), [county.payersId]),
+    ),
+  );
+  return linkedCounties.length;
+};
+
 const findCountyByLocationFromDB = async (lng: number, lat: number) => {
   if (isNaN(lng) || isNaN(lat)) {
     throw new ApiError(

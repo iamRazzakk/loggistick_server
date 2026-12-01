@@ -9,3 +9,4 @@
 export { County } from "./counties/counties.model";
 export type { ICounty } from "./counties/counties.interface";
 export { countyPointGeoFilter } from "./counties/counties.geofence.utils";
+export { deactivateCountiesOfFundingSource } from "./counties/counties.service";
