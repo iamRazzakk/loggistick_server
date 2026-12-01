@@ -192,12 +192,8 @@ const deleteAuthorization = async (
     fundingSourceId: fsId,
   }).lean();
   if (!doc) throw new ApiError(StatusCodes.NOT_FOUND, "Authorization ID not found");
-  if (doc.assignedUserId) {
-    throw new ApiError(
-      StatusCodes.BAD_REQUEST,
-      "This authorization ID is assigned to a rider. Revoke it instead of deleting.",
-    );
-  }
+  // A rider who already used this ID keeps the account but can no longer
+  // book (see getRiderAuthorizationProblem), and nobody new can sign up with it.
   await FundingAuthorization.deleteOne({ _id: doc._id });
   return doc;
 };
@@ -317,7 +313,7 @@ const getRiderAuthorizationProblem = async (
     auth.status !== "used" ||
     String(auth.assignedUserId) !== String(userId)
   ) {
-    return "Authorization ID has been revoked. Please contact your provider.";
+    return "Authorization ID has been removed or revoked. Please contact your provider.";
   }
   if (auth.expiresAt && auth.expiresAt.getTime() <= Date.now()) {
     return "Authorization ID has expired. Please contact your provider.";
