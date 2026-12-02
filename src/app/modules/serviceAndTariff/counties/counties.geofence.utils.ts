@@ -178,7 +178,8 @@ export const extractGeofencesFromGeoJson = (geoJson: unknown): IGeofence[] => {
       fences.push({
         name: featureName(feat.properties, index),
         geometry: feat.geometry,
-        isActive: true,
+        // The admin re-sends kept fences as a file on edit; keep inactive ones inactive.
+        isActive: feat.properties?.isActive !== false,
       });
     });
   } else if (doc.type === "Feature") {
@@ -192,7 +193,7 @@ export const extractGeofencesFromGeoJson = (geoJson: unknown): IGeofence[] => {
     fences.push({
       name: featureName(doc.properties, 0),
       geometry: doc.geometry,
-      isActive: true,
+      isActive: doc.properties?.isActive !== false,
     });
   } else if (isGeometry(doc)) {
     assertWgs84Geometry(doc, "Geometry");

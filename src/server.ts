@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import app from "./app";
 import config from "./config";
+import { corsOrigins } from "./config/corsOrigins";
 import { errorLogger, logger } from "./shared/logger";
 import colors from "colors";
 import { socketHelper } from "./helpers/socketHelper";
@@ -58,15 +59,9 @@ async function main() {
       pingTimeout: 60000,
       // Same allow-list as the HTTP API (CORS_ORIGINS). Falls back to "*"
       // when unset. Mobile apps send no browser Origin, so they are unaffected.
-      cors: (() => {
-        const origins = (process.env.CORS_ORIGINS ?? "")
-          .split(",")
-          .map((origin) => origin.trim())
-          .filter(Boolean);
-        return origins.length
-          ? { origin: origins, credentials: true }
-          : { origin: "*" };
-      })(),
+      cors: corsOrigins.length
+        ? { origin: corsOrigins, credentials: true }
+        : { origin: "*" },
     });
 
     socketHelper.socket(io);

@@ -11,6 +11,7 @@ import router from "./app/routes";
 import sanitizeMongo from "./app/middlewares/sanitizeMongo";
 import sanitizeInput from "./app/middlewares/sanitizeInput";
 import handleStripeWebhook from "./helpers/handleStripeWebhook";
+import { corsOrigins } from "./config/corsOrigins";
 const app = express();
 
 // Behind a reverse proxy / dev tunnel every request comes from the proxy's IP,
@@ -37,14 +38,10 @@ app.disable("x-powered-by");
 // Allow the admin dashboard (a different site, e.g. another dev-tunnel port)
 // to embed /image/... files; helmet's default "same-origin" blocks them.
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
-// CORS: CORS_ORIGINS="https://admin.example.com,https://app.example.com"
+// CORS: CORS_ORIGINS (+ the dev-tunnel dashboard, see config/corsOrigins)
 // → only those sites may call the API with cookies. If it is not set, any
 // site may call the API but browsers won't send cookies (Bearer still works;
 // mobile apps are not affected by CORS).
-const corsOrigins = (process.env.CORS_ORIGINS ?? "")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
 app.use(
   cors(
     corsOrigins.length
