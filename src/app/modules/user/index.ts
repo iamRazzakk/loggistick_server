@@ -10,3 +10,4 @@ export { User } from "./user.model";
 export { AUTH_PROVIDERS } from "./user.interface";
 export type { IUser } from "./user.interface";
 export { assignFcmToken } from "./fcmToken";
+export { USER_HIDDEN_FIELDS, isObjectIdString } from "./user.query";

@@ -27,6 +27,10 @@ export const presentBookingForViewer = <T>(booking: T, role?: string): T => {
     return copy as T;
   }
   delete copy.adminStatus;
+  // Dispatch's private note was returned to riders and drivers too.
+  if (role === USER_ROLES.USER || role === USER_ROLES.DRIVER) {
+    delete copy.internalPrivateNote;
+  }
   if (role !== USER_ROLES.USER) return copy as T;
   for (const key of FARE_KEYS) delete copy[key];
   if (copy.passengerCoPay != null) copy.price = copy.passengerCoPay;

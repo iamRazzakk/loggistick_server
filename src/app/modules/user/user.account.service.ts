@@ -6,9 +6,8 @@ import { Types } from "mongoose";
 import { County } from "../serviceAndTariff";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
-import generateOTP from "../../../util/generateOTP";
 import { emailTemplate } from "../../../shared/emailTemplate";
-import { randomUUID } from "crypto";
+import { randomInt, randomUUID } from "crypto";
 import { emailQueue } from "../../../queue/email.queue";
 import { redisService } from "../../../redis/redis.service";
 import { USER_ROLES } from "../../../enums/user";
@@ -71,8 +70,8 @@ export const createUserToDB = async (payload: Partial<IUser>): Promise<IUser> =>
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to create user");
   }
 
-  //send email
-  const otp = generateOTP();
+  //send email (6-digit code from a CSPRNG; Math.random is predictable)
+  const otp = randomInt(100000, 1000000);
   const values = {
     name: `${createUser.firstName} ${createUser.middleName ? createUser.middleName : ""} ${createUser.lastName}`,
     otp: otp,

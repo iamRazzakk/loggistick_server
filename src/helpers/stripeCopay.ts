@@ -11,8 +11,23 @@ import {
   sendPushNotification,
 } from "./notificationsHelper";
 import { USER_ROLES } from "../enums/user";
+import { logger } from "../shared/logger";
 
 export const COPAY_CHARGE = "passenger-copay";
+
+/** Strict 24-hex check (Types.ObjectId.isValid also accepts any 12-char string). */
+export const isObjectIdString = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{24}$/i.test(value);
+
+/** Stripe's minimum card charge in USD. */
+const MIN_CHARGE_USD = 0.5;
+
+/** Amount in cents, or null when it is not a chargeable USD amount. */
+const toChargeCents = (amount: unknown): number | null => {
+  if (typeof amount !== "number" || !Number.isFinite(amount)) return null;
+  if (amount < MIN_CHARGE_USD) return null;
+  return Math.round(amount * 100);
+};
 
 type RiderForStripe = {
   _id: Types.ObjectId;
@@ -111,10 +126,42 @@ export const saveUserPaymentMethod = async (
   );
 };
 
+/**
+ * Payment row for a paid booking. `$setOnInsert` + the unique bookingId index
+ * make it idempotent: replays and concurrent webhooks never add a second row.
+ * `amountPaid` is what Stripe actually collected; it wins over the booking's
+ * current co-pay, which can change after the payment link was created.
+ */
+const upsertPaymentRow = async (
+  booking: { _id: unknown; userId?: unknown; passengerCoPay?: number },
+  txnNumber: string,
+  amountPaid?: number,
+) => {
+  await Payment.updateOne(
+    { bookingId: booking._id },
+    {
+      $setOnInsert: {
+        bookingId: booking._id,
+        // `price` is a legacy field on old bookings (not in IBooking any more)
+        price:
+          amountPaid ??
+          booking.passengerCoPay ??
+          (booking as unknown as { price?: number }).price,
+        paymentStatus: "paid",
+        userId: booking.userId,
+        txnNumber,
+      },
+    },
+    { upsert: true },
+  );
+};
+
 export const finalizePassengerCopay = async (params: {
   bookingId: string;
   txnNumber: string;
+  amountPaid?: number;
 }) => {
+  if (!isObjectIdString(params.bookingId)) return null;
   // The co-pay is now charged when the driver taps "I've Arrived", so the trip
   // is usually still running here: only mark it paid. If the rider is paying
   // late (after drop-off), the trip is closed as "completed" as before.
@@ -126,7 +173,29 @@ export const finalizePassengerCopay = async (params: {
     },
     { new: true },
   );
-  if (!booking) return null;
+  if (!booking) {
+    // Already paid (replayed event, or webhook + saved-card charge racing).
+    // A previous attempt may have crashed after marking the booking paid but
+    // before writing the Payment row, so make sure the row exists. No
+    // notifications here: the first attempt already sent them.
+    const alreadyPaid = await Booking.findById(params.bookingId)
+      .lean<{ _id: unknown; userId?: unknown; passengerCoPay?: number; paymentStatus?: string }>();
+    if (alreadyPaid?.paymentStatus === "paid") {
+      await upsertPaymentRow(alreadyPaid, params.txnNumber, params.amountPaid);
+    }
+    return null;
+  }
+  if (
+    params.amountPaid !== undefined &&
+    booking.passengerCoPay !== undefined &&
+    Math.round(params.amountPaid * 100) !== Math.round(booking.passengerCoPay * 100)
+  ) {
+    // Paid an older quote (co-pay changed after the link was made). Keep the
+    // payment (money was taken) but leave a trail for finance.
+    logger.warn(
+      `[copay] booking ${params.bookingId}: paid ${params.amountPaid}, co-pay is ${booking.passengerCoPay}`,
+    );
+  }
   if (booking.bookingStatus === "trip-completed") {
     booking =
       (await Booking.findOneAndUpdate(
@@ -136,22 +205,7 @@ export const finalizePassengerCopay = async (params: {
       )) ?? booking;
   }
 
-  await Payment.updateOne(
-    { bookingId: booking._id },
-    {
-      $setOnInsert: {
-        bookingId: booking._id,
-        // `price` is a legacy field on old bookings (not in IBooking any more)
-        price:
-          booking.passengerCoPay ??
-          (booking as unknown as { price?: number }).price,
-        paymentStatus: "paid",
-        userId: booking.userId,
-        txnNumber: params.txnNumber,
-      },
-    },
-    { upsert: true },
-  );
+  await upsertPaymentRow(booking, params.txnNumber, params.amountPaid);
 
   // Live update for the rider's and driver's apps (paid, maybe completed).
   emitBookingStatus(booking.toObject(), {
@@ -159,7 +213,8 @@ export const finalizePassengerCopay = async (params: {
     body: "Your trip co-pay has been paid.",
   });
 
-  const admin = await User.find({ role: USER_ROLES.SUPER_ADMIN })
+  // Only the sender id is needed: one admin, not every SUPER_ADMIN document.
+  const admin = await User.findOne({ role: USER_ROLES.SUPER_ADMIN })
     .select("_id")
     .lean();
 
@@ -177,7 +232,7 @@ export const finalizePassengerCopay = async (params: {
     sendNotifications({
       text: "Co-pay paid",
       description: "Your trip co-pay has been paid.",
-      sender: admin?.[0]?._id,
+      sender: admin?._id,
       receiver: booking.userId,
       referenceId: String(booking._id),
       screen: "booking",
@@ -195,10 +250,12 @@ export const chargeSavedCard = async (params: {
   paymentMethodId: string;
   userId: string;
 }) => {
+  const cents = toChargeCents(params.amount);
+  if (cents === null) return null;
   try {
     const intent = await stripe.paymentIntents.create(
       {
-        amount: Math.round(params.amount * 100),
+        amount: cents,
         currency: "usd",
         customer: params.customerId,
         payment_method: params.paymentMethodId,
@@ -210,7 +267,12 @@ export const chargeSavedCard = async (params: {
           userId: params.userId,
         },
       },
-      { idempotencyKey: `copay-${params.bookingId}` },
+      // Same booking + card + amount → one charge, even if called twice at
+      // once. A different card (after a decline) or a changed co-pay gets a new
+      // key; the old `copay-<bookingId>` replayed the decline for 24h.
+      {
+        idempotencyKey: `copay-${params.bookingId}-${params.paymentMethodId}-${cents}`,
+      },
     );
 
     if (intent.status !== "succeeded") return null;
@@ -218,6 +280,7 @@ export const chargeSavedCard = async (params: {
     const booking = await finalizePassengerCopay({
       bookingId: params.bookingId,
       txnNumber: intent.id,
+      amountPaid: cents / 100,
     });
     await saveUserPaymentMethod(
       params.userId,
@@ -335,6 +398,10 @@ export const createCopayCheckoutSession = async (params: {
   customerId: string;
   userId: string;
 }) => {
+  const cents = toChargeCents(params.amount);
+  if (cents === null) {
+    throw new Error(`Invalid co-pay amount: ${params.amount}`);
+  }
   const metadata = copayMetadata(params.bookingId, params.userId);
   return stripe.checkout.sessions.create({
     mode: "payment",
@@ -345,7 +412,7 @@ export const createCopayCheckoutSession = async (params: {
         quantity: 1,
         price_data: {
           currency: "usd",
-          unit_amount: Math.round(params.amount * 100),
+          unit_amount: cents,
           product_data: { name: `Trip co-pay ${params.bookingId}` },
         },
       },

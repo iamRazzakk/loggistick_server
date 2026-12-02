@@ -4,6 +4,8 @@ import { JwtPayload } from "jsonwebtoken";
 import QueryBuilder from "../../builder/queryBuilder";
 import { Types } from "mongoose";
 import { format } from "date-fns";
+import { StatusCodes } from "http-status-codes";
+import ApiError from "../../../errors/ApiErrors";
 import { USER_ROLES } from "../../../enums/user";
 import {
   presentBookingForViewer,
@@ -14,9 +16,50 @@ import {
   buildApprovedBookingFilter,
   buildPendingBookingFilter,
 } from "./booking.query";
+import { STAFF } from "./booking.constant";
 
-// get all my bookings
-export const getAllMyBookingsFromDB = async (
+/** Strict 24-hex check (Types.ObjectId.isValid also accepts any 12-char string). */
+export const isObjectIdString = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{24}$/i.test(value);
+
+const assertObjectId = (value: unknown, label = "id") => {
+  if (!isObjectIdString(value)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, `Invalid ${label}`);
+  }
+};
+
+const toPositiveInt = (value: unknown, fallback: number) => {
+  if (typeof value !== "string" && typeof value !== "number") return fallback;
+  const n = Math.floor(Number(value));
+  return Number.isSafeInteger(n) && n >= 1 ? n : fallback;
+};
+
+/** page/limit from the query string, with a hard page-size cap. */
+export const pageParams = (
+  query: Record<string, unknown>,
+  maxLimit: number,
+  defaultLimit = 10,
+) => ({
+  page: Math.min(toPositiveInt(query.page, 1), 10_000),
+  limit: Math.min(toPositiveInt(query.limit, defaultLimit), maxLimit),
+});
+
+/**
+ * Query-string keys that must never reach QueryBuilder.filter(): it merges
+ * them over the base filter, so `?userId=<someone>` would replace the owner
+ * condition.
+ */
+const OWNER_KEYS = ["userId", "driverId", "_id", "id", "cancelledBy", "noShowBy"];
+export const withoutOwnerKeys = (query: Record<string, any>) => {
+  const rest = { ...query };
+  for (const key of OWNER_KEYS) delete rest[key];
+  return rest;
+};
+
+const MY_BOOKINGS_MAX_LIMIT = 100;
+
+/** Built separately so tests can inspect the final filter. */
+export const buildMyBookingsQuery = (
   user: JwtPayload,
   query: Record<string, any>,
 ) => {
@@ -28,16 +71,26 @@ export const getAllMyBookingsFromDB = async (
         ? { driverId: id }
         : { $or: [{ userId: id }, { driverId: id }] };
 
-  const { serviceDate: _serviceDate, ...restQuery } = query;
+  const {
+    serviceDate: _serviceDate,
+    bookingStatus,
+    ...restQuery
+  } = withoutOwnerKeys(query);
 
-  const qb = new QueryBuilder(
-    Booking.find({
-      ...mine,
-      serviceDate: { $gte: format(new Date(), "yyyy-MM-dd") },
-      bookingStatus: { $nin: ["completed", "cancelled", "no-show"] },
-    }),
-    restQuery,
-  )
+  const CLOSED = ["completed", "cancelled", "no-show"];
+  const base = {
+    ...mine,
+    serviceDate: { $gte: format(new Date(), "yyyy-MM-dd") },
+    // ?bookingStatus= may only narrow to one open status, never re-open closed ones.
+    bookingStatus:
+      typeof bookingStatus === "string" && bookingStatus && !CLOSED.includes(bookingStatus)
+        ? bookingStatus
+        : { $nin: CLOSED },
+  };
+  const qb = new QueryBuilder(Booking.find(base), {
+    ...restQuery,
+    ...pageParams(query, MY_BOOKINGS_MAX_LIMIT),
+  })
     .fields()
     .filter()
     .sort()
@@ -46,7 +99,15 @@ export const getAllMyBookingsFromDB = async (
       driverId: "firstName lastName middleName profile",
     })
     .paginate();
+  return qb;
+};
 
+// get all my bookings
+export const getAllMyBookingsFromDB = async (
+  user: JwtPayload,
+  query: Record<string, any>,
+) => {
+  const qb = buildMyBookingsQuery(user, query);
   const [data, meta] = await Promise.all([
     qb.modelQuery.lean().exec(),
     qb.getPaginationInfo(),
@@ -96,7 +157,10 @@ export const getAllBookingsFromDB = async (
   return { data: presentBookingsForViewer(data, _user.role), meta };
 };
 
-// all approved bookings
+const APPROVED_MAX_LIMIT = 100;
+
+// all approved bookings (dispatch board). Was unpaginated: every request —
+// including the tab badge that asks for limit=1 — loaded every approved trip.
 export const getAllApprovedBookingsFromDB = async (
   user: JwtPayload,
   query: Record<string, any>,
@@ -111,9 +175,13 @@ export const getAllApprovedBookingsFromDB = async (
       : { $exists: true, $ne: null };
   }
 
-  const qb = new QueryBuilder(Booking.find(bookingFilter), restQuery)
+  const qb = new QueryBuilder(Booking.find(bookingFilter), {
+    ...restQuery,
+    ...pageParams(query, APPROVED_MAX_LIMIT),
+  })
     .filter()
-    .sort();
+    .sort()
+    .paginate();
   qb.modelQuery = qb.modelQuery.populate([
     { path: "userId", select: "firstName lastName middleName profile" },
     { path: "mobilityRequirements", select: "name price icon" },
@@ -131,8 +199,18 @@ export const getAllApprovedBookingsFromDB = async (
   return { data: presentBookingsForViewer(data, user.role), meta };
 };
 
+/** Average rating in MongoDB instead of downloading every rating row. */
+const averageDriverRating = async (driverId: Types.ObjectId | string) => {
+  const [row] = await Driverrating.aggregate<{ avg: number | null }>([
+    { $match: { driverId: new Types.ObjectId(String(driverId)) } },
+    { $group: { _id: null, avg: { $avg: "$rating" } } },
+  ]);
+  return row?.avg ?? 0;
+};
+
 // get booking by id
 export const getBookingByIdFromDB = async (id: string, user: JwtPayload) => {
+  assertObjectId(id, "booking id");
   const booking = await Booking.findById(id)
     .populate({
       path: "driverId",
@@ -151,6 +229,21 @@ export const getBookingByIdFromDB = async (id: string, user: JwtPayload) => {
     contact?: string;
   } | null;
 
+  // Riders and drivers may only open their own trip (was readable by anyone
+  // with a token: pickup/drop-off, notes, driver phone, fare).
+  if (!STAFF.has(user.role)) {
+    const ownerId =
+      user.role === USER_ROLES.DRIVER
+        ? (driver?._id ?? booking.driverId)
+        : booking.userId;
+    if (!ownerId || String(ownerId) !== String(user.id)) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        "You can only view your own booking",
+      );
+    }
+  }
+
   if (!driver?._id) {
     return presentBookingForViewer(
       { ...booking, driverRating: 0, totalTripCompleted: 0 },
@@ -158,14 +251,11 @@ export const getBookingByIdFromDB = async (id: string, user: JwtPayload) => {
     );
   }
 
-  const [ratings, totalTripCompleted] = await Promise.all([
-    Driverrating.find({ driverId: driver._id }).select("rating").lean(),
-    Booking.countDocuments({ driverId: driver._id }),
+  const [driverRating, totalTripCompleted] = await Promise.all([
+    averageDriverRating(driver._id),
+    // Was every booking ever assigned (cancelled / no-show included).
+    Booking.countDocuments({ driverId: driver._id, bookingStatus: "completed" }),
   ]);
-
-  const driverRating = ratings.length
-    ? ratings.reduce((sum, row) => sum + row?.rating, 0) / ratings.length
-    : 0;
 
   return presentBookingForViewer(
     {
@@ -180,11 +270,26 @@ export const getBookingByIdFromDB = async (id: string, user: JwtPayload) => {
   );
 };
 
-// scheduled bookings
-export const getScheduledBookingsFromDB = async (query: Record<string, any>) => {
-  const bookings = await Booking.find({
+/** Hard cap: this endpoint has no pagination contract. */
+const SCHEDULED_MAX_ROWS = 2000;
+
+// scheduled bookings, grouped by driver
+export const getScheduledBookingsFromDB = async (
+  _query: Record<string, any>,
+  user?: JwtPayload,
+) => {
+  // Unassigned rows used to be loaded and then dropped in Node; a driver used
+  // to see every driver's schedule.
+  const filter: Record<string, unknown> = {
     serviceDate: { $gte: format(new Date(), "yyyy-MM-dd") },
-  })
+    driverId: { $ne: null },
+  };
+  if (user?.role === USER_ROLES.DRIVER) {
+    filter.driverId = new Types.ObjectId(String(user.id));
+  }
+  const bookings = await Booking.find(filter)
+    .sort({ serviceDate: 1, pickupTime: 1 })
+    .limit(SCHEDULED_MAX_ROWS)
     .populate([
       { path: "userId", select: "firstName lastName middleName profile" },
       { path: "driverId", select: "firstName lastName middleName profile" },
@@ -216,6 +321,7 @@ export const getScheduledBookingsFromDB = async (query: Record<string, any>) => 
 // single rider booking history
 
 export const getSingleRiderBookingHistoryFromDB = async (id: string) => {
+  assertObjectId(id, "rider id");
   const bookings = await Booking.find({ userId: new Types.ObjectId(id) })
     .populate([
       { path: "userId", select: "firstName lastName middleName profile" },

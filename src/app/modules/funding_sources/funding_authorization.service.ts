@@ -26,7 +26,7 @@ export const normalizeAuthorizationCode = (value: unknown) =>
     .toUpperCase();
 
 const assertFundingSource = async (fundingSourceId: string) => {
-  if (!Types.ObjectId.isValid(fundingSourceId)) {
+  if (typeof fundingSourceId !== "string" || !/^[0-9a-f]{24}$/i.test(fundingSourceId)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid funding source id");
   }
   const exists = await FundingSources.exists({
@@ -110,7 +110,8 @@ const listAuthorizations = async (
   query: Record<string, unknown>,
 ) => {
   const fsId = await assertFundingSource(fundingSourceId);
-  const page = Math.max(1, Number(query.page) || 1);
+  // Capped so skip ((page-1)*limit) stays ≤ 200k index keys and a safe integer.
+  const page = Math.min(1000, Math.max(1, Math.floor(Number(query.page)) || 1));
   const limit = Math.min(200, Math.max(1, Number(query.limit) || 20));
 
   const filter: Record<string, unknown> = { fundingSourceId: fsId };

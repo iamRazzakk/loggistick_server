@@ -19,14 +19,20 @@ const createEmergencyContactIntoDB = async (
   user: JwtPayload,
   payload: IEmergencyContact,
 ) => {
-  payload.userId = user.id;
+  // Only these fields come from the client (validateRequest doesn't strip
+  // extra keys like _id / userId / createdAt from req.body).
+  const fields = {
+    name: payload?.name,
+    relationship: payload?.relationship,
+    contactNumber: payload?.contactNumber,
+  };
 
   const existing = await EmergencyContact.findOne({ userId: user.id! }).lean();
   if (existing) {
     const updated = await EmergencyContact.findByIdAndUpdate(
       existing._id,
-      payload,
-      { new: true },
+      { $set: fields },
+      { new: true, runValidators: true },
     )
       .select("-__v")
       .lean();
@@ -38,7 +44,7 @@ const createEmergencyContactIntoDB = async (
     return { contact: updated, created: false };
   }
 
-  const created = await EmergencyContact.create(payload);
+  const created = await EmergencyContact.create({ ...fields, userId: user.id });
   const contact = created.toObject();
   await cacheContact(user.id!, contact);
   return { contact, created: true };
@@ -47,7 +53,6 @@ const createEmergencyContactIntoDB = async (
 const getEmergencyContactFromDB = async (user: JwtPayload) => {
   const cached = await redisService.get(emergencyContactCacheKey(user.id!));
   if (cached) {
-    console.log("=========>From cached data");
     return JSON.parse(cached);
   }
 
@@ -56,7 +61,6 @@ const getEmergencyContactFromDB = async (user: JwtPayload) => {
     .lean();
   if (contact) {
     await cacheContact(user.id!, contact);
-    console.log("=========>From DB");
   }
   return contact;
 };

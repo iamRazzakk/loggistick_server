@@ -14,4 +14,7 @@ const chatSchema = new Schema<IChat, ChatModel>({
   },
 });
 
-export const Chat = model<IChat, ChatModel>("Chat", chatSchema);
+// "my chats" (participants: userId) and the pair lookup in createChatToDB.
+chatSchema.index({ participants: 1 });
+
+export const Chat =model<IChat, ChatModel>("Chat", chatSchema);

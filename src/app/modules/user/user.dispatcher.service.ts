@@ -14,6 +14,7 @@ import {
 } from "../../../helpers/dispatcherRouteCache";
 import { findInvalidDispatcherRoutes } from "../../../util/permissionRouteList";
 import QueryBuilder from "../../builder/queryBuilder";
+import { DISPATCHER_HIDDEN_FIELDS, safeListQuery } from "./user.query";
 
 const normalizeAllowedRoutes = (routes: string[] | undefined): string[] => {
   if (!routes) {
@@ -43,11 +44,17 @@ const normalizeAllowedRoutes = (routes: string[] | undefined): string[] => {
 export const getAllDispatchersFromDB = async (
   query: Record<string, any>,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
-  const qb = new QueryBuilder(User.find({ role: USER_ROLES.DISPATCHER }), query)
+  const base = { role: USER_ROLES.DISPATCHER };
+  const qb = new QueryBuilder(
+    User.find(base).select(DISPATCHER_HIDDEN_FIELDS),
+    safeListQuery(query, ["isBanned"]),
+  )
     .filter()
     .sort()
-    .search(["firstName", "lastName", "middleName", "email", "contact"])
-    .paginate();
+    .search(["firstName", "lastName", "middleName", "email", "contact"]);
+  // ?role=SUPER_ADMIN must not turn this into a list of admins.
+  qb.modelQuery = qb.modelQuery.where(base);
+  qb.paginate();
   const [data, meta] = await Promise.all([
     qb.modelQuery.exec(),
     qb.getPaginationInfo(),

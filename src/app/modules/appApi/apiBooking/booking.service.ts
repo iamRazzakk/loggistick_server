@@ -11,7 +11,21 @@ import {
   CLOSED_BOOKING_STATUSES,
   STORED_BOOKING_STATUSES,
 } from "./booking.contant";
-import QueryBuilder from "../../../builder/queryBuilder";
+const isObjectIdString = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{24}$/i.test(value);
+
+const toPositiveInt = (value: unknown, fallback: number) => {
+  if (typeof value !== "string" && typeof value !== "number") return fallback;
+  const n = Math.floor(Number(value));
+  return Number.isSafeInteger(n) && n >= 1 ? n : fallback;
+};
+
+/** Earliest pickup first; unparseable times last. */
+const byPickupTime = (a: { pickupTime: string }, b: { pickupTime: string }) =>
+  (toMinutes(a.pickupTime) ?? Number.MAX_SAFE_INTEGER) -
+  (toMinutes(b.pickupTime) ?? Number.MAX_SAFE_INTEGER);
+
+const DRIVER_CURRENT_MAX_LIMIT = 50;
 
 const assertCanViewBooking = (
   user: JwtPayload,
@@ -65,6 +79,9 @@ const getMyBookingsOnGoingDataFromDB = async (
 };
 
 const getMyBookingDetailsDataFromDB = async (user: JwtPayload, id: string) => {
+  if (!isObjectIdString(id)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid booking id");
+  }
   const booking = await Booking.findById(id)
     .populate({
       path: "mobilityRequirements",
@@ -83,21 +100,34 @@ const getMyBookingDetailsDataFromDB = async (user: JwtPayload, id: string) => {
 
 const getAllUpcomingBookingsFromDB = async (user: JwtPayload) => {
   const tomorrow = format(addDays(new Date(), 1), "yyyy-MM-dd");
-  const bookings = await Booking.find({
+  const mine = {
     $or: [
       { userId: new Types.ObjectId(user.id) },
       { driverId: new Types.ObjectId(user.id) },
     ],
-    serviceDate: { $gte: tomorrow },
-  })
+  };
+  /**
+   * PREVIOUS IMPLEMENTATION
+   * Loaded every future booking of the user (O(future trips)) and returned
+   * bookings[0] with no sort, i.e. whichever Mongo returned first.
+   * Now: find the earliest upcoming day (sort + limit 1), load only that day,
+   * and return its earliest pickup.
+   */
+  const first = await Booking.findOne({ ...mine, serviceDate: { $gte: tomorrow } })
+    .sort({ serviceDate: 1 })
+    .select("serviceDate")
+    .lean<{ serviceDate?: string } | null>();
+  if (!first?.serviceDate) return undefined;
+
+  const sameDay = await Booking.find({ ...mine, serviceDate: first.serviceDate })
     .populate({
       path: "driverId",
-      select: "firstName lastName middleName profile contuct",
+      // "contuct" was a typo, so the driver's phone never came back.
+      select: "firstName lastName middleName profile contact",
     })
-    .lean();
-  return bookings[0]
-    ? presentBookingForViewer(bookings[0], user.role)
-    : bookings[0];
+    .lean<(IBooking & { _id: Types.ObjectId })[]>();
+  const [next] = sameDay.sort(byPickupTime);
+  return next ? presentBookingForViewer(next, user.role) : undefined;
 };
 // need to show only completed bookings
 const getRecentActivityFromDB = async (user: JwtPayload) => {
@@ -187,17 +217,19 @@ const getUserOnGoingBookingTodayFromDB = async (user: JwtPayload) => {
     );
   }
 
-  const [ratings, totalTripCompleted] = await Promise.all([
-    Driverrating.find({ driverId }).select("rating").lean(),
+  // Average computed in the DB (was: load every rating row into memory).
+  const [ratingAgg, totalTripCompleted] = await Promise.all([
+    Driverrating.aggregate<{ avg: number }>([
+      { $match: { driverId } },
+      { $group: { _id: null, avg: { $avg: "$rating" } } },
+    ]),
     Booking.countDocuments({
       driverId,
       bookingStatus: "completed",
     }),
   ]);
 
-  const driverRating = ratings.length
-    ? ratings.reduce((sum, row) => sum + row.rating, 0) / ratings.length
-    : 0;
+  const driverRating = ratingAgg[0]?.avg ?? 0;
   return presentBookingForViewer(
     {
       ...booking,
@@ -217,26 +249,31 @@ const getDriverCurrentBookingFromDB = async (
   user: JwtPayload,
   query: Record<string, unknown>,
 ) => {
-  const qb = new QueryBuilder<IBooking>(
-    Booking.find({
-      driverId: new Types.ObjectId(user.id),
-      serviceDate: format(new Date(), "yyyy-MM-dd"),
-      bookingStatus: { $nin: ["cancelled", "completed", "no-show"] },
-    }),
-    query,
-  )
-    .filter()
-    .populate(["userId"], {
-      userId: "firstName lastName middleName profile contact",
-    });
-
-  const bookings = await qb.modelQuery.lean().exec();
-  const sortedBookings = bookings.sort(
+  /**
+   * PREVIOUS IMPLEMENTATION
+   * Ran QueryBuilder.filter() on the raw query string. Mongoose merges a
+   * second find() over the first, so ?driverId=<other>&serviceDate=<any>
+   * REPLACED the scope: any driver could list another driver's trips with
+   * the passengers' names and phone numbers. The app only sends page/limit,
+   * so no query field reaches the filter any more.
+   */
+  const bookings = await Booking.find({
+    driverId: new Types.ObjectId(user.id),
+    serviceDate: format(new Date(), "yyyy-MM-dd"),
+    bookingStatus: { $nin: ["cancelled", "completed", "no-show"] },
+  })
+    .populate({
+      path: "userId",
+      select: "firstName lastName middleName profile contact",
+    })
+    .lean()
+    .exec();
+  const sortedBookings = (bookings as any[]).sort(
     (a: any, b: any) =>
       (toMinutes(a.pickupTime) ?? 0) - (toMinutes(b.pickupTime) ?? 0),
   );
-  const limit = Number(query.limit) || 10;
-  const page = Number(query.page) || 1;
+  const limit = Math.min(toPositiveInt(query.limit, 10), DRIVER_CURRENT_MAX_LIMIT);
+  const page = toPositiveInt(query.page, 1);
   const total = sortedBookings.length;
   const data = sortedBookings.slice((page - 1) * limit, page * limit);
 
@@ -258,11 +295,25 @@ const getDriverNextTripFromDB = async (user: JwtPayload) => {
   const currentBooking = current.data[0];
   const currentId = currentBooking?._id ? String(currentBooking._id) : null;
 
-  const bookings = await Booking.find({
+  const upcoming = {
     driverId: new Types.ObjectId(user.id),
     serviceDate: { $gte: format(new Date(), "yyyy-MM-dd") },
     bookingStatus: { $nin: ["cancelled", "completed", "no-show"] },
-    ...(currentId ? { _id: { $ne: currentId } } : {}),
+    ...(currentId ? { _id: { $ne: new Types.ObjectId(currentId) } } : {}),
+  };
+  // Only 3 trips are shown, and they come from at most the next 3 service
+  // days, so load only those days (was: every future trip of the driver).
+  const days = await Booking.aggregate<{ _id: string }>([
+    { $match: upcoming },
+    { $group: { _id: "$serviceDate" } },
+    { $sort: { _id: 1 } },
+    { $limit: 3 },
+  ]);
+  if (!days.length) return [];
+
+  const bookings = await Booking.find({
+    ...upcoming,
+    serviceDate: { $in: days.map((day) => day._id) },
   })
     .populate({
       path: "userId",

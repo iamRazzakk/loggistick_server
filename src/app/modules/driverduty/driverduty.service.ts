@@ -5,6 +5,7 @@ import ApiError from "../../../errors/ApiErrors";
 import QueryBuilder from "../../builder/queryBuilder";
 import { User } from "../user";
 import {
+  isDriverOnDuty,
   listDirtyDrivers,
   peekDutyState,
   presentDutyDay,
@@ -15,6 +16,22 @@ import { IDriverDuty, IDutyStateCache } from "./driverduty.interface";
 import { DriverDuty } from "./driverduty.model";
 import { applyDutyToggleInCache, flushDutyToDB } from "./driverduty.processor";
 import { normalizeDutyDate, presentDriverDuty } from "./driverduty.utils";
+
+const MAX_PAGE_SIZE = 200;
+const MAX_PAGE = 1000;
+
+const toPositiveInt = (value: unknown, fallback: number) => {
+  if (typeof value !== "string" && typeof value !== "number") return fallback;
+  const n = Math.floor(Number(value));
+  return Number.isSafeInteger(n) && n >= 1 ? n : fallback;
+};
+
+/** Bounded page/limit so a request can't ask for millions of rows or a huge skip. */
+const withSafePaging = (query: Record<string, unknown>) => ({
+  ...query,
+  page: Math.min(toPositiveInt(query.page, 1), MAX_PAGE),
+  limit: Math.min(toPositiveInt(query.limit, 10), MAX_PAGE_SIZE),
+});
 
 const syncDirtyDutyToDB = async (driverIds?: string[]) => {
   const ids = driverIds?.length ? driverIds : await listDirtyDrivers();
@@ -84,13 +101,16 @@ const overlayCachedDays = (
     return presentDriverDuty(duty);
   });
 
+  // Set lookup: O(page + cached days) instead of scanning the page per day.
+  const seen = new Set(
+    presented.map((item) => `${driverRefId(item.driverId)}|${item.date}`),
+  );
   for (const [id, state] of states) {
     for (const day of Object.values(state.days)) {
       if (!dateInFilter(day.date, filter)) continue;
-      const already = presented.some(
-        (item) => item.date === day.date && driverRefId(item.driverId) === id,
-      );
-      if (already) continue;
+      const key = `${id}|${day.date}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       presented.push(presentDutyDay(id, day));
     }
   }
@@ -151,8 +171,28 @@ const parseDriverId = (driverId: unknown) => {
   return value;
 };
 
-const toggleDutyIntoDB = async (user: JwtPayload) =>
-  applyDutyToggleInCache(String(user.id));
+const toggleDutyIntoDB = async (user: JwtPayload) => {
+  const driverId = String(user.id);
+  // Going ON duty puts the driver in the dispatch pool: only approved,
+  // verified, non-banned drivers. Going OFF is always allowed.
+  if (!(await isDriverOnDuty(driverId))) {
+    const driver = await User.findById(driverId)
+      .select("applicationStatus isAdminVerifiedDriver isBanned")
+      .lean();
+    if (
+      !driver ||
+      driver.applicationStatus !== "approved" ||
+      !driver.isAdminVerifiedDriver ||
+      driver.isBanned
+    ) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        "Your driver account is not approved yet",
+      );
+    }
+  }
+  return applyDutyToggleInCache(driverId);
+};
 
 const getCurrentDutyFromDB = async (user: JwtPayload) => {
   const driverId = String(user.id);
@@ -180,10 +220,10 @@ const getMyDutyHistoryFromDB = async (
 
   await syncDirtyDutyToDB([String(user.id)]);
 
-  const qb = new QueryBuilder(DriverDuty.find(filter), {
-    sort: "-date",
-    ...restQuery,
-  })
+  const qb = new QueryBuilder(
+    DriverDuty.find(filter),
+    withSafePaging({ sort: "-date", ...restQuery }),
+  )
     .filter()
     .sort()
     .paginate();
@@ -212,10 +252,10 @@ const getDutyLogsFromDB = async (query: Record<string, unknown>) => {
 
   await syncDirtyDutyToDB(parsedDriverId ? [parsedDriverId] : undefined);
 
-  const qb = new QueryBuilder(DriverDuty.find(filter), {
-    sort: "-date",
-    ...restQuery,
-  })
+  const qb = new QueryBuilder(
+    DriverDuty.find(filter),
+    withSafePaging({ sort: "-date", ...restQuery }),
+  )
     .filter()
     .sort()
     .paginate()
@@ -239,7 +279,11 @@ const getDutyLogsFromDB = async (query: Record<string, unknown>) => {
 };
 
 const getAllActiveDriversFromDB = async (query: Record<string, unknown>) => {
-  const qb = new QueryBuilder(DriverDuty.find({ isOnDuty: true }), query)
+  const { isOnDuty: _isOnDuty, ...restQuery } = query;
+  const qb = new QueryBuilder(
+    DriverDuty.find({ isOnDuty: true }),
+    withSafePaging(restQuery),
+  )
     .filter()
     .sort()
     .paginate()

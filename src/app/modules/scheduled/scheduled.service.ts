@@ -3,6 +3,14 @@ import QueryBuilder from "../../builder/queryBuilder";
 import { Booking, countyIdsFromQuery } from "../booking";
 import { County } from "../serviceAndTariff";
 
+const SCHEDULE_MAX_LIMIT = 200;
+
+const toPositiveInt = (value: unknown, fallback: number) => {
+  if (typeof value !== "string" && typeof value !== "number") return fallback;
+  const n = Math.floor(Number(value));
+  return Number.isSafeInteger(n) && n >= 1 ? n : fallback;
+};
+
 const escapeRegex = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -49,6 +57,9 @@ const getAllBookingScheduledTodayFromDB = async (
         : { $exists: true, $ne: null };
   }
 
+  // Staff-only list, but one request must not pull a whole day unbounded.
+  restQuery.limit = Math.min(toPositiveInt(restQuery.limit, 10), SCHEDULE_MAX_LIMIT);
+  restQuery.page = Math.min(toPositiveInt(restQuery.page, 1), 10_000);
   const qb = new QueryBuilder(Booking.find(filter), restQuery)
     .filter()
     .paginate()
@@ -65,50 +76,21 @@ const getAllBookingScheduledTodayFromDB = async (
 
 // today scheduled trips onboarding
 const getTodayScheduledTripsOnboardingFromDB = async () => {
-  const [
-    todayTotalTrips,
-    todayAssignedStatusTrips,
-    todayInProgressStatusTrips,
-    todayCompletedStatusTrips,
-    todayCancelledStatusTrips,
-  ] = await Promise.all([
-    Booking.countDocuments({
-      serviceDate: format(new Date(), "yyyy-MM-dd"),
-    })
-      .lean()
-      .exec(),
-    Booking.countDocuments({
-      serviceDate: format(new Date(), "yyyy-MM-dd"),
-      bookingStatus: "assigned",
-    })
-      .lean()
-      .exec(),
-    Booking.countDocuments({
-      serviceDate: format(new Date(), "yyyy-MM-dd"),
-      bookingStatus: "in-progress",
-    })
-      .lean()
-      .exec(),
-    Booking.countDocuments({
-      serviceDate: format(new Date(), "yyyy-MM-dd"),
-      bookingStatus: "completed",
-    })
-      .lean()
-      .exec(),
-    Booking.countDocuments({
-      serviceDate: format(new Date(), "yyyy-MM-dd"),
-      bookingStatus: "cancelled",
-    })
-      .lean()
-      .exec(),
+  // One pass over today's bookings grouped by status (was 5 countDocuments,
+  // each scanning the same day; with no serviceDate index, 5 collection scans).
+  const rows = await Booking.aggregate<{ _id: string; count: number }>([
+    { $match: { serviceDate: format(new Date(), "yyyy-MM-dd") } },
+    { $group: { _id: "$bookingStatus", count: { $sum: 1 } } },
   ]);
+  const byStatus = new Map(rows.map((row) => [row._id, row.count]));
+  const count = (status: string) => byStatus.get(status) ?? 0;
 
   return {
-    todayTotalTrips,
-    todayAssignedStatusTrips,
-    todayInProgressStatusTrips,
-    todayCompletedStatusTrips,
-    todayCancelledStatusTrips,
+    todayTotalTrips: rows.reduce((sum, row) => sum + row.count, 0),
+    todayAssignedStatusTrips: count("assigned"),
+    todayInProgressStatusTrips: count("in-progress"),
+    todayCompletedStatusTrips: count("completed"),
+    todayCancelledStatusTrips: count("cancelled"),
   };
 };
 

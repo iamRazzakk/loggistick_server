@@ -32,4 +32,7 @@ const messageSchema = new Schema<IMessage, MessageModel>(
   }
 );
 
-export const Message = model<IMessage, MessageModel>('Message', messageSchema);
+// Chat history (newest first) and the per-chat "last message" aggregate.
+messageSchema.index({ chatId: 1, createdAt: -1 });
+
+export const Message =model<IMessage, MessageModel>('Message', messageSchema);

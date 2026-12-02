@@ -9,10 +9,42 @@ import { deactivateCountiesOfFundingSource } from "../serviceAndTariff";
 
 const FUNDING_SOURCES_CACHE_KEY = "fundingSources";
 
+/** Strict 24-hex check: Types.ObjectId.isValid() also accepts any 12-char string. */
+const assertFundingSourceId = (id: unknown) => {
+  if (typeof id !== "string" || !/^[0-9a-f]{24}$/i.test(id)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid funding source id");
+  }
+};
+
+/**
+ * Client-writable fields. `isDeleted` is server-only: setting it back to
+ * false would revive a removed source without re-activating its counties.
+ */
+const WRITABLE_FIELDS = [
+  "name",
+  "type",
+  "programName",
+  "description",
+  "effectiveFrom",
+  "effectiveUntil",
+  "defaultCountyId",
+  "isFullyCovered",
+  "status",
+] as const;
+
+const pickFundingSourceFields = (payload: Partial<IFundingSources>) => {
+  const out: Record<string, unknown> = {};
+  for (const key of WRITABLE_FIELDS) {
+    const value = (payload as Record<string, unknown> | undefined)?.[key];
+    if (value !== undefined) out[key] = value;
+  }
+  return out as Partial<IFundingSources>;
+};
+
 const createFundingSourcesIntoDB = async (
   payload: IFundingSources,
 ): Promise<IFundingSources> => {
-  const result = await FundingSources.create(payload);
+  const result = await FundingSources.create(pickFundingSourceFields(payload));
   await redisService.del(FUNDING_SOURCES_CACHE_KEY);
   if (!result) {
     throw new ApiError(400, "Failed to create funding sources");
@@ -24,11 +56,9 @@ const getAllFundingSourcesFromDB = async (): Promise<IFundingSources[]> => {
   //
   const cachedData = await redisService.get(FUNDING_SOURCES_CACHE_KEY);
   if (cachedData) {
-    console.log(":::::::::::::From Cache");
     return JSON.parse(cachedData);
   }
   const result = await FundingSources.find({ isDeleted: false }).select("-__v").lean();
-  console.log(":::::::::::::From DB");
   await redisService.post({
     key: FUNDING_SOURCES_CACHE_KEY,
     value: JSON.stringify(result),
@@ -40,6 +70,7 @@ const getAllFundingSourcesFromDB = async (): Promise<IFundingSources[]> => {
 const getSingleFundingSourcesFromDB = async (
   id: string,
 ): Promise<IFundingSources> => {
+  assertFundingSourceId(id);
   const result = await FundingSources.findById(id)
     .select("-__v")
     .where({ isDeleted: false })
@@ -54,9 +85,14 @@ const updateFundingSourcesInDB = async (
   id: string,
   payload: IFundingSources,
 ): Promise<IFundingSources> => {
-  const result = await FundingSources.findByIdAndUpdate(id, payload, {
-    new: true,
-  }).where({ isDeleted: false }).lean();
+  assertFundingSourceId(id);
+  const result = await FundingSources.findByIdAndUpdate(
+    id,
+    pickFundingSourceFields(payload),
+    { new: true, runValidators: true },
+  )
+    .where({ isDeleted: false })
+    .lean();
   if (!result) {
     throw new ApiError(404, "Funding sources not found");
   }
@@ -75,9 +111,7 @@ const updateFundingSourcesInDB = async (
 const deleteFundingSourcesFromDB = async (
   id: string,
 ): Promise<IFundingSources> => {
-  if (!Types.ObjectId.isValid(id)) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid funding source id");
-  }
+  assertFundingSourceId(id);
   const removedSource = await FundingSources.findByIdAndUpdate(
     id,
     { $set: { isDeleted: true, status: false } },

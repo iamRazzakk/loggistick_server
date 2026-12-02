@@ -16,14 +16,11 @@ router
     validateRequest(BookingValidations.createBookingZodSchema),
     BookingController.createBooking,
   )
-  // all pending bookings API
+  // all pending bookings API (every rider's request: staff only; drivers
+  // could read the whole queue, and dispatchers skipped their page scope)
   .get(
-    auth(
-      USER_ROLES.DISPATCHER,
-      USER_ROLES.DRIVER,
-      USER_ROLES.SUPER_ADMIN,
-      // USER_ROLES.USER,
-    ),
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    checkDispatcherRoute("/bookings"),
     BookingController.getAllBookings,
   );
 // ready to assign bookings API

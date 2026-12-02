@@ -45,7 +45,7 @@ const getAllCountiesAdmin = catchAsync(async (req: Request, res: Response) => {
 
 const getSingleCounty = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
-  const result = await CountiesService.getSingleCountyFromDB(id);
+  const result = await CountiesService.getSingleCountyFromDB(id, req.user?.role);
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,

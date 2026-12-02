@@ -1,13 +1,14 @@
 import { UnrecoverableError } from "bullmq";
 import { USER_ROLES } from "../../../enums/user";
 import { FirebaseHelperFMC } from "../../../helpers/firebaseHelperFMC";
-import { sendNotifications } from "../../../helpers/notificationsHelper";
+import { emitToUsers } from "../../../helpers/notificationsHelper";
 import {
   SEND_BROADCAST_JOB,
   notificationQueue,
 } from "../../../queue/notification.queue";
 import QueryBuilder from "../../builder/queryBuilder";
 import { User } from "../user";
+import { Notification } from "../notification";
 import { BroadcastAudience } from "./broadcast.interface";
 import { BroadcastNotification } from "./broadcast.model";
 
@@ -26,24 +27,34 @@ const normalizeAudience = (
   return values;
 };
 
-const collectTokens = async (audience: BroadcastAudience[]) => {
-  const roles = audience.includes("ALL")
+/** In-app rows are written in batches of this size (one round trip each). */
+const INSERT_BATCH = 1000;
+
+const audienceRoles = (audience: BroadcastAudience[]) =>
+  audience.includes("ALL")
     ? [USER_ROLES.USER, USER_ROLES.DRIVER, USER_ROLES.DISPATCHER]
     : audience;
 
+/**
+ * Everyone who gets this broadcast, with their push token, in ONE query.
+ * (Was two scans of the same users: one for tokens, one for ids.)
+ */
+const collectRecipients = async (audience: BroadcastAudience[]) => {
   const users = await User.find({
-    role: { $in: roles },
+    role: { $in: audienceRoles(audience) },
     isBanned: false,
     isPushNotificationEnabled: true,
-  }).select("fcmToken");
-
-  return [
+  })
+    .select("_id fcmToken")
+    .lean<{ _id: unknown; fcmToken?: string | null }[]>();
+  const tokens = [
     ...new Set(
       users
         .map((user) => user.fcmToken)
         .filter((token): token is string => Boolean(token)),
     ),
   ];
+  return { users, tokens };
 };
 
 const removeInvalidTokens = async (tokens: string[]) => {
@@ -92,43 +103,57 @@ const processBroadcast = async (notificationId: string) => {
 
   if (notification.status === "sent") return;
 
-  const tokens = await collectTokens(notification.audience);
+  const referenceId = notification._id.toString();
+  const { users, tokens } = await collectRecipients(notification.audience);
 
-  const delivery = await FirebaseHelperFMC.sendNotificationToUsers({
-    tokens,
-    title: notification.title,
-    body: notification.description,
-    data: {
-      audience: notification.audience.join(","),
-    },
-  });
+  // A retried job (worker crash mid-way) must not notify people twice.
+  // Push is sent before any in-app row is written, so existing rows also mean
+  // the push already went out.
+  const alreadyNotified = new Set(
+    (
+      await Notification.distinct("receiver", {
+        referenceId,
+        screen: "push_notification",
+      })
+    ).map(String),
+  );
 
-  await removeInvalidTokens(delivery.invalidTokens);
+  if (alreadyNotified.size === 0) {
+    const delivery = await FirebaseHelperFMC.sendNotificationToUsers({
+      tokens,
+      title: notification.title,
+      body: notification.description,
+      data: {
+        audience: notification.audience.join(","),
+      },
+    });
+    await removeInvalidTokens(delivery.invalidTokens);
+    notification.successCount = delivery.successCount;
+    notification.failureCount = delivery.failureCount;
+  }
 
-  const roles = notification.audience.includes("ALL")
-    ? [USER_ROLES.USER, USER_ROLES.DRIVER, USER_ROLES.DISPATCHER]
-    : notification.audience;
-  const users = await User.find({
-    role: { $in: roles },
-    isBanned: false,
-    isPushNotificationEnabled: true,
-  }).select("_id");
-
-  for (const user of users) {
-    await sendNotifications({
+  // In-app notifications: batched insertMany (was one awaited create + emit
+  // per user, i.e. N sequential round trips). Same document and socket event
+  // as sendNotifications, so the apps see no difference.
+  const pending = users.filter((user) => !alreadyNotified.has(String(user._id)));
+  for (let i = 0; i < pending.length; i += INSERT_BATCH) {
+    const docs = pending.slice(i, i + INSERT_BATCH).map((user) => ({
       text: notification.title,
       description: notification.description,
       receiver: user._id,
       sender: notification.sentBy,
       read: false,
-      referenceId: notification._id.toString(),
-      screen: "push_notification",
-      type: "admin",
-    });
+      referenceId,
+      screen: "push_notification" as const,
+      type: "admin" as const,
+    }));
+    const inserted = await Notification.insertMany(docs, { ordered: false });
+    for (const doc of inserted) {
+      const receiver = String(doc.receiver);
+      emitToUsers(receiver, `get-notification::${receiver}`, doc);
+    }
   }
 
-  notification.successCount = delivery.successCount;
-  notification.failureCount = delivery.failureCount;
   notification.status = "sent";
   await notification.save();
 };

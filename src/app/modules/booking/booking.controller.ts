@@ -149,7 +149,10 @@ const getBookingById = catchAsync(async (req: Request, res: Response) => {
 });
 
 const getScheduledBookings = catchAsync(async (req: Request, res: Response) => {
-  const bookings = await BookingServices.getScheduledBookingsFromDB(req.query);
+  const bookings = await BookingServices.getScheduledBookingsFromDB(
+    req.query,
+    req.user,
+  );
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,
@@ -179,11 +182,12 @@ const calculateTotalTripPrice = catchAsync(
     const stop = req.body.stop ?? req.body.stopAddress;
     const tripType = req.body.tripType ?? "one-way";
     const mobilityRequirements = req.body.mobilityRequirements;
-    const countyId = req.body.countyId;
-    const userId =
-      req.user?.role === USER_ROLES.USER
-        ? req.user?.id
-        : (req.body.userId ?? req.user?.id);
+    const isRider = req.user?.role === USER_ROLES.USER;
+    // A rider is always priced under their own funding source (resolved from
+    // their profile); picking another county / the admin override is staff-only.
+    const countyId = isRider ? undefined : req.body.countyId;
+    const adminOverride = !isRider && Boolean(req.body.adminOverride);
+    const userId = isRider ? req.user?.id : (req.body.userId ?? req.user?.id);
     const serviceDate = req.body.serviceDate;
     const actualGpsMileage =
       req.body.actualGpsMileage == null
@@ -204,8 +208,8 @@ const calculateTotalTripPrice = catchAsync(
       req.body.passengerSeats == null
         ? undefined
         : Number(req.body.passengerSeats),
-      Boolean(req.body.adminOverride),
-      req.body.adminOverrideReason,
+      adminOverride,
+      adminOverride ? req.body.adminOverrideReason : undefined,
     );
     sendResponse(res, {
       statusCode: StatusCodes.OK,
@@ -231,13 +235,13 @@ const checkContractRules = catchAsync(async (req: Request, res: Response) => {
       "Pickup, dropoff and stop must be [longitude, latitude].",
     );
   }
-  const userId =
-    req.user?.role === USER_ROLES.USER ? req.user?.id : req.body.userId;
+  const isRider = req.user?.role === USER_ROLES.USER;
+  const userId = isRider ? req.user?.id : req.body.userId;
   const { county, zone, violations } = await evaluateContractRules({
     pickup,
     dropoff,
     stop: stop ?? undefined,
-    countyId: req.body.countyId,
+    countyId: isRider ? undefined : req.body.countyId,
     userId,
     serviceDate: req.body.serviceDate,
     pickupTime: req.body.pickupTime,

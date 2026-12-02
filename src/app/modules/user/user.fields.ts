@@ -50,7 +50,23 @@ export const ADMIN_DRIVER_FIELDS = [
   "county",
 ] as const;
 
-export const pickFields = <T extends Record<string, any>>(
+// Fields a driver may change on their own application
+// (PATCH /user/driver-application). Never role / approval / email / password.
+export const DRIVER_APPLICATION_FIELDS = [
+  "firstName",
+  "middleName",
+  "lastName",
+  "dateOfBirth",
+  "contact",
+  "location",
+] as const;
+
+// driverData fields a driver may change; licenseImage is rebuilt by the server.
+export const DRIVER_APPLICATION_DATA_FIELDS = DRIVER_DATA_FIELDS.filter(
+  (field) => field !== "licenseImage",
+);
+
+export const pickFields =<T extends Record<string, any>>(
   source: T | undefined,
   fields: readonly string[],
 ) => {

@@ -9,21 +9,83 @@ import { User } from "../user";
 import { randomUUID } from "crypto";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { reportAssignedQueue } from "../../../queue/email.queue";
+import { USER_ROLES } from "../../../enums/user";
+
+/** Strict 24-hex check (Types.ObjectId.isValid accepts any 12-char string). */
+const isObjectId = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{24}$/i.test(value);
+
+const assertReportId = (id: unknown) => {
+  if (!isObjectId(id)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid report id");
+  }
+};
+
+const STAFF_ROLES = new Set<string>([USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER]);
+const MAX_PAGE_SIZE = 200;
+
+const toPositiveInt = (value: unknown, fallback: number) => {
+  if (typeof value !== "string" && typeof value !== "number") return fallback;
+  const n = Math.floor(Number(value));
+  return Number.isSafeInteger(n) && n >= 1 ? n : fallback;
+};
+
+/** Reports can only be assigned to staff (the assignee gets an email with it). */
+const assertStaffAssignee = async (assignedUserId: unknown) => {
+  if (!isObjectId(assignedUserId)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid assignedUserId");
+  }
+  const assignee = await User.findById(assignedUserId).lean();
+  if (!assignee || !STAFF_ROLES.has(String(assignee.role))) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "A report can only be assigned to an admin or dispatcher",
+    );
+  }
+  return assignee;
+};
+
 const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
-  const [trip, reportedUser] = await Promise.all([
-    Booking.exists({ _id: payload.tripId }),
-    User.exists({ _id: payload.userId }),
-  ]);
+  const tripId = String(payload?.tripId ?? "");
+  const reportedId = String(payload?.userId ?? "");
+  if (!isObjectId(tripId) || !isObjectId(reportedId)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Valid tripId and userId are required");
+  }
+  const trip = await Booking.findById(tripId).select("userId driverId").lean();
   if (!trip) throw new ApiError(StatusCodes.NOT_FOUND, "Trip not found");
-  if (!reportedUser) {
-    throw new ApiError(StatusCodes.NOT_FOUND, "Reported user not found");
+
+  // A report is about one party of that trip (its rider or its driver)…
+  const parties = [trip.userId, trip.driverId].filter(Boolean).map(String);
+  const isStaff = STAFF_ROLES.has(String(user.role));
+  if (!isStaff && !parties.includes(String(user.id))) {
+    // …and riders / drivers may only report trips they were on.
+    throw new ApiError(StatusCodes.FORBIDDEN, "You can only report your own trips");
+  }
+  if (!parties.includes(reportedId) || reportedId === String(user.id)) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "The reported user must be the other person on this trip",
+    );
   }
 
-  const report = await Reports.create({
-    ...payload,
-    reason: String(payload.reason).trim(),
+  // Whitelist: status, assignee and internal note are staff-only fields.
+  const doc: Record<string, unknown> = {
+    userId: reportedId,
+    tripId,
+    reason: String(payload.reason ?? "").trim(),
     reportedBy: user.id,
-  });
+  };
+  if (typeof payload.documents === "string") doc.documents = payload.documents;
+  if (isStaff) {
+    if (typeof payload.internalNote === "string") doc.internalNote = payload.internalNote;
+    if (payload.reportStatus) doc.reportStatus = payload.reportStatus;
+    if (payload.assignedUserId) {
+      await assertStaffAssignee(String(payload.assignedUserId));
+      doc.assignedUserId = String(payload.assignedUserId);
+    }
+  }
+
+  const report = await Reports.create(doc);
   if (!report) {
     throw new ApiError(
       StatusCodes.INTERNAL_SERVER_ERROR,
@@ -36,9 +98,12 @@ const getAllReportsFromDB = async (query: Record<string, any>) => {
   const { tripType, ...restQuery } = query;
   const filter: Record<string, unknown> = {};
   if (tripType) {
-    const tripIds = await Booking.find({ tripType: String(tripType) }).distinct(
-      "_id",
-    );
+    // Only trips that have a report (R ids), not every booking of that type.
+    const reportedTripIds = await Reports.distinct("tripId");
+    const tripIds = await Booking.find({
+      _id: { $in: reportedTripIds },
+      tripType: String(tripType),
+    }).distinct("_id");
     filter.tripId = { $in: tripIds };
   }
   const qb = new QueryBuilder(
@@ -64,9 +129,19 @@ const getMyReportsFromDB = async (
   user: JwtPayload,
   query: Record<string, any>,
 ) => {
+  // Ownership filter must not be overridable: a later .find({ reportedBy })
+  // from QueryBuilder.filter() replaces this key (IDOR), so only pass
+  // paging/sort/status through.
+  const safeQuery: Record<string, unknown> = {
+    page: toPositiveInt(query.page, 1),
+    limit: Math.min(toPositiveInt(query.limit, 10), MAX_PAGE_SIZE),
+    ...(typeof query.sort === "string" ? { sort: query.sort } : {}),
+    ...(typeof query.fields === "string" ? { fields: query.fields } : {}),
+    ...(typeof query.reportStatus === "string" ? { reportStatus: query.reportStatus } : {}),
+  };
   const qb = new QueryBuilder(
     Reports.find({ reportedBy: user.id }).populate("tripId"),
-    query,
+    safeQuery,
   )
     .fields()
     .filter()
@@ -79,13 +154,23 @@ const getMyReportsFromDB = async (
   return { data, meta };
 };
 const getReportByIdFromDB = async (id: string) => {
+  assertReportId(id);
   const report = await Reports.findById(id).populate("tripId");
   if (!report) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Report not found");
   }
   return report;
 };
-const updateReportInDB = async (id: string, payload: Partial<IReports>) => {
+const updateReportInDB = async (id: string, body: Partial<IReports>) => {
+  assertReportId(id);
+  // Staff can change the workflow fields only — never who reported whom or
+  // which trip it is about.
+  const payload: Partial<IReports> = {};
+  if (body?.reportStatus !== undefined) payload.reportStatus = body.reportStatus;
+  if (body?.internalNote !== undefined) payload.internalNote = body.internalNote;
+  if (body?.documents !== undefined) payload.documents = body.documents;
+  if (body?.assignedUserId !== undefined) payload.assignedUserId = body.assignedUserId;
+
   const reportData = await Reports.findById(id).lean<IReports>();
   if (!reportData) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Report not found");
@@ -103,11 +188,17 @@ const updateReportInDB = async (id: string, payload: Partial<IReports>) => {
   const targetUserId = payload.assignedUserId || reportData.assignedUserId;
 
   let assignedUser: any = null;
-  if ((isNewlyAssigned || isNoteUpdated) && targetUserId) {
-    assignedUser = await User.findById(targetUserId);
+  if (isNewlyAssigned) {
+    assignedUser = await assertStaffAssignee(String(payload.assignedUserId));
+  } else if (isNoteUpdated && targetUserId) {
+    assignedUser = await User.findById(targetUserId).lean();
   }
 
-  const report = await Reports.findByIdAndUpdate(id, payload, { new: true });
+  const report = await Reports.findByIdAndUpdate(
+    id,
+    { $set: payload },
+    { new: true, runValidators: true },
+  );
   if (!report) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Report not found");
   }
@@ -150,6 +241,7 @@ const updateReportInDB = async (id: string, payload: Partial<IReports>) => {
 };
 
 const deleteReportFromDB = async (id: string) => {
+  assertReportId(id);
   const report = await Reports.findByIdAndDelete(id);
   if (!report) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Report not found");

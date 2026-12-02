@@ -3,8 +3,7 @@ import { USER_ROLES } from "../../../enums/user";
 import auth from "../../middlewares/auth";
 import checkDispatcherRoute from "../../middlewares/checkDispatcherRoute";
 import { MessageController } from "./message.controller";
-import { fileUploadHandler } from "../../../shared/fileUploadHandler";
-import { getSingleFilePath } from "../../middlewares/fileUploaderHandlar";
+import { getSingleFilePath, getUploadFields } from "../../middlewares/fileUploaderHandlar";
 const router = express.Router();
 
 router.post(
@@ -16,7 +15,8 @@ router.post(
     USER_ROLES.DRIVER,
   ),
   checkDispatcherRoute("/support"),
-  fileUploadHandler(),
+  // Chat attachments are images only (20MB), not every upload field (500MB).
+  getUploadFields(["image"]),
   async (req: Request, _res: Response, next: NextFunction) => {
     try {
       const data = req.body;

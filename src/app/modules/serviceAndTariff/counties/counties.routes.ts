@@ -15,7 +15,8 @@ router
   .post(
     auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
     checkDispatcherRoute("/coverage"),
-    getUploadFields(),
+    // Geofence JSON only; the catch-all list would accept 500 MB media files.
+    getUploadFields(["file", "doc"]),
     parseCountyUpload,
     validateRequest(CountiesValidation.createCountyZodSchema),
     CountiesController.createCounties,
@@ -66,7 +67,8 @@ router
   .patch(
     auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
     checkDispatcherRoute("/coverage"),
-    getUploadFields(),
+    // Geofence JSON only; the catch-all list would accept 500 MB media files.
+    getUploadFields(["file", "doc"]),
     parseCountyUpload,
     validateRequest(CountiesValidation.updateCountyZodSchema),
     CountiesController.updateCounties,

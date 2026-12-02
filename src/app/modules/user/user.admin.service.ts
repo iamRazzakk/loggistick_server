@@ -8,7 +8,14 @@ import { emailTemplate } from "../../../shared/emailTemplate";
 import { randomUUID } from "crypto";
 import { emailQueue } from "../../../queue/email.queue";
 import { USER_ROLES } from "../../../enums/user";
-import { DRIVER_DATA_FIELDS, ADMIN_DRIVER_FIELDS, pickFields } from "./user.fields";
+import {
+  DRIVER_DATA_FIELDS,
+  ADMIN_DRIVER_FIELDS,
+  DRIVER_APPLICATION_FIELDS,
+  DRIVER_APPLICATION_DATA_FIELDS,
+  pickFields,
+} from "./user.fields";
+import { USER_HIDDEN_FIELDS, isObjectIdString } from "./user.query";
 
 const MIN_PASSWORD_LENGTH = 8;
 
@@ -50,7 +57,13 @@ export const createDriverAsAdminIntoDB = async (payload: IUser) => {
   return result;
 };
 
-export const bannedUserAndDriverFromDB = async (id: string) => {
+export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) => {
+  if (!isObjectIdString(id)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid user id");
+  }
+  if (actor?.id && String(actor.id) === id) {
+    throw new ApiError(StatusCodes.FORBIDDEN, "You can't ban your own account");
+  }
   const isExistUser = await User.findById(id).lean().select("isBanned role");
   if (!isExistUser) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
@@ -61,11 +74,21 @@ export const bannedUserAndDriverFromDB = async (id: string) => {
       " Super admin can't be banned!",
     );
   }
+  // Dispatchers manage riders and drivers, not other staff.
+  if (
+    actor?.role !== USER_ROLES.SUPER_ADMIN &&
+    isExistUser.role === USER_ROLES.DISPATCHER
+  ) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "Only a super admin can ban a dispatcher",
+    );
+  }
   const user = await User.findByIdAndUpdate(
     id,
     { isBanned: !isExistUser.isBanned },
-    { new: true },
-  );
+    { new: true, projection: USER_HIDDEN_FIELDS },
+  ).lean();
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
   }
@@ -124,12 +147,10 @@ export const updateDriverApplicationIntoDB = async (
     );
   }
 
-  const {
-    deletedLicenseImages: _deletedLicenseImages,
-    newLicenseImages: _newLicenseImages,
-    driverData,
-    ...personalData
-  } = payload;
+  // Whitelist: the body used to be spread into $set as-is, so a driver could
+  // send role=SUPER_ADMIN / isAdminVerifiedDriver=true / applicationStatus=approved.
+  const personalData = pickFields(payload, DRIVER_APPLICATION_FIELDS);
+  const driverData = pickFields(payload.driverData, DRIVER_APPLICATION_DATA_FIELDS);
   const currentDriverData = driver.toObject().driverData;
 
   const result = await User.findByIdAndUpdate(

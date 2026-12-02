@@ -19,6 +19,26 @@ export const countyIdsFromQuery = (value: unknown): Types.ObjectId[] => {
 const escapeRegex = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/**
+ * Most riders a name search may expand into. Without a cap, a one-letter term
+ * turned into a `userId: { $in: [<every user>] }` filter.
+ */
+export const NAME_SEARCH_MAX_USERS = 1000;
+
+const findUsersByName = (term: string) => {
+  const nameParts = term.split(/\s+/).filter(Boolean).slice(0, 5);
+  return User.find({
+    $and: nameParts.map((part) => ({
+      $or: ["firstName", "middleName", "lastName"].map((field) => ({
+        [field]: { $regex: escapeRegex(part.slice(0, 50)), $options: "i" },
+      })),
+    })),
+  })
+    .select("_id")
+    .limit(NAME_SEARCH_MAX_USERS)
+    .lean();
+};
+
 const parseDay = (value: unknown): string | undefined => {
   if (!value) return undefined;
   if (value instanceof Date && !isNaN(value.getTime())) {
@@ -63,14 +83,7 @@ export const buildPendingBookingFilter = async (searchTerm?: string) => {
     });
   }
 
-  const nameParts = term.split(/\s+/).filter(Boolean);
-  const matchedUsers = await User.find({
-    $and: nameParts.map((part) => ({
-      $or: ["firstName", "middleName", "lastName"].map((field) => ({
-        [field]: { $regex: escapeRegex(part), $options: "i" },
-      })),
-    })),
-  }).select("_id");
+  const matchedUsers = await findUsersByName(term);
 
   if (matchedUsers.length) {
     or.push({ userId: { $in: matchedUsers.map((user) => user._id) } });
@@ -205,14 +218,7 @@ export const buildTripHistoryFilter = async (query: Record<string, any>) => {
   } else if (/^[a-f0-9]{24}$/i.test(term) && Types.ObjectId.isValid(term)) {
     or.push({ _id: new Types.ObjectId(term) });
   }
-  const nameParts = term.split(/\s+/).filter(Boolean);
-  const matchedUsers = await User.find({
-    $and: nameParts.map((part) => ({
-      $or: ["firstName", "middleName", "lastName"].map((field) => ({
-        [field]: { $regex: escapeRegex(part), $options: "i" },
-      })),
-    })),
-  }).select("_id");
+  const matchedUsers = await findUsersByName(term);
   if (matchedUsers.length) {
     or.push({ userId: { $in: matchedUsers.map((user) => user._id) } });
   }
@@ -258,14 +264,7 @@ export const buildApprovedBookingFilter = async (searchTerm?: string) => {
     or.push({ _id: new Types.ObjectId(term) });
   }
 
-  const nameParts = term.split(/\s+/).filter(Boolean);
-  const matchedUsers = await User.find({
-    $and: nameParts.map((part) => ({
-      $or: ["firstName", "middleName", "lastName"].map((field) => ({
-        [field]: { $regex: escapeRegex(part), $options: "i" },
-      })),
-    })),
-  }).select("_id");
+  const matchedUsers = await findUsersByName(term);
 
   if (matchedUsers.length) {
     or.push({ userId: { $in: matchedUsers.map((user) => user._id) } });

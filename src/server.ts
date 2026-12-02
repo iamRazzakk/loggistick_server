@@ -56,9 +56,17 @@ async function main() {
     //socket
     const io = new Server(server, {
       pingTimeout: 60000,
-      cors: {
-        origin: "*",
-      },
+      // Same allow-list as the HTTP API (CORS_ORIGINS). Falls back to "*"
+      // when unset. Mobile apps send no browser Origin, so they are unaffected.
+      cors: (() => {
+        const origins = (process.env.CORS_ORIGINS ?? "")
+          .split(",")
+          .map((origin) => origin.trim())
+          .filter(Boolean);
+        return origins.length
+          ? { origin: origins, credentials: true }
+          : { origin: "*" };
+      })(),
     });
 
     socketHelper.socket(io);

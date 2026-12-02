@@ -1,5 +1,8 @@
 /** Sessions: email/password login, social login and access-token refresh. */
 import { StatusCodes } from "http-status-codes";
+import bcrypt from "bcrypt";
+import { randomUUID } from "crypto";
+import config from "../../../config";
 import ApiError from "../../../errors/ApiErrors";
 import { ILoginData, ISocialLoginData } from "../../../types/auth";
 import { assignFcmToken, AUTH_PROVIDERS, User } from "../user";
@@ -8,14 +11,38 @@ import { USER_ROLES } from "../../../enums/user";
 import { setDispatcherRoutes } from "../../../helpers/dispatcherRouteCache";
 import { getFirebaseAuth } from "../../../firebase";
 
+/** Same answer for "no such user", "wrong password" and "no password set". */
+const INVALID_LOGIN = "Invalid email or password!";
+/**
+ * bcrypt hash of a random string (same cost as real hashes), compared when
+ * there is no real hash, so a missing account takes as long as a wrong
+ * password (no timing oracle). Built once, on first use.
+ */
+let dummyHash: Promise<string> | null = null;
+const dummyPasswordHash = () =>
+  (dummyHash ??= bcrypt.hash(
+    randomUUID(),
+    Number(config.bcrypt_salt_rounds) || 10,
+  ));
+
 //login
 export const loginUserFromDB = async (payload: ILoginData) => {
   const { email, password, fcmToken } = payload;
 
-  const user = await User.findOne({ email }).select("+password");
-  if (!user) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "User doesn't exist!");
+  const user = await User.findOne({
+    email: String(email ?? "").trim().toLowerCase(),
+  }).select("+password");
+
+  // Password first: account state (unverified, banned, pending driver, social
+  // only) is only revealed to someone who knows the password.
+  const isPasswordMatched = await User.isMatchPassword(
+    String(password ?? ""),
+    user?.password || (await dummyPasswordHash()),
+  );
+  if (!user || !user.password || !isPasswordMatched) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, INVALID_LOGIN);
   }
+
   // Verified check
   if (!user.verified) {
     throw new ApiError(
@@ -37,20 +64,6 @@ export const loginUserFromDB = async (payload: ILoginData) => {
       StatusCodes.BAD_REQUEST,
       "Your Account is Banned Please Contact Support!",
     );
-  }
-
-  // Social accounts have no password
-  if (!user.password) {
-    throw new ApiError(
-      StatusCodes.BAD_REQUEST,
-      "This account uses social login. Please sign in with Google/Apple.",
-    );
-  }
-
-  // Password match check
-  const isPasswordMatched = await User.isMatchPassword(password, user.password);
-  if (!isPasswordMatched) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Password is incorrect!");
   }
 
   // Device push token. Not required: some devices get none at login, and
@@ -132,6 +145,16 @@ export const socialLoginFromDB = async (payload: ISocialLoginData) => {
   });
 
   if (user) {
+    // Linking to an account found by email (not by this Firebase UID) is an
+    // account takeover unless the provider vouches for the email. Facebook
+    // (and some Apple relays) omit email_verified for unverified addresses.
+    const linkedByUid = user.socialId && user.socialId === decoded.uid;
+    if (!linkedByUid && decoded.email_verified !== true) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        "This email is already registered. Please log in with your password.",
+      );
+    }
     if (!SOCIAL_LOGIN_ROLES.includes(user.role)) {
       throw new ApiError(
         StatusCodes.FORBIDDEN,

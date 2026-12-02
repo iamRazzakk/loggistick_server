@@ -234,4 +234,11 @@ bookingSchema.index({ driverId: 1, serviceDate: 1 });
 bookingSchema.index({ userId: 1, serviceDate: 1 });
 bookingSchema.index({ bookingStatus: 1, serviceDate: 1 });
 bookingSchema.index({ userId: 1, bookingStatus: 1, serviceDate: 1 });
+// Pending queue (GET /booking): isApproved = "pending", newest first.
+bookingSchema.index({ isApproved: 1, createdAt: -1 });
+// Dispatch board (GET /booking/approved): isApproved + bookingStatus $in, newest first
+// (two index ranges merged in order, no in-memory sort).
+bookingSchema.index({ isApproved: 1, bookingStatus: 1, createdAt: -1 });
+// Driver's completed-trip count on GET /booking/:id (COUNT_SCAN).
+bookingSchema.index({ driverId: 1, bookingStatus: 1 });
 export const Booking = model<IBooking, BookingModel>("Booking", bookingSchema);

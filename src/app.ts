@@ -4,7 +4,6 @@ import cookieParser from "cookie-parser";
 import { StatusCodes } from "http-status-codes";
 import { Morgan } from "./shared/morgan";
 import globalErrorHandler from "./app/middlewares/globalErrorHandler";
-import session from "express-session";
 
 import helmet from "helmet";
 import { apiLimiter } from "./services/rate-limiter";
@@ -13,6 +12,16 @@ import sanitizeMongo from "./app/middlewares/sanitizeMongo";
 import sanitizeInput from "./app/middlewares/sanitizeInput";
 import handleStripeWebhook from "./helpers/handleStripeWebhook";
 const app = express();
+
+// Behind a reverse proxy / dev tunnel every request comes from the proxy's IP,
+// so the rate limiter would count ALL users as one client. TRUST_PROXY=1
+// (number of proxy hops) makes req.ip the real client. Off by default: with
+// no proxy in front, trusting X-Forwarded-For lets clients fake their IP.
+const trustProxy = process.env.TRUST_PROXY?.trim();
+if (trustProxy) {
+  const hops = trustProxy === "true" ? 1 : Number(trustProxy);
+  app.set("trust proxy", Number.isInteger(hops) && hops >= 0 ? hops : trustProxy);
+}
 
 //! stripe
 app.post(
@@ -51,19 +60,13 @@ app.use(sanitizeMongo);
 // Strip injected scripts (<script>, onerror=, javascript:) from text input
 app.use(sanitizeInput);
 
-//file retrieve
-app.use(express.static("uploads"));
-app.use(express.static("public"));
+//file retrieve: no dotfiles and no directory index pages.
+const STATIC_OPTIONS = { dotfiles: "deny" as const, index: false as const };
+app.use(express.static("uploads", STATIC_OPTIONS));
+app.use(express.static("public", STATIC_OPTIONS));
 
-// Session middleware (must be before passport initialization)
-app.use(
-  session({
-    secret: "your_secret_key",
-    resave: false,
-    saveUninitialized: false,
-    cookie: { secure: false }, // Secure should be true in production with HTTPS
-  }),
-);
+// express-session removed: nothing reads req.session, and it ran with a
+// hard-coded secret.
 
 app.use("/api/v1", apiLimiter, router);
 

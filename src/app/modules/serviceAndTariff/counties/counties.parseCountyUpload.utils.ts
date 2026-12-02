@@ -3,7 +3,9 @@ import path from "path";
 import { NextFunction, Request, Response } from "express";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../../errors/ApiErrors";
+import { stripMongoOperators } from "../../../middlewares/sanitizeMongo";
 import {
+  assertValidGeofences,
   extractGeofencesFromGeoJson,
   geofencesFromLegacyPolygon,
   unionGeometryFromGeofences,
@@ -99,6 +101,8 @@ const normalizeGeofences = (body: Record<string, unknown>) => {
   }
 
   if (geofences?.length) {
+    // Before simplify / Mongo see it: bad shapes → 400, huge files → 413.
+    assertValidGeofences(geofences);
     body.geofences = geofences;
     const union = unionGeometryFromGeofences(geofences);
     if (union) body.coversAreasGeoJSON = union;
@@ -110,17 +114,21 @@ export const parseCountyUpload = (
   _res: Response,
   next: NextFunction,
 ) => {
+  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
   try {
+    // Multer fills req.body AFTER the global sanitizeMongo ran, and `data` /
+    // JSON fields are parsed here, so strip $-operators and __proto__ again.
+    req.body = stripMongoOperators({ ...(req.body ?? {}) });
     if (typeof req.body.data === "string") {
-      const parsedData = parseJsonField(req.body.data);
-      if (parsedData && typeof parsedData === "object") {
-        Object.assign(req.body, parsedData);
+      const parsedData = stripMongoOperators(parseJsonField(req.body.data));
+      if (parsedData && typeof parsedData === "object" && !Array.isArray(parsedData)) {
+        for (const [key, value] of Object.entries(parsedData)) req.body[key] = value;
       }
       delete req.body.data;
     }
 
     for (const field of JSON_FIELDS) {
-      req.body[field] = parseJsonField(req.body[field]);
+      req.body[field] = stripMongoOperators(parseJsonField(req.body[field]));
     }
 
     for (const field of NUMBER_FIELDS) {
@@ -159,20 +167,11 @@ export const parseCountyUpload = (
       req.body.captureCopayAfterCompletedTrip,
     );
 
-    const files = req.files as
-      Record<string, Express.Multer.File[]> | undefined;
     const uploadedFile = files?.file?.[0] || files?.doc?.[0];
 
     if (uploadedFile) {
       assertJsonUpload(uploadedFile.originalname || uploadedFile.path);
-      let fileContent: string;
-      try {
-        fileContent = fs.readFileSync(uploadedFile.path, "utf-8");
-      } finally {
-        // The geometry is stored in the county document; the raw upload
-        // (often 5–30 MB) is not needed afterwards.
-        fs.promises.unlink(uploadedFile.path).catch(() => undefined);
-      }
+      const fileContent = fs.readFileSync(uploadedFile.path, "utf-8");
       let geoJson: unknown;
       try {
         geoJson = JSON.parse(fileContent);
@@ -250,5 +249,17 @@ export const parseCountyUpload = (
     next();
   } catch (error) {
     next(error);
+  } finally {
+    // Geometry lives in the county document; no raw upload (often 5–30 MB) is
+    // kept — including extra files and fields this route never reads.
+    removeUploadedFiles(files);
+  }
+};
+
+const removeUploadedFiles = (files?: Record<string, Express.Multer.File[]>) => {
+  for (const list of Object.values(files ?? {})) {
+    for (const file of list ?? []) {
+      if (file?.path) fs.promises.unlink(file.path).catch(() => undefined);
+    }
   }
 };

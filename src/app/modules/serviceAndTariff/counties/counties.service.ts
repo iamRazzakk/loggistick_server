@@ -134,6 +134,20 @@ const createCountiesIntoDB = async (payload: ICounty) => {
   return result;
 };
 
+/** Strict 24-hex check: Types.ObjectId.isValid() also accepts any 12-char string. */
+const isObjectIdString = (id: unknown): id is string =>
+  typeof id === "string" && /^[0-9a-f]{24}$/i.test(id);
+
+const assertCountyId = (id: unknown) => {
+  if (!isObjectIdString(id)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Valid county id is required");
+  }
+};
+
+/** Staff see the whole contract; riders/drivers never need boundary geometry. */
+const STAFF_ROLES = new Set(["SUPER_ADMIN", "DISPATCHER"]);
+const NO_GEOMETRY = "-geofences.geometry -coversAreasGeoJSON";
+
 /**
  * `?fields=name,isActive` — inclusion-only projection for pickers.
  * County docs carry full geofence geometry, so callers that only need a
@@ -143,15 +157,48 @@ const parseCountyFields = (fields?: string) =>
   String(fields || "")
     .split(",")
     .map((field) => field.trim())
-    .filter((field) => /^[A-Za-z_][\w.]*$/.test(field));
+    .filter((field) => /^[A-Za-z_][\w.]*$/.test(field))
+    .slice(0, 30);
+
+/**
+ * GET /counties is public (signup needs it). `?fields=` there may only pick
+ * label / program fields — never multi-MB geometry or the rate cards.
+ */
+const PUBLIC_COUNTY_FIELDS = new Set([
+  "_id",
+  "name",
+  "isActive",
+  "payersId",
+  "fundingSourceId",
+  "programName",
+  "organizationType",
+  "description",
+  "priceMethod",
+  "programRules",
+  "eligibility",
+  "effectiveFrom",
+  "effectiveTo",
+  "geofences.name",
+]);
+const isPublicCountyField = (field: string) =>
+  PUBLIC_COUNTY_FIELDS.has(field) ||
+  field.startsWith("programRules.") ||
+  field.startsWith("eligibility.");
+
+/** Most ids accepted in one `?countyId=` list. */
+const MAX_COUNTY_IDS = 100;
 
 /** `?countyId=<id>` or `<id1>,<id2>` → valid ObjectIds (invalid ids are dropped). */
-const countyIdFilter = (countyId?: string) =>
-  String(countyId || "")
-    .split(",")
-    .map((id) => id.trim())
-    .filter((id) => Types.ObjectId.isValid(id))
-    .map((id) => new Types.ObjectId(id));
+const countyIdFilter = (countyId?: string) => [
+  ...new Set(
+    String(countyId || "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter(isObjectIdString),
+  ),
+]
+  .slice(0, MAX_COUNTY_IDS)
+  .map((id) => new Types.ObjectId(id));
 
 const getAllCountiesFromDB = async (countyId?: string, fields?: string) => {
   const filter: Record<string, unknown> = { isActive: true };
@@ -159,7 +206,7 @@ const getAllCountiesFromDB = async (countyId?: string, fields?: string) => {
   if (countyId && !ids.length) return [];
   if (ids.length) filter._id = { $in: ids };
 
-  const selected = parseCountyFields(fields);
+  const selected = parseCountyFields(fields).filter(isPublicCountyField);
   if (selected.length) {
     return County.find(filter).select(selected.join(" ")).lean();
   }
@@ -191,9 +238,7 @@ const getAllCountiesFromDB = async (countyId?: string, fields?: string) => {
 
 /** Admin view of one county (active or not), looked up by county id. */
 const getAllCountiesForAdmin = async (id: string, fields?: string) => {
-  if (!Types.ObjectId.isValid(id)) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Valid county id is required");
-  }
+  assertCountyId(id);
   const filter = { _id: new Types.ObjectId(id) };
   const selected = parseCountyFields(fields);
   if (selected.length) {
@@ -202,7 +247,17 @@ const getAllCountiesForAdmin = async (id: string, fields?: string) => {
   return County.find(filter).lean();
 };
 
-const getSingleCountyFromDB = async (id: string) => {
+const getSingleCountyFromDB = async (id: string, role?: string) => {
+  assertCountyId(id);
+  if (role && !STAFF_ROLES.has(role)) {
+    // Riders/drivers: same contract minus boundary geometry (often MBs).
+    const county = await County.findById(id).select(NO_GEOMETRY).lean();
+    if (!county) {
+      throw new ApiError(StatusCodes.NOT_FOUND, "County not found");
+    }
+    return county;
+  }
+
   const cacheKey = `county:${id}`;
   const cachedCounty = await redisService.get(cacheKey);
   if (cachedCounty) {
@@ -277,6 +332,7 @@ const buildCountyUpdate = (
 };
 
 const updateCountiesFromDB = async (id: string, payload: Partial<ICounty>) => {
+  assertCountyId(id);
   const existing = await County.findById(id).lean();
   if (!existing) {
     throw new ApiError(StatusCodes.NOT_FOUND, "County not found");
@@ -337,6 +393,7 @@ const updateCountiesFromDB = async (id: string, payload: Partial<ICounty>) => {
 };
 
 const deleteCountiesFromDB = async (id: string) => {
+  assertCountyId(id);
   const existing = await County.findById(id).select("payersId").lean();
 
   const result = await County.findByIdAndUpdate(
@@ -387,17 +444,26 @@ export const deactivateCountiesOfFundingSource = async (
 };
 
 const findCountyByLocationFromDB = async (lng: number, lat: number) => {
-  if (isNaN(lng) || isNaN(lat)) {
+  if (
+    !Number.isFinite(lng) ||
+    !Number.isFinite(lat) ||
+    Math.abs(lng) > 180 ||
+    Math.abs(lat) > 90
+  ) {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       "Invalid longitude or latitude coordinates",
     );
   }
 
+  // The app reads name / programRules from the match; shipping every fence's
+  // geometry made each call O(boundary size) — often several MB.
   const result = await County.find({
     isActive: true,
     ...countyPointGeoFilter([lng, lat]),
-  }).lean();
+  })
+    .select(NO_GEOMETRY)
+    .lean();
 
   return result;
 };

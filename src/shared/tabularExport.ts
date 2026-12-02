@@ -48,7 +48,26 @@ export const exportTypeFromQuery = (query: Record<string, unknown>) => {
   return resolveExportFormat(Array.isArray(value) ? value[0] : value);
 };
 
-const csvCell = (value: ExportCell | undefined) => {
+// Spreadsheet apps run a cell that starts with = + - @ (or tab / CR) as a
+// formula, e.g. a rider named =HYPERLINK("http://evil",...). Prefix such text
+// with ' so it stays text. Real numbers (and numeric strings) are left alone.
+const FORMULA_START = /^[=+\-@\t\r]/;
+const NUMERIC_TEXT = /^-?\d+(?:[.,]\d+)?$/;
+const neutralizeFormula = (value: ExportCell | undefined): ExportCell | undefined =>
+  typeof value === "string" && FORMULA_START.test(value) && !NUMERIC_TEXT.test(value)
+    ? `'${value}`
+    : value;
+
+const safeRow = (row: Record<string, ExportCell>) => {
+  const out: Record<string, ExportCell> = {};
+  for (const [key, value] of Object.entries(row)) {
+    out[key] = neutralizeFormula(value) as ExportCell;
+  }
+  return out;
+};
+
+const csvCell = (raw: ExportCell | undefined) => {
+  const value = neutralizeFormula(raw);
   const text = value == null ? "" : String(value);
   if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
@@ -78,7 +97,7 @@ const workbookFor = ({ sheetName, columns, rows }: TabularInput) => {
     key: column.key,
     width: column.width,
   }));
-  rows.forEach((row) => worksheet.addRow(row));
+  rows.forEach((row) => worksheet.addRow(safeRow(row)));
   const header = worksheet.getRow(1);
   header.font = { bold: true, color: { argb: "FFFFFFFF" } };
   header.fill = {

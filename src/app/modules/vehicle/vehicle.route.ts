@@ -15,24 +15,16 @@ router
     validateRequest(VehicleValidations.createVehicleZodSchema),
     VehicleController.createVehicle,
   )
+  // Staff only: the list carries VINs, insurance policy numbers and the
+  // assigned driver's contact details. Neither mobile app calls it.
   .get(
-    auth(
-      USER_ROLES.SUPER_ADMIN,
-      USER_ROLES.DISPATCHER,
-      USER_ROLES.DRIVER,
-      USER_ROLES.USER,
-    ),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
     VehicleController.getAllVehicles,
   );
 router
   .route("/:id")
   .get(
-    auth(
-      USER_ROLES.SUPER_ADMIN,
-      USER_ROLES.DISPATCHER,
-      USER_ROLES.DRIVER,
-      USER_ROLES.USER,
-    ),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
     checkDispatcherRoute("/fleet/:id"),
     VehicleController.getSingleVehicle,
   )

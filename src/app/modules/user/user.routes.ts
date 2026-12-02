@@ -99,7 +99,7 @@ router
       USER_ROLES.DRIVER,
     ),
     checkDispatcherRoute("/profile"),
-    getUploadFields(),
+    getUploadFields(["image"]),
     async (req: Request, _res: Response, next: NextFunction) => {
       try {
         const data = req.body;
@@ -152,7 +152,7 @@ router.route("/driver")
 .post(
   auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
   checkDispatcherRoute("/drivers"),
-  getUploadFields(),
+  getUploadFields(["image", "driverData.licenseImage", "driverData[licenseImage]"]),
   async (req: Request, _res: Response, next: NextFunction) => {
     try {
       const data = parseBody<Record<string, any>>(req.body);
@@ -213,7 +213,7 @@ router
 router.patch(
   "/driver-application",
   auth(USER_ROLES.DRIVER),
-  getUploadFields(),
+  getUploadFields(["image", "driverData.licenseImage", "driverData[licenseImage]"]),
   async (req: Request, _res: Response, next: NextFunction) => {
     try {
       const data = parseBody<Record<string, any>>(req.body);

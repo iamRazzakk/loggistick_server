@@ -57,9 +57,17 @@ const createResendOtpZodSchema = z.object({
   }),
 });
 
+// The service hashes before findOneAndUpdate, so the schema's minlength never
+// sees the plain password: enforce it here. bcrypt ignores bytes after 72.
+const newPasswordSchema = (required_error: string) =>
+  z
+    .string({ required_error })
+    .min(8, "Password must be at least 8 characters long.")
+    .max(72, "Password must be at most 72 characters long.");
+
 const createResetPasswordZodSchema = z.object({
   body: z.object({
-    newPassword: z.string({ required_error: "Password is required" }),
+    newPassword: newPasswordSchema("Password is required"),
     confirmPassword: z.string({
       required_error: "Confirm Password is required",
     }),
@@ -71,7 +79,7 @@ const createChangePasswordZodSchema = z.object({
     currentPassword: z.string({
       required_error: "Current Password is required",
     }),
-    newPassword: z.string({ required_error: "New Password is required" }),
+    newPassword: newPasswordSchema("New Password is required"),
     confirmPassword: z.string({
       required_error: "Confirm Password is required",
     }),

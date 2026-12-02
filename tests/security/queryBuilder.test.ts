@@ -64,4 +64,17 @@ describe("QueryBuilder security", () => {
     expect(calls.select[0]).toBe("name");
     expect(calls.sort[0]).toBe("-createdAt");
   });
+
+  it("query-string keys can't overwrite the base (ownership) filter", () => {
+    // Real Mongoose query, no DB: getFilter() shows the merged conditions.
+    const mongoose = require("mongoose");
+    const M =
+      mongoose.models.QbOwnerProbe ||
+      mongoose.model("QbOwnerProbe", new mongoose.Schema({ userId: String, status: String }));
+    const qb = new QueryBuilder(M.find({ userId: "me" }), {
+      userId: "victim",
+      status: "active",
+    }).filter();
+    expect(qb.modelQuery.getFilter()).toEqual({ userId: "me", status: "active" });
+  });
 });

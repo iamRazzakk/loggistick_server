@@ -16,7 +16,7 @@ const sendMessage = catchAsync(async (req: Request, res: Response) => {
 
 const getMessage = catchAsync(async (req: Request, res: Response) => {
   const id = req.params.id;
-  const messages = await MessageService.getMessageFromDB(id, req.user);
+  const messages = await MessageService.getMessageFromDB(id, req.user, req.query);
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,

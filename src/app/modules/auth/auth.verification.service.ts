@@ -4,36 +4,34 @@ import ApiError from "../../../errors/ApiErrors";
 import { emailHelper } from "../../../helpers/emailHelper";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { IVerifyEmail } from "../../../types/auth";
-import cryptoToken from "../../../util/cryptoToken";
-import generateOTP from "../../../util/generateOTP";
 import { ResetToken } from "../resetToken";
 import { User } from "../user";
 import { jwtHelpers } from "../../../helpers/jwtHelper";
-import { redisService } from "../../../redis/redis.service";
+import {
+  RESET_TOKEN_TTL_MS,
+  consumeOtp,
+  newOtp,
+  newResetToken,
+  saveOtp,
+} from "./auth.otp";
 
 //verify email
 export const verifyEmailToDB = async (payload: IVerifyEmail) => {
-  const { email, oneTimeCode } = payload;
+  const { oneTimeCode } = payload;
+  const email = String(payload.email ?? "").trim().toLowerCase();
   const isExistUser = await User.findOne({ email }).lean();
   if (!isExistUser) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "User doesn't exist!");
   }
-  const authentication = await redisService.get(
-    `otp:${isExistUser?.email?.toString()}`,
-  );
-  if (!authentication) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid otp!");
-  }
-  if (Number(authentication) !== Number(oneTimeCode)) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid otp!");
-  }
+
+  // Burns the code after 5 wrong guesses; single use on success.
+  await consumeOtp(String(isExistUser.email), oneTimeCode);
 
   let message;
   let data;
 
   if (!isExistUser.verified) {
     await User.findOneAndUpdate({ email }, { verified: true });
-    await redisService.del(`otp:${isExistUser.email.toString()}`);
     message = "Email verify successfully";
     data = {
       accessToken: jwtHelpers.createAccessToken({
@@ -50,24 +48,26 @@ export const verifyEmailToDB = async (payload: IVerifyEmail) => {
       },
     );
 
-    //create token ;
-    const createToken = cryptoToken();
+    // One active reset token per user; only its hash is stored.
+    const { raw, hash } = newResetToken();
+    await ResetToken.deleteMany({ user: isExistUser._id });
     await ResetToken.create({
       user: isExistUser._id,
-      token: createToken,
-      expireAt: new Date(Date.now() + 5 * 60000),
+      token: hash,
+      expireAt: new Date(Date.now() + RESET_TOKEN_TTL_MS),
     });
-    await redisService.del(`otp:${isExistUser.email.toString()}`);
     message =
       "Verification Successful: Please securely store and utilize this code for reset password";
-    data = createToken;
+    data = raw;
   }
   return { data, message };
 };
 
 export const resendVerificationEmailToDB = async (email: string) => {
   // Find the user by ID
-  const existingUser: any = await User.findOne({ email: email }).lean();
+  const existingUser: any = await User.findOne({
+    email: String(email ?? "").trim().toLowerCase(),
+  }).lean();
 
   if (!existingUser) {
     throw new ApiError(
@@ -77,7 +77,7 @@ export const resendVerificationEmailToDB = async (email: string) => {
   }
 
   // Generate OTP and prepare email
-  const otp = generateOTP();
+  const otp = newOtp();
   const emailValues = {
     name: existingUser.firstName,
     otp,
@@ -87,10 +87,7 @@ export const resendVerificationEmailToDB = async (email: string) => {
   const accountEmailTemplate = emailTemplate.createAccount(emailValues);
   emailHelper.sendEmail(accountEmailTemplate);
 
-  // save to redis
-  await redisService.post({
-    key: `otp:${existingUser.email.toString()}`,
-    value: Number(otp),
-    expiration: 3 * 60000,
-  });
+  // 3 minutes (redis EX is in seconds; this used to be 3 * 60000 = 50 hours).
+  // The wrong-guess counter is NOT reset here.
+  await saveOtp(String(existingUser.email), otp);
 };

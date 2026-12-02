@@ -28,6 +28,8 @@ jest.mock("../../src/app/modules/booking/booking.model", () => ({
       return p;
     }),
     findByIdAndUpdate: (...a: any[]) => (bookingUpdate as any)(...a),
+    // Conditional write (status unchanged since read) used by updateBookingInDB.
+    findOneAndUpdate: (_q: any, p: any) => (bookingUpdate as any)("b1", p),
   },
 }));
 const ratingUpdate = jest.fn(async (_id: string, u: any) => u);
@@ -74,18 +76,20 @@ describe("booking update ownership", () => {
     ).rejects.toThrow("your own booking");
   });
 
-  it("owner can update, but not userId/driverId/isApproved", async () => {
+  it("owner rider can't write userId/driverId/isApproved or any other field", async () => {
     // Steps after the update (notifications, real User lookup) aren't mocked
-    // here; only the update payload matters.
+    // here; only the update payload matters. Riders may only change status
+    // (mass-assignment fix B11), so every other key is dropped.
     await BookingServices.updateBookingInDB(
       "b1",
-      { notes: "x", userId: "rider2", isApproved: "approved" } as any,
+      { notes: "x", userId: "rider2", driverId: "driver9", isApproved: "approved" } as any,
       { id: "rider1", role: "USER" },
     ).catch(() => undefined);
     expect(bookingUpdate).toHaveBeenCalledTimes(1);
     const payload = bookingUpdate.mock.calls[0][1];
-    expect(payload.notes).toBe("x");
+    expect(payload).not.toHaveProperty("notes");
     expect(payload).not.toHaveProperty("userId");
+    expect(payload).not.toHaveProperty("driverId");
     expect(payload).not.toHaveProperty("isApproved");
   });
 });

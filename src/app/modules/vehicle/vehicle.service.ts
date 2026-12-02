@@ -1,4 +1,4 @@
-import { StatusCodes } from "http-status-codes";
+﻿import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
 import QueryBuilder from "../../builder/queryBuilder";
 import { IVehicle } from "./vehicle.interface";
@@ -6,6 +6,32 @@ import { Vehicle } from "./vehicle.model";
 import { redisService } from "../../../redis/redis.service";
 import { attachAssignedDriver } from "../../../helpers/vehicleAssignHelper";
 import { VEHICLES_CACHE_KEY, VEHICLES_CACHE_TTL } from "./vehicle.constants";
+import { VehicleAssign } from "../vehicleassign";
+
+/** Strict 24-hex check (Types.ObjectId.isValid accepts any 12-char string). */
+const assertVehicleId = (id: unknown) => {
+  if (typeof id !== "string" || !/^[0-9a-f]{24}$/i.test(id)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid vehicle id");
+  }
+  return id;
+};
+
+/** Fields an update may change (anything else in the body is ignored). */
+const VEHICLE_UPDATE_FIELDS = [
+  "manufacturer",
+  "model",
+  "year",
+  "licensePlateNumber",
+  "vinNumber",
+  "configurationType",
+  "maxPassengers",
+  "odometer",
+  "nextServiceDate",
+  "carrierProvider",
+  "policyNumber",
+  "insuranceExpirationDate",
+  "isActive",
+] as const;
 
 type VehicleDoc = IVehicle & { _id: unknown };
 
@@ -33,10 +59,8 @@ const getAllVehiclesFromDB = async (query: Record<string, unknown> = {}) => {
   const vData = await redisService.get(VEHICLES_CACHE_KEY);
   let result: VehicleDoc[];
   if (vData) {
-    console.log("from redis.....");
     result = JSON.parse(vData as string);
   } else {
-    console.log("catch missing vehicle data...");
     result = await Vehicle.find().lean();
     if (!result) {
       throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to get vehicles");
@@ -84,6 +108,7 @@ const getAllVehiclesFromDB = async (query: Record<string, unknown> = {}) => {
 };
 
 const getSingleVehicleFromDB = async (id: string) => {
+  assertVehicleId(id);
   const vehicle = await Vehicle.findById(id).lean();
   if (!vehicle) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Vehicle not found");
@@ -94,9 +119,16 @@ const getSingleVehicleFromDB = async (id: string) => {
 };
 
 const updateVehicleInDB = async (id: string, payload: IVehicle) => {
-  const data = await Vehicle.findByIdAndUpdate(id, payload, {
-    new: true,
-  }).lean();
+  assertVehicleId(id);
+  const update: Record<string, unknown> = {};
+  for (const field of VEHICLE_UPDATE_FIELDS) {
+    if (payload?.[field] !== undefined) update[field] = payload[field];
+  }
+  const data = await Vehicle.findByIdAndUpdate(
+    id,
+    { $set: update },
+    { new: true, runValidators: true },
+  ).lean();
   await redisService.del(VEHICLES_CACHE_KEY);
   if (!data) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Vehicle not found");
@@ -105,11 +137,14 @@ const updateVehicleInDB = async (id: string, payload: IVehicle) => {
 };
 
 const deleteVehicleFromDB = async (id: string) => {
+  assertVehicleId(id);
   const data = await Vehicle.findByIdAndDelete(id).lean();
   await redisService.del(VEHICLES_CACHE_KEY);
   if (!data) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Vehicle not found");
   }
+  // Drop its driver assignments so drivers don't point at a deleted vehicle.
+  await VehicleAssign.deleteMany({ vehicleId: id });
   return data;
 };
 

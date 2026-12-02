@@ -7,20 +7,21 @@ import ApiError from "../../../errors/ApiErrors";
 import { emailHelper } from "../../../helpers/emailHelper";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { IAuthResetPassword, IChangePassword } from "../../../types/auth";
-import generateOTP from "../../../util/generateOTP";
 import { ResetToken } from "../resetToken";
 import { User } from "../user";
-import { redisService } from "../../../redis/redis.service";
+import { hashResetToken, newOtp, readResetToken, saveOtp } from "./auth.otp";
 
 //forget password
 export const forgetPasswordToDB = async (email: string) => {
-  const isExistUser = await User.isExistUserByEmail(email);
+  const isExistUser = await User.isExistUserByEmail(
+    String(email ?? "").trim().toLowerCase(),
+  );
   if (!isExistUser) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "User doesn't exist!");
   }
 
   //send mail
-  const otp = generateOTP();
+  const otp = newOtp();
   const value = {
     otp,
     email: isExistUser.email,
@@ -29,12 +30,8 @@ export const forgetPasswordToDB = async (email: string) => {
   const forgetPassword = emailTemplate.resetPassword(value);
   emailHelper.sendEmail(forgetPassword);
 
-  //save to redis
-  await redisService.post({
-    key: `otp:${isExistUser.email.toString()}`,
-    value: Number(otp),
-    expiration: 3 * 60000,
-  });
+  // 3 minutes (redis EX is in seconds; this used to be 3 * 60000 = 50 hours).
+  await saveOtp(isExistUser.email.toString(), otp);
 };
 
 //forget password
@@ -44,34 +41,36 @@ export const resetPasswordToDB = async (
 ) => {
   const { newPassword, confirmPassword } = payload;
 
-  //isExist token
-  const isExistToken = await ResetToken.isExistToken(token);
-  if (!isExistToken) {
-    throw new ApiError(StatusCodes.UNAUTHORIZED, "You are not authorized");
+  //check password (before the token is spent, so a typo doesn't burn it)
+  if (newPassword !== confirmPassword) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "New password and Confirm password doesn't match!",
+    );
   }
+
+  // Single use: find-and-delete in one step, so the same token can't reset
+  // twice (or race two resets). Only the SHA-256 is stored.
+  const raw = readResetToken(token);
+  const isExistToken = raw
+    ? await ResetToken.findOneAndDelete({
+        token: hashResetToken(raw),
+        expireAt: { $gt: new Date() },
+      })
+    : null;
+  if (!isExistToken) {
+    throw new ApiError(
+      StatusCodes.UNAUTHORIZED,
+      "Invalid or expired reset token. Please request a new code.",
+    );
+  }
+  await ResetToken.deleteMany({ user: isExistToken.user });
 
   //user permission check
   const isExistUser = await User.findById(isExistToken.user).lean();
 
   if (!isExistUser) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "User doesn't exist!");
-  }
-
-  //validity check
-  const isValid = await ResetToken.isExpireToken(token);
-  if (!isValid) {
-    throw new ApiError(
-      StatusCodes.BAD_REQUEST,
-      "Token expired, Please click again to the forget password",
-    );
-  }
-
-  //check password
-  if (newPassword !== confirmPassword) {
-    throw new ApiError(
-      StatusCodes.BAD_REQUEST,
-      "New password and Confirm password doesn't match!",
-    );
   }
 
   const hashPassword = await bcrypt.hash(

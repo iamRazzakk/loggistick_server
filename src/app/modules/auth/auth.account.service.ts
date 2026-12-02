@@ -3,7 +3,7 @@ import { StatusCodes } from "http-status-codes";
 import { JwtPayload } from "jsonwebtoken";
 import { Types } from "mongoose";
 import ApiError from "../../../errors/ApiErrors";
-import { User } from "../user";
+import { User, USER_HIDDEN_FIELDS, isObjectIdString } from "../user";
 import { Booking } from "../booking";
 
 // delete user
@@ -13,12 +13,15 @@ export const deleteUserFromDB = async (user: JwtPayload, password: string) => {
     throw new ApiError(StatusCodes.BAD_REQUEST, "User doesn't exist!");
   }
 
-  //check match password
-  if (
-    password &&
-    !(await User.isMatchPassword(password, isExistUser.password))
-  ) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Password is incorrect");
+  // Password is required whenever the account has one (it used to be skipped
+  // when the body had no password at all).
+  if (isExistUser.password) {
+    if (typeof password !== "string" || !password) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Password is required");
+    }
+    if (!(await User.isMatchPassword(password, isExistUser.password))) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Password is incorrect");
+    }
   }
 
   const updateUser = await User.findByIdAndDelete(user.id);
@@ -30,14 +33,16 @@ export const deleteUserFromDB = async (user: JwtPayload, password: string) => {
 
 // single user details
 export const getSingleUserDetailsFromDB = async (id: string) => {
-  if (!Types.ObjectId.isValid(id)) {
+  // Strict 24-hex: Types.ObjectId.isValid also accepts any 12-char string.
+  if (!isObjectIdString(id)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "User doesn't exist!");
   }
 
   const userId = new Types.ObjectId(id);
 
   const [user, bookingTotals] = await Promise.all([
-    User.findById(userId).lean(),
+    // Dispatchers can read this: no tokens / Stripe ids / FCM token.
+    User.findById(userId).select(USER_HIDDEN_FIELDS).lean(),
     Booking.aggregate<{
       totalRiderAmount: number;
       totalOrganizationAmount: number;

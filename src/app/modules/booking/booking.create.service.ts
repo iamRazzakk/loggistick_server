@@ -36,11 +36,37 @@ import { LOCKED_FARE_FIELDS } from "./booking.constant";
 import { pickupAppointmentError } from "../appApi";
 import { BOOKING_JOB_WAIT_MS } from "./booking.constant";
 
+/** Set by the server only (status flow / audit), never taken from the body. */
+const SERVER_OWNED_FIELDS = [
+  "noShowAt",
+  "noShowBy",
+  "noShowReason",
+  "cancelledBy",
+  "driverArrivedAt",
+  "driverPicupAt",
+  "driverDropOffAt",
+  "adminStatus",
+  "isApproved",
+] as const;
+
+/** What a rider may not choose for their own booking (staff may). */
+const STAFF_ONLY_CREATE_FIELDS = [
+  "userId",
+  "driverId",
+  "countyId",
+  "payerSource",
+  "adminOverride",
+  "adminOverrideReason",
+  "internalPrivateNote",
+] as const;
+
 export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) => {
   // remove locked fare fields from payload
   for (const key of LOCKED_FARE_FIELDS) {
     delete payload[key];
   }
+  const writable = payload as unknown as Record<string, unknown>;
+  for (const key of SERVER_OWNED_FIELDS) delete writable[key];
 
   const timeError = pickupAppointmentError(
     payload.pickupTime,
@@ -48,6 +74,15 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
   );
   if (timeError) throw new ApiError(StatusCodes.BAD_REQUEST, timeError);
   const actor = await User.findById(user.id).select("role").lean();
+
+  // A rider books for themself, under their own funding source (resolved from
+  // their profile / pickup point), and can't use the admin override. Before,
+  // `userId`, `countyId`, `payerSource` and `adminOverride` were all taken
+  // from the body: book in another rider's name, bill a 100%-free funding
+  // source, or skip program rules.
+  if ((actor?.role ?? user.role) === USER_ROLES.USER) {
+    for (const key of STAFF_ONLY_CREATE_FIELDS) delete writable[key];
+  }
 
   // Manual entry: a dispatcher books the same way as an admin.
   if (

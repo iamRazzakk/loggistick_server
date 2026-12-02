@@ -105,11 +105,118 @@ const normalizeTripTimestamp = (value: unknown): string => {
   return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(v) ? `${v}:00` : v;
 };
 
+/**
+ * What riders and drivers may change on their own trip. Everything else in
+ * the body is dropped (the zod schema only validates, it does not strip), so
+ * a rider could switch the funding source, rewrite the trip, set
+ * `cancelledBy`, pick the cheaper no-show fee with `isNoShow`, or write
+ * dispatch's private note.
+ */
+const NON_STAFF_FIELDS: Record<string, readonly string[]> = {
+  [USER_ROLES.USER]: ["bookingStatus"],
+  [USER_ROLES.DRIVER]: ["bookingStatus", "noShowReason"],
+};
+
+/** Status each non-staff role may set, and from which current statuses. */
+const NON_STAFF_TRANSITIONS: Record<string, Record<string, readonly string[]>> = {
+  [USER_ROLES.USER]: {
+    // Before pickup only: cancelling a dropped-off trip used to replace the
+    // co-pay with the (cheaper) cancellation fee.
+    cancelled: ["pending", "assigned", "confirmed", "in-progress"],
+    // "Pay now" after drop-off (handlePayment also requires trip-completed).
+    completed: ["trip-completed"],
+  },
+  [USER_ROLES.DRIVER]: {
+    confirmed: ["assigned", "in-progress", "confirmed"],
+    "in-progress": ["assigned", "in-progress"],
+    "trip-started": ["assigned", "in-progress", "confirmed", "trip-started"],
+    "trip-completed": ["trip-started", "in-progress", "confirmed", "trip-completed"],
+    "no-show": [...NO_SHOW_FROM_STATUSES],
+  },
+};
+
+const CLOSED_STATUSES = ["cancelled", "completed", "no-show"];
+
+const pickNonStaffPayload = (payload: IBooking, role: string) => {
+  const allowed = NON_STAFF_FIELDS[role] ?? [];
+  const source = payload as unknown as Record<string, unknown>;
+  const picked: Record<string, unknown> = {};
+  for (const key of allowed) {
+    if (source[key] !== undefined) picked[key] = source[key];
+  }
+  return picked as unknown as IBooking;
+};
+
+const assertNonStaffTransition = (
+  existing: IBooking,
+  nextStatus: string | undefined,
+  role: string,
+) => {
+  if (CLOSED_STATUSES.includes(existing.bookingStatus)) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      `This trip is ${existing.bookingStatus}. Contact dispatch to change it.`,
+    );
+  }
+  if (nextStatus === undefined) return;
+  const from = NON_STAFF_TRANSITIONS[role]?.[nextStatus];
+  if (!from) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      `You can't set this trip to "${nextStatus}".`,
+    );
+  }
+  if (!from.includes(existing.bookingStatus)) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      `A ${existing.bookingStatus} trip can't be set to "${nextStatus}".`,
+    );
+  }
+};
+
+const loadBooking = async (id: string) => {
+  try {
+    return await Booking.findById(id);
+  } catch (error) {
+    if ((error as { name?: string })?.name === "CastError") {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid booking id");
+    }
+    throw error;
+  }
+};
+
 export const updateBookingInDB = async (
   id: string,
   payload: IBooking,
   user: JwtPayload,
 ) => {
+  const existing = await loadBooking(id);
+  if (!existing) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
+  }
+
+  // Riders/drivers may only update their own trip, only the fields above, and
+  // only along their allowed status steps.
+  if (!STAFF.has(user.role)) {
+    const ownerField = user.role === USER_ROLES.DRIVER ? "driverId" : "userId";
+    if (String(existing[ownerField] ?? "") !== String(user.id)) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        "You can only update your own booking",
+      );
+    }
+    // A no-show is closed: only staff may change it afterwards.
+    if (existing.bookingStatus === "no-show") {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        "This trip is marked as no-show. Contact dispatch to change it.",
+      );
+    }
+    payload = pickNonStaffPayload(payload, user.role);
+    assertNonStaffTransition(existing, payload.bookingStatus, user.role);
+  }
+
+  // Only staff can (re)assign a driver, so only staff reach the duty lookup.
   if (payload.driverId) {
     const onDuty = await isDriverOnDuty(String(payload.driverId));
     if (!onDuty) {
@@ -147,37 +254,10 @@ export const updateBookingInDB = async (
   }
   Object.assign(payload, manualTimes);
 
-  const existing = await Booking.findById(id);
-  if (!existing) {
-    throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
-  }
-
-  // Riders/drivers may only update their own trip, and can't move it to
-  // another rider/driver or approve it themselves.
-  if (!STAFF.has(user.role)) {
-    const ownerField = user.role === USER_ROLES.DRIVER ? "driverId" : "userId";
-    if (String(existing[ownerField] ?? "") !== String(user.id)) {
-      throw new ApiError(
-        StatusCodes.FORBIDDEN,
-        "You can only update your own booking",
-      );
-    }
-    delete (payload as Partial<IBooking>).userId;
-    delete (payload as Partial<IBooking>).driverId;
-    delete (payload as Partial<IBooking>).isApproved;
-  }
-
-  // Server-set no-show audit fields; clients may only send noShowReason.
+  // Server-set audit fields; clients may only send noShowReason.
   delete payload.noShowAt;
   delete payload.noShowBy;
-
-  // A no-show is closed: only staff may change it afterwards.
-  if (existing.bookingStatus === "no-show" && !STAFF.has(user.role)) {
-    throw new ApiError(
-      StatusCodes.FORBIDDEN,
-      "This trip is marked as no-show. Contact dispatch to change it.",
-    );
-  }
+  delete (payload as Partial<IBooking>).cancelledBy;
 
   const isNoShow = payload.bookingStatus === "no-show";
   if (isNoShow) {
@@ -355,9 +435,19 @@ export const updateBookingInDB = async (
     payload.bookingStatus = "completed";
   }
 
-  let booking = await Booking.findByIdAndUpdate(id, payload, { new: true });
+  // Write only if nobody changed the status since we read it (driver
+  // completing while the rider cancels, two dispatchers assigning…). The
+  // checks above were made against `existing`; a lost update would bypass them.
+  let booking = await Booking.findOneAndUpdate(
+    { _id: id, bookingStatus: existing.bookingStatus },
+    payload,
+    { new: true, runValidators: true },
+  );
   if (!booking) {
-    throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      "This trip was just changed by someone else. Reload it and try again.",
+    );
   }
   if (isDriverArrival) {
     await chargeCopayOnArrival(id);

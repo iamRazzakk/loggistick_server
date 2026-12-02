@@ -12,7 +12,12 @@ const createPushNotificationIntoDB = async (
   payload: IPushNotification,
   user: JwtPayload,
 ) => {
-  const data = await PushNotification.create(payload);
+  // Known fields only (validated by the route's zod schema).
+  const data = await PushNotification.create({
+    title: payload.title,
+    message: payload.message,
+    role: payload.role,
+  });
   if (!data) {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
@@ -20,16 +25,9 @@ const createPushNotificationIntoDB = async (
     );
   }
 
-  const sender = await User.findById(user.id).select("_id");
-
-  const users = await User.find({
-    role: payload.role,
-    isBanned: { $ne: true },
-  }).select("_id");
-
-  users
-    .map((user) => user.fcmToken)
-    .filter((token): token is string => Boolean(token));
+  // Removed: a User.findById + a User.find over every user of the role whose
+  // result was thrown away (sending is disabled below). That was an O(users)
+  // scan on every request. Real broadcasts go through broadcast_notification.
   // if (tokens.length) {
   //   await FirebaseHelperFMC.sendNotificationToUsers({
   //     tokens,

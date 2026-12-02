@@ -8,14 +8,51 @@ import ApiError from "../../../errors/ApiErrors";
 import { StatusCodes } from "http-status-codes";
 import { USER_ROLES } from "../../../enums/user";
 
+/** Strict 24-hex check (Types.ObjectId.isValid accepts any 12-char string). */
+const isObjectId = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f]{24}$/i.test(value);
+
+const MAX_PAGE_SIZE = 200;
+const COMMENT_MAX = 1000;
+const DRIVER_FIELDS = "firstName lastName middleName email contact profile";
+/** Enough to show which trip was rated — no addresses, rider or payment data. */
+const TRIP_FIELDS = "serviceDate tripType bookingStatus";
+
+const toPositiveInt = (value: unknown, fallback: number) => {
+  if (typeof value !== "string" && typeof value !== "number") return fallback;
+  const n = Math.floor(Number(value));
+  return Number.isSafeInteger(n) && n >= 1 ? n : fallback;
+};
+
+/** Stars are whole numbers 1–5 (what the app's star picker sends). */
+const toRating = (value: unknown) => {
+  const n = typeof value === "number" ? value : Number(value);
+  if (
+    value === null ||
+    value === "" ||
+    typeof value === "boolean" ||
+    !Number.isInteger(n) ||
+    n < 1 ||
+    n > 5
+  ) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Rating must be a whole number from 1 to 5");
+  }
+  return n;
+};
+
+const toComment = (value: unknown) =>
+  typeof value === "string" ? value.trim().slice(0, COMMENT_MAX) : "";
+
 const createDriverRatingIntoDB = async (
   payload: IDriverrating,
   user: JwtPayload,
 ) => {
-  if (!Types.ObjectId.isValid(String(payload.tripId))) {
+  const tripId = String(payload.tripId ?? "");
+  if (!isObjectId(tripId)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Valid tripId is required");
   }
-  const trip = await Booking.findById(String(payload.tripId)).lean();
+  const rating = toRating(payload.rating);
+  const trip = await Booking.findById(tripId).lean();
   if (trip?.bookingStatus !== "completed") {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Trip is not completed");
   }
@@ -26,28 +63,49 @@ const createDriverRatingIntoDB = async (
   if (!trip.driverId) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Trip has no driver");
   }
-  const driverRating = await Driverrating.create({
-    userId: new Types.ObjectId(user.id),
-    driverId: trip.driverId,
-    tripId: trip._id,
-    rating: Number(payload.rating),
-    comment: typeof payload.comment === "string" ? payload.comment : "",
-  });
-  return driverRating;
+  // One rating per trip (the unique tripId index also stops parallel requests).
+  if (await Driverrating.exists({ tripId: trip._id })) {
+    throw new ApiError(StatusCodes.CONFLICT, "This trip has already been rated");
+  }
+  try {
+    return await Driverrating.create({
+      userId: new Types.ObjectId(user.id),
+      driverId: trip.driverId,
+      tripId: trip._id,
+      rating,
+      comment: toComment(payload.comment),
+    });
+  } catch (error: any) {
+    if (error?.code === 11000) {
+      throw new ApiError(StatusCodes.CONFLICT, "This trip has already been rated");
+    }
+    throw error;
+  }
 };
 
 const getAllDriverRatingsFromDB = async (
   query: Record<string, unknown>,
-  id: string,
+  id?: string,
 ) => {
+  // GET /ratings has no :id, so the driver comes from ?driverId.
+  const driverId = id ?? query.driverId;
+  if (!isObjectId(driverId)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Valid driverId is required");
+  }
+  const safeQuery = {
+    page: toPositiveInt(query.page, 1),
+    limit: Math.min(toPositiveInt(query.limit, 10), MAX_PAGE_SIZE),
+    ...(typeof query.sort === "string" ? { sort: query.sort } : {}),
+  };
   const qb = new QueryBuilder(
-    Driverrating.find({ driverId: new Types.ObjectId(id) }),
-    query,
+    Driverrating.find({ driverId: new Types.ObjectId(driverId) }),
+    safeQuery,
   )
-    .filter()
+    .sort()
     .paginate()
     .populate(["driverId", "tripId"], {
-      driverId: "firstName lastName middleName email phone profile",
+      driverId: DRIVER_FIELDS,
+      tripId: TRIP_FIELDS,
     });
   const [data, meta] = await Promise.all([
     qb.modelQuery.exec(),
@@ -59,13 +117,27 @@ const getAllDriverRatingsFromDB = async (
   };
 };
 
-const getSingleDriverRatingFromDB = async (id: string) => {
-  const driverRating = await Driverrating.findById(id).populate(
-    ["driverId", "tripId"],
-    {
-      driverId: "firstName lastName middleName email phone profile",
-    },
-  );
+const getSingleDriverRatingFromDB = async (id: string, user?: JwtPayload) => {
+  if (!isObjectId(id)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid rating id");
+  }
+  const driverRating = await Driverrating.findById(id)
+    .populate([
+      { path: "driverId", select: DRIVER_FIELDS },
+      { path: "tripId", select: TRIP_FIELDS },
+    ])
+    .lean();
+  if (!driverRating) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Rating not found");
+  }
+  // A rider may only open their own rating.
+  if (
+    user &&
+    user.role !== USER_ROLES.SUPER_ADMIN &&
+    String(driverRating.userId) !== String(user.id)
+  ) {
+    throw new ApiError(StatusCodes.FORBIDDEN, "You can only view your own rating");
+  }
   return driverRating;
 };
 
@@ -74,7 +146,7 @@ const updateDriverRatingIntoDB = async (
   payload: IDriverrating,
   user: JwtPayload,
 ) => {
-  if (!Types.ObjectId.isValid(id)) {
+  if (!isObjectId(id)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid rating id");
   }
   const existing = await Driverrating.findById(id).select("userId").lean();
@@ -92,8 +164,8 @@ const updateDriverRatingIntoDB = async (
   }
   // Only the score and comment can change (not driver/trip/user).
   const update: Record<string, unknown> = {};
-  if (payload.rating !== undefined) update.rating = Number(payload.rating);
-  if (typeof payload.comment === "string") update.comment = payload.comment;
+  if (payload.rating !== undefined) update.rating = toRating(payload.rating);
+  if (typeof payload.comment === "string") update.comment = toComment(payload.comment);
 
   const driverRating = await Driverrating.findByIdAndUpdate(id, update, {
     new: true,

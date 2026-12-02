@@ -16,9 +16,12 @@ const bankcardSchema = new Schema<IBankcard, BankcardModel>(
       type: String,
       required: true,
     },
+    // Never written any more (PCI DSS forbids storing the CVV). Kept only so
+    // legacy rows can be $unset; hidden from every query.
     cardCvv: {
       type: String,
-      required: true,
+      required: false,
+      select: false,
     },
     cardHolderName: {
       type: String,
@@ -34,7 +37,9 @@ const bankcardSchema = new Schema<IBankcard, BankcardModel>(
   },
 );
 
-export const Bankcard = model<IBankcard, BankcardModel>(
+bankcardSchema.index({ userId: 1 });
+
+export const Bankcard =model<IBankcard, BankcardModel>(
   "Bankcard",
   bankcardSchema,
 );

@@ -38,6 +38,90 @@ export const assertWgs84Geometry = (geometry: IGeoJSONPolygon, label: string) =>
   }
 };
 
+/**
+ * Most points accepted in one upload (all fences together). Real county files
+ * are ~0.5–1M points; simplify handles 1M in ~0.2 s. Beyond this a request
+ * could tie up the event loop and memory for every other user.
+ */
+export const MAX_GEOFENCE_POINTS = 3_000_000;
+
+const isPosition = (p: unknown): boolean =>
+  Array.isArray(p) &&
+  p.length >= 2 &&
+  typeof p[0] === "number" &&
+  typeof p[1] === "number" &&
+  Number.isFinite(p[0]) &&
+  Number.isFinite(p[1]) &&
+  Math.abs(p[0]) <= 180 &&
+  Math.abs(p[1]) <= 90;
+
+/** Rings of [lng, lat] numbers, each closed-able with ≥ 4 positions. Returns the point count. */
+const countPolygonPoints = (rings: unknown, label: string): number => {
+  if (!Array.isArray(rings) || !rings.length) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, `${label}: polygon has no rings`);
+  }
+  let points = 0;
+  for (const ring of rings) {
+    if (!Array.isArray(ring) || ring.length < 4) {
+      throw new ApiError(
+        StatusCodes.BAD_REQUEST,
+        `${label}: every ring needs at least 4 [longitude, latitude] positions`,
+      );
+    }
+    for (const p of ring) {
+      if (!isPosition(p)) {
+        throw new ApiError(
+          StatusCodes.BAD_REQUEST,
+          `${label}: coordinates must be [longitude, latitude] numbers within ±180 / ±90`,
+        );
+      }
+    }
+    points += ring.length;
+  }
+  return points;
+};
+
+/**
+ * Structural check of one Polygon / MultiPolygon, O(points). Rejects shapes
+ * that would crash simplify or be refused by MongoDB with a 400 instead.
+ */
+export const countGeometryPoints = (geometry: unknown, label: string): number => {
+  if (!isGeometry(geometry)) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `${label}: geometry must be a GeoJSON Polygon or MultiPolygon`,
+    );
+  }
+  if (geometry.type === "Polygon") {
+    return countPolygonPoints(geometry.coordinates, label);
+  }
+  const polygons = geometry.coordinates as unknown[];
+  if (!polygons.length) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, `${label}: MultiPolygon is empty`);
+  }
+  return polygons.reduce<number>(
+    (sum, rings) => sum + countPolygonPoints(rings, label),
+    0,
+  );
+};
+
+/** Validate every fence and enforce the total point budget. */
+export const assertValidGeofences = (geofences: IGeofence[]) => {
+  let total = 0;
+  geofences.forEach((fence, index) => {
+    total += countGeometryPoints(
+      fence?.geometry,
+      `Geofence "${fence?.name || index + 1}"`,
+    );
+    if (total > MAX_GEOFENCE_POINTS) {
+      throw new ApiError(
+        StatusCodes.REQUEST_TOO_LONG,
+        `Boundary files are too detailed (more than ${MAX_GEOFENCE_POINTS.toLocaleString("en-US")} points). Upload fewer or lower-detail files.`,
+      );
+    }
+  });
+};
+
 const featureName = (
   properties: Record<string, unknown> | undefined,
   index: number,

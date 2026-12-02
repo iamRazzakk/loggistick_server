@@ -29,6 +29,8 @@ const vehicleAssignSchema = new Schema<IVehicleAssign, VehicleAssignModel>(
 );
 
 vehicleAssignSchema.index({ driverId: 1, vehicleId: 1 }, { unique: true });
+// "Who drives this vehicle?" (vehicle list, delete cascade, one-driver check).
+vehicleAssignSchema.index({ vehicleId: 1 });
 
 export const VehicleAssign = model<IVehicleAssign, VehicleAssignModel>(
   "VehicleAssign",

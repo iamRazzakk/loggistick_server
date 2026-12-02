@@ -45,7 +45,12 @@ const notificationSchema = new Schema<INotification, NotificationModel>(
   },
 );
 
-export const Notification = model<INotification, NotificationModel>(
+// List (newest first), unread count / read-all, and broadcast de-duplication.
+notificationSchema.index({ receiver: 1, createdAt: -1 });
+notificationSchema.index({ receiver: 1, read: 1 });
+notificationSchema.index({ referenceId: 1, receiver: 1 }, { sparse: true });
+
+export const Notification =model<INotification, NotificationModel>(
   "Notification",
   notificationSchema,
 );

@@ -53,6 +53,9 @@ const driverDutySchema = new Schema<IDriverDuty, DriverDutyModel>(
 driverDutySchema.index({ driverId: 1, date: 1 }, { unique: true });
 driverDutySchema.index({ date: 1 });
 driverDutySchema.index({ driverId: 1, isOnDuty: 1 });
+// GET /driver-duty/active: on-duty rows newest first (the driverId-first index
+// above can't serve an isOnDuty-only filter, so this was a collection scan).
+driverDutySchema.index({ isOnDuty: 1, createdAt: -1 });
 
 export const DriverDuty = model<IDriverDuty, DriverDutyModel>(
   "DriverDuty",

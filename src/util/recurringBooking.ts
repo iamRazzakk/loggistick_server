@@ -1,3 +1,5 @@
+import { StatusCodes } from "http-status-codes";
+import ApiError from "../errors/ApiErrors";
 import { eachDayOfInterval, format, parseISO } from "date-fns";
 
 const WEEKDAYS = [
@@ -26,7 +28,7 @@ const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})/;
 const parseUtcDate = (value: string) => {
   const match = DATE_ONLY.exec(String(value ?? "").trim());
   if (!match) {
-    throw new Error("Date must be YYYY-MM-DD");
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Date must be YYYY-MM-DD");
   }
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -37,7 +39,7 @@ const parseUtcDate = (value: string) => {
     date.getUTCMonth() !== month - 1 ||
     date.getUTCDate() !== day
   ) {
-    throw new Error("Date must be YYYY-MM-DD");
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Date must be YYYY-MM-DD");
   }
   return date;
 };

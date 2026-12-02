@@ -238,9 +238,23 @@ const userSchema = new Schema<IUser, UserModal>(
 // for fast lookup
 // userSchema.index({ email: 1 });
 // if filtering by role often
-userSchema.index({ role: 1 });
+// Role lists (riders, dispatchers, drivers) sorted newest first: served from
+// the index with no in-memory SORT. Also covers every { role } lookup (prefix).
+userSchema.index({ role: 1, createdAt: -1, _id: 1 });
+// Approved-driver list (GET /applications/drivers): equality fields first, then
+// the default sort, so the page is read straight from the index.
+userSchema.index({
+  role: 1,
+  applicationStatus: 1,
+  isAdminVerifiedDriver: 1,
+  createdAt: -1,
+  _id: 1,
+});
 userSchema.index({ stripeCustomerId: 1 }, { unique: true, sparse: true });
 userSchema.index({ socialId: 1 }, { sparse: true });
+// assignFcmToken() runs updateMany({ fcmToken }) on every login and every
+// PATCH /user/fcm-token: without this it is a full collection scan.
+userSchema.index({ fcmToken: 1 }, { sparse: true });
 //exist user check
 userSchema.statics.isExistUserById = async (id: string) => {
   const isExist = await User.findById(id);
@@ -262,14 +276,18 @@ userSchema.statics.isMatchPassword = async (
 
 //check user
 userSchema.pre("save", async function (next) {
-  //check user
-  const isExist = await User.findOne({ email: this.email });
-  if (isExist) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Email already exist!");
+  //check user (new accounts / email changes only; an existing user saving
+  // itself would otherwise find its own email and fail)
+  if (this.isNew || this.isModified("email")) {
+    const isExist = await User.findOne({ email: this.email, _id: { $ne: this._id } });
+    if (isExist) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Email already exist!");
+    }
   }
 
-  //password hash (social accounts have no password)
-  if (this.password) {
+  //password hash (social accounts have no password). Only when it changed:
+  // re-saving a loaded user must not hash the hash again.
+  if (this.password && this.isModified("password")) {
     this.password = await bcrypt.hash(
       this.password,
       Number(config.bcrypt_salt_rounds),

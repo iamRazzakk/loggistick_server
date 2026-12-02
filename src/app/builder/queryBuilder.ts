@@ -3,12 +3,48 @@ import { FilterQuery, Query } from "mongoose";
 const escapeRegex = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Never filter, sort or select by these (e.g. password hash oracle).
-const BLOCKED_FIELDS = ["password", "tokenVersion"];
+// Never filter, sort or select by these. Sorting/filtering on a secret lets a
+// caller binary-search its value even when the field itself is never returned.
+const BLOCKED_FIELDS = [
+  "password",
+  "tokenVersion",
+  "fcmToken",
+  "stripeCustomerId",
+  "stripeDefaultPaymentMethodId",
+  "socialId",
+  "otp",
+  "oneTimeCode",
+  "authentication",
+  "resetToken",
+  "refreshToken",
+  "accessToken",
+];
 const isBlockedField = (field: string) =>
   BLOCKED_FIELDS.some(
-    (blocked) => field === blocked || field.startsWith(`${blocked}.`),
+    (blocked) =>
+      field === blocked ||
+      field.startsWith(`${blocked}.`) ||
+      field.endsWith(`.${blocked}`),
   );
+
+/** Largest page size any list returns (the dashboard asks for up to 500). */
+export const QUERY_MAX_LIMIT = 500;
+/** Skip-based paging past this many rows is refused (each skipped row is read). */
+export const QUERY_MAX_SKIP = 100_000;
+
+const toPositiveInt = (value: unknown, fallback: number) => {
+  if (typeof value !== "string" && typeof value !== "number") return fallback;
+  const n = Math.floor(Number(value));
+  return Number.isSafeInteger(n) && n >= 1 ? n : fallback;
+};
+
+/** page/limit from the query string, bounded so skip stays small and safe. */
+const resolvePaging = (query: Record<string, unknown> | undefined) => {
+  const limit = Math.min(toPositiveInt(query?.limit, 10), QUERY_MAX_LIMIT);
+  const maxPage = Math.floor(QUERY_MAX_SKIP / limit) + 1;
+  const page = Math.min(toPositiveInt(query?.page, 1), maxPage);
+  return { page, limit, skip: (page - 1) * limit };
+};
 
 const isPrimitive = (value: unknown) =>
   typeof value === "string" ||
@@ -91,6 +127,14 @@ class QueryBuilder<T> {
       safeFilter.price = priceRaw;
     }
 
+    // Query-string keys may only NARROW the service's base filter, never replace
+    // it: Mongoose merges find() conditions key by key, so `?userId=<victim>`
+    // would otherwise overwrite `{ userId: req.user.id }` (IDOR).
+    const base = (this.modelQuery.getFilter?.() ?? {}) as Record<string, unknown>;
+    for (const key of Object.keys(safeFilter)) {
+      if (key in base) delete safeFilter[key];
+    }
+
     this.modelQuery = this.modelQuery.find(safeFilter as FilterQuery<T>);
     return this;
   }
@@ -110,9 +154,7 @@ class QueryBuilder<T> {
 
   //pagination
   paginate() {
-    let limit = Number(this?.query?.limit) || 10;
-    let page = Number(this?.query?.page) || 1;
-    let skip = (page - 1) * limit;
+    const { limit, skip } = resolvePaging(this?.query);
 
     this.modelQuery = this.modelQuery.skip(skip).limit(limit);
 
@@ -155,8 +197,7 @@ class QueryBuilder<T> {
     const total = await this.modelQuery.model.countDocuments(
       this.modelQuery.getFilter(),
     );
-    const limit = Number(this?.query?.limit) || 10;
-    const page = Number(this?.query?.page) || 1;
+    const { limit, page } = resolvePaging(this?.query);
     const totalPage = Math.ceil(total / limit);
 
     return {

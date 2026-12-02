@@ -21,6 +21,14 @@ type Ring = number[][];
 
 const samePoint = (a: number[], b: number[]) => a[0] === b[0] && a[1] === b[1];
 
+/**
+ * RDP runs on windows of at most this many points (window ends are kept).
+ * Plain RDP is O(n²) when every split is lopsided — a crafted zigzag of 40k
+ * points took 4.6 s of blocking CPU. Windowing bounds it to O(n·W) worst case
+ * (O(n log W) typical) and only keeps ~n/W extra points.
+ */
+const RDP_WINDOW = 512;
+
 /** Ramer–Douglas–Peucker on one ring (iterative, so huge rings can't overflow the stack). */
 const simplifyRing = (ring: Ring, tolerance: number): Ring => {
   // Drop consecutive duplicate points first.
@@ -33,10 +41,15 @@ const simplifyRing = (ring: Ring, tolerance: number): Ring => {
   if (pts.length <= 4) return pts.length >= 4 ? pts : ring;
 
   const keep = new Uint8Array(pts.length);
-  keep[0] = 1;
-  keep[pts.length - 1] = 1;
+  const last = pts.length - 1;
   const tol2 = tolerance * tolerance;
-  const stack: Array<[number, number]> = [[0, pts.length - 1]];
+  const stack: Array<[number, number]> = [];
+  for (let s = 0; s < last; s += RDP_WINDOW) {
+    const e = Math.min(s + RDP_WINDOW, last);
+    keep[s] = 1;
+    keep[e] = 1;
+    stack.push([s, e]);
+  }
 
   while (stack.length) {
     const [start, end] = stack.pop() as [number, number];
@@ -101,8 +114,18 @@ const segmentsIntersect = (s: Segment, t: Segment) => {
   return false;
 };
 
-/** True when any two non-adjacent edges of the polygon touch or cross. */
-const polygonHasCrossing = (rings: Ring[]): boolean => {
+/**
+ * Segment-pair tests allowed per check: ~64 per segment plus a floor. Real
+ * boundaries need a handful per segment; a crafted dense/thin shape can push
+ * the grid towards O(n²), so the check gives up ("unknown") instead.
+ */
+const crossingBudget = (segments: number) => 64 * segments + 1_000_000;
+
+/**
+ * True when any two non-adjacent edges of the polygon touch or cross;
+ * "unknown" when the work budget ran out.
+ */
+const polygonHasCrossing = (rings: Ring[]): boolean | "unknown" => {
   const segs: Segment[] = [];
   const ringSizes: number[] = [];
   let minX = Infinity;
@@ -137,6 +160,7 @@ const polygonHasCrossing = (rings: Ring[]): boolean => {
     return d === 1 || d === n - 1;
   };
 
+  let budget = crossingBudget(segs.length);
   for (let k = 0; k < segs.length; k++) {
     const s = segs[k];
     const x0 = cellOf(Math.min(s.ax, s.bx), cw, minX);
@@ -148,12 +172,15 @@ const polygonHasCrossing = (rings: Ring[]): boolean => {
         const key = gx * cells + gy;
         const bucket = grid.get(key);
         if (bucket) {
+          budget -= bucket.length + 1;
+          if (budget < 0) return "unknown";
           for (const other of bucket) {
             const t = segs[other];
             if (!adjacent(s, t) && segmentsIntersect(s, t)) return true;
           }
           bucket.push(k);
         } else {
+          if (--budget < 0) return "unknown";
           grid.set(key, [k]);
         }
       }
@@ -169,7 +196,11 @@ const polygonHasCrossing = (rings: Ring[]): boolean => {
 const simplifyPolygon = (rings: Ring[], tolerance: number): Ring[] => {
   for (const tol of [tolerance, tolerance / 4, tolerance / 16]) {
     const simplified = rings.map((ring) => simplifyRing(ring, tol));
-    if (!polygonHasCrossing(simplified)) return simplified;
+    const crossing = polygonHasCrossing(simplified);
+    if (crossing === false) return simplified;
+    // Too costly to verify: keep the original rings and let MongoDB's own
+    // polygon validation decide (bad shapes → 400 via withGeofenceErrors).
+    if (crossing === "unknown") return rings;
   }
   return rings;
 };

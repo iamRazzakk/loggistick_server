@@ -8,13 +8,29 @@ import {
   PAYERS_CACHE_KEY,
 } from "./payers.constants";
 
+/** Strict 24-hex check: Types.ObjectId.isValid() also accepts any 12-char string. */
+const assertPayerId = (id: unknown) => {
+  if (typeof id !== "string" || !/^[0-9a-f]{24}$/i.test(id)) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Valid payer id is required");
+  }
+};
+
+/** Writable fields only; validateRequest does not strip unknown body keys. */
+const pickPayerFields = (payload: Partial<IPayers>) => {
+  const out: Partial<IPayers> = {};
+  if (payload?.name !== undefined) out.name = payload.name;
+  if (payload?.type !== undefined) out.type = payload.type;
+  if (payload?.isActive !== undefined) out.isActive = payload.isActive;
+  return out;
+};
+
 const invalidatePayersCache = async () => {
   await redisService.del(PAYERS_CACHE_KEY);
   await redisService.del(PAYERS_ADMIN_CACHE_KEY);
 };
 
 const createPayersIntoDB = async (payload: IPayers) => {
-  const result = await Payers.create(payload);
+  const result = await Payers.create(pickPayerFields(payload));
   if (!result) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to create payer");
   }
@@ -63,6 +79,7 @@ const getAllPayersForAdminFromDB = async () => {
 };
 
 const getSinglePayersFromDB = async (id: string) => {
+  assertPayerId(id);
   const result = await Payers.findById(id).lean();
   if (!result) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Payer not found");
@@ -71,7 +88,11 @@ const getSinglePayersFromDB = async (id: string) => {
 };
 
 const updatePayersFromDB = async (id: string, payload: Partial<IPayers>) => {
-  const result = await Payers.findByIdAndUpdate(id, payload, { new: true });
+  assertPayerId(id);
+  const result = await Payers.findByIdAndUpdate(id, pickPayerFields(payload), {
+    new: true,
+    runValidators: true,
+  });
   if (!result) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Payer not found");
   }
@@ -80,6 +101,7 @@ const updatePayersFromDB = async (id: string, payload: Partial<IPayers>) => {
 };
 
 const deletePayersFromDB = async (id: string) => {
+  assertPayerId(id);
   const result = await Payers.findByIdAndUpdate(
     id,
     { isActive: false },

@@ -4,7 +4,8 @@ export type IBankcard = {
   userId: Types.ObjectId;
   cardNumber: string;
   cardExpirationDate: string;
-  cardCvv: string;
+  /** Legacy only — never stored (PCI DSS). */
+  cardCvv?: string;
   cardHolderName: string;
   zipCode: number;
 };

@@ -1,6 +1,5 @@
 import { JwtPayload } from "jsonwebtoken";
 import { StatusCodes } from "http-status-codes";
-import { Types } from "mongoose";
 import ApiError from "../../../errors/ApiErrors";
 import { USER_ROLES } from "../../../enums/user";
 import { userRoom } from "../../../helpers/socketHelper";
@@ -8,12 +7,24 @@ import { Chat } from "../chat";
 import { IMessage } from "./message.interface";
 import { Message } from "./message.model";
 
+/** Longest message text accepted. */
+const MAX_TEXT_LENGTH = 5000;
+/** Most messages returned per request (newest first). */
+const MAX_PAGE_SIZE = 1000;
+
+const toPositiveInt = (value: unknown, fallback: number) => {
+  if (typeof value !== "string" && typeof value !== "number") return fallback;
+  const n = Math.floor(Number(value));
+  return Number.isSafeInteger(n) && n >= 1 ? n : fallback;
+};
+
 // Admins and dispatchers (with /support scope, checked on the route) can
 // read/answer any chat. Riders and drivers only their own chats.
 const STAFF_ROLES: string[] = [USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER];
 
 const getChatForUser = async (chatId: unknown, user: JwtPayload) => {
-  if (typeof chatId !== "string" || !Types.ObjectId.isValid(chatId)) {
+  // Strict 24-hex: Types.ObjectId.isValid also accepts any 12-char string.
+  if (typeof chatId !== "string" || !/^[0-9a-f]{24}$/i.test(chatId)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid chat id");
   }
   const chat = await Chat.findById(chatId).select("participants").lean();
@@ -35,6 +46,18 @@ const sendMessageToDB = async (
   payload: any,
   user: JwtPayload,
 ): Promise<IMessage> => {
+  const text = typeof payload?.text === "string" ? payload.text : undefined;
+  const image = typeof payload?.image === "string" ? payload.image : undefined;
+  if (text !== undefined && text.length > MAX_TEXT_LENGTH) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `Message is too long (max ${MAX_TEXT_LENGTH} characters)`,
+    );
+  }
+  if (!text?.trim() && !image) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Message is empty");
+  }
+
   const { participantIds } = await getChatForUser(
     String(payload?.chatId ?? ""),
     user,
@@ -54,8 +77,8 @@ const sendMessageToDB = async (
     chatId: payload.chatId,
     sender: user.id,
     receiver,
-    text: typeof payload?.text === "string" ? payload.text : undefined,
-    image: typeof payload?.image === "string" ? payload.image : undefined,
+    text,
+    image,
   });
 
   // Realtime: only to the chat's participants (not every connected socket).
@@ -72,9 +95,17 @@ const sendMessageToDB = async (
 const getMessageFromDB = async (
   id: string,
   user: JwtPayload,
+  query: Record<string, unknown> = {},
 ): Promise<IMessage[]> => {
   await getChatForUser(id, user);
-  const messages = await Message.find({ chatId: id }).sort({ createdAt: -1 });
+  // Bounded history: newest MAX_PAGE_SIZE by default (was the whole chat).
+  // Optional ?page=&limit= for older ones. Served by { chatId, createdAt }.
+  const limit = Math.min(toPositiveInt(query.limit, MAX_PAGE_SIZE), MAX_PAGE_SIZE);
+  const page = Math.min(toPositiveInt(query.page, 1), 10_000);
+  const messages = await Message.find({ chatId: id }, null, {
+    skip: (page - 1) * limit,
+    limit,
+  }).sort({ createdAt: -1 });
   return messages;
 };
 

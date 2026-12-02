@@ -34,6 +34,7 @@ const getSingleDriverRating = catchAsync(
   async (req: Request, res: Response) => {
     const driverRating = await DriverratingServices.getSingleDriverRatingFromDB(
       req.params.id,
+      req.user,
     );
     sendResponse(res, {
       success: true,

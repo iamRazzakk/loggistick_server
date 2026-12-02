@@ -6,34 +6,30 @@ import { Types } from "mongoose";
 import { Booking } from "../booking";
 import { USER_ROLES } from "../../../enums/user";
 import QueryBuilder from "../../builder/queryBuilder";
+import { USER_HIDDEN_FIELDS, listPaging, safeListQuery } from "./user.query";
 
 // driver list
 const PUBLIC_DRIVER_FIELDS =
   "firstName middleName lastName profile trip isOnDuty location";
 
-/** Never sent in a user list (internal or payment ids). */
-const HIDDEN_LIST_FIELDS =
-  "-tokenVersion -socialId -stripeCustomerId -stripeDefaultPaymentMethodId";
+const SEARCH_FIELDS = ["firstName", "lastName", "middleName", "email", "contact"];
 
-/** Page size for user lists: default 10, never more than this per request. */
-const USER_LIST_MAX_LIMIT = 200;
-
-const listPaging = (query: Record<string, any>) => {
-  const toInt = (value: unknown, fallback: number) => {
-    const n = Math.floor(Number(value));
-    return Number.isFinite(n) && n >= 1 ? n : fallback;
-  };
-  return {
-    page: toInt(query.page, 1),
-    limit: Math.min(toInt(query.limit, 10), USER_LIST_MAX_LIMIT),
-  };
-};
+/** Plain fields staff may filter a user list by (?isBanned=true, ?county=…). */
+const STAFF_FILTER_FIELDS = [
+  "isBanned",
+  "isOnDuty",
+  "verified",
+  "county",
+  "isCoPayExempt",
+  "authorizationID",
+] as const;
 
 const FINISHED_TRIP_STATUSES = ["completed", "trip-completed"];
 
 /**
  * The `trip` field on User is never updated, so lists showed 0 trips.
  * Count finished trips from bookings instead (by rider or by driver).
+ * One aggregation for the whole page (no N+1).
  */
 const withTripCounts = async <T extends { _id: unknown }>(
   users: T[],
@@ -57,8 +53,8 @@ export const getAllDriversFromDB = async (
   query: Record<string, any>,
   actor?: JwtPayload,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
-  const { searchTerm, ...restQuery } = query;
-  const term = String(searchTerm ?? "").trim();
+  const safe = safeListQuery(query, STAFF_FILTER_FIELDS);
+  const term = String(safe.searchTerm ?? "").trim().slice(0, 100);
   const base = {
     role: USER_ROLES.DRIVER,
     isAdminVerifiedDriver: true,
@@ -69,26 +65,27 @@ export const getAllDriversFromDB = async (
     const words = term
       .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
       .split(/\s+/)
-      .filter(Boolean);
+      .filter(Boolean)
+      .slice(0, 5);
 
     filter.$and = words.map((word) => ({
-      $or: ["firstName", "lastName", "middleName", "email", "contact"].map(
-        (field) => ({
-          [field]: { $regex: word, $options: "i" },
-        }),
-      ),
+      $or: SEARCH_FIELDS.map((field) => ({
+        [field]: { $regex: word, $options: "i" },
+      })),
     }));
   }
 
   const isRider = actor?.role === USER_ROLES.USER;
-  // Riders only see public driver info; admins/dispatchers see everything.
+  // Riders only see public driver info; admins/dispatchers see everything
+  // except credentials / third-party ids.
   const baseQuery = User.find(filter).select(
-    isRider ? PUBLIC_DRIVER_FIELDS : HIDDEN_LIST_FIELDS,
+    isRider ? PUBLIC_DRIVER_FIELDS : USER_HIDDEN_FIELDS,
   );
 
-  // Riders may only search and page. Staff may also filter by fields.
+  // Riders may only search and page. Staff may also filter by plain fields.
+  const { searchTerm: _searchTerm, sort: _sort, ...staffFilters } = safe;
   const qb = new QueryBuilder(baseQuery, {
-    ...(isRider ? {} : restQuery),
+    ...(isRider ? {} : staffFilters),
     ...listPaging(query),
   }).filter();
   // Query-string filters must not replace the base conditions
@@ -110,13 +107,13 @@ export const getAllRidersFromDB = async (
   query: Record<string, any>,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
   const base = { role: USER_ROLES.USER };
-  const qb = new QueryBuilder(User.find(base).select(HIDDEN_LIST_FIELDS), {
-    ...query,
-    ...listPaging(query),
-  })
+  const qb = new QueryBuilder(
+    User.find(base).select(USER_HIDDEN_FIELDS),
+    safeListQuery(query, STAFF_FILTER_FIELDS),
+  )
     .filter()
     .sort()
-    .search(["firstName", "lastName", "middleName", "email", "contact"]);
+    .search(SEARCH_FIELDS);
   // Query-string filters must not replace the role (?role=SUPER_ADMIN).
   qb.modelQuery = qb.modelQuery.where(base).populate({
     path: "county",
@@ -137,24 +134,25 @@ export const getAllRidersFromDB = async (
 export const getAllDriverApplicationsFromDB = async (
   query: Record<string, any>,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
+  const base = {
+    verified: true,
+    role: USER_ROLES.DRIVER,
+    applicationStatus: "pending",
+    isAdminVerifiedDriver: false,
+  };
   const qb = new QueryBuilder(
-    User.find({
-      verified: true,
-      role: USER_ROLES.DRIVER,
-      applicationStatus: "pending",
-      isAdminVerifiedDriver: false,
-    }),
-    query,
+    User.find(base).select(USER_HIDDEN_FIELDS),
+    safeListQuery(query, ["county"]),
   )
     .filter()
     .sort()
-    .search(["firstName", "lastName", "middleName", "email", "contact"])
-    .paginate();
+    .search(SEARCH_FIELDS);
+  // ?role=SUPER_ADMIN&applicationStatus=… must not widen the list.
+  qb.modelQuery = qb.modelQuery.where(base);
+  qb.paginate();
   const [data, meta] = await Promise.all([
     qb.modelQuery.exec(),
     qb.getPaginationInfo(),
   ]);
   return { data, meta };
 };
-
-// DISPATCHER create

@@ -325,11 +325,42 @@ const reportAssigned = (values: {
   return data;
 };
 
+// ---- HTML escaping -------------------------------------------------------
+// Names, report text etc. come from users (public signup included). Without
+// escaping, a sign-up name like <a href="https://evil">Verify</a> lands as a
+// real link in an email sent from our domain. Every string value is escaped
+// for the HTML body; `to` and `subject` are plain text and keep raw values.
+const escapeHtml = (value: string) =>
+  value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const escapeValues = <T extends object>(values: T): T => {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(values ?? {})) {
+    out[key] = typeof value === "string" ? escapeHtml(value) : value;
+  }
+  return out as T;
+};
+
+const withEscapedHtml =
+  <T extends object, R extends { to: string; subject: string; html: string }>(
+    build: (values: T) => R,
+  ) =>
+  (values: T): R => {
+    const raw = build(values);
+    const safe = build(escapeValues(values));
+    return { ...safe, to: raw.to, subject: raw.subject };
+  };
+
 export const emailTemplate = {
-  createAccount,
-  resetPassword,
-  userCredentials,
-  dispatcherCreated,
-  driverCreated,
-  reportAssigned,
+  createAccount: withEscapedHtml(createAccount),
+  resetPassword: withEscapedHtml(resetPassword),
+  userCredentials: withEscapedHtml(userCredentials),
+  dispatcherCreated: withEscapedHtml(dispatcherCreated),
+  driverCreated: withEscapedHtml(driverCreated),
+  reportAssigned: withEscapedHtml(reportAssigned),
 };

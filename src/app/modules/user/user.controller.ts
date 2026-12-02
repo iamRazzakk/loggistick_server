@@ -144,7 +144,10 @@ const createDriverAsAdmin = catchAsync(async (req: Request, res: Response) => {
 
 // banned user and driver
 const bannedUserAndDriver = catchAsync(async (req: Request, res: Response) => {
-  const result = await UserService.bannedUserAndDriverFromDB(req.params.id);
+  const result = await UserService.bannedUserAndDriverFromDB(
+    req.params.id,
+    req.user,
+  );
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.OK,
