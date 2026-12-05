@@ -28,6 +28,7 @@ export const DISPATCHER_FRONTEND_ROUTES = [
   "/dashboard/system-logs",
   "/funding-sources",
   "/funding-source-setup",
+  "/driver-tracking",
 ] as const;
 
 export type DispatcherFrontendRoute =

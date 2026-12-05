@@ -29,6 +29,7 @@ import { PaymentRoutes } from "../modules/payment/payment.route";
 import { BroadcastNotificationRoutes } from "../modules/broadcast_notification/broadcast.route";
 import { ContuctDispatcherRoutes } from "../modules/appApi/contuct/contuctDispatcher.routes";
 import { DriverDutyRoutes } from "../modules/driverduty/driverduty.route";
+import { DriverTrackingRoutes } from "../modules/drivertracking/drivertracking.route";
 import { SystemLogRoutes } from "../modules/systemLog/systemLog.route";
 
 const router = express.Router();
@@ -64,6 +65,7 @@ const apiRoutes = [
   { path: "/payment", route: PaymentRoutes },
   { path: "/contuct-dispatcher", route: ContuctDispatcherRoutes },
   { path: "/driver-duty", route: DriverDutyRoutes },
+  { path: "/driver-tracking", route: DriverTrackingRoutes },
   { path: "/system-logs", route: SystemLogRoutes },
 ];
 
