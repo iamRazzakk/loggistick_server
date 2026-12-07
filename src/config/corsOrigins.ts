@@ -8,7 +8,10 @@ import "./index";
  * The dev-tunnel admin dashboard is always added so it works even when
  * CORS_ORIGINS lists other sites. Empty list = any origin, without cookies.
  */
-const DEV_TUNNEL_ORIGINS = ["https://n4xq5rvf-6001.inc1.devtunnels.ms"];
+const DEV_TUNNEL_ORIGINS = [
+  "https://n4xq5rvf-6001.inc1.devtunnels.ms",
+  "https://rscwvmgq-6001.inc1.devtunnels.ms",
+];
 
 const envOrigins = (process.env.CORS_ORIGINS ?? "")
   .split(",")

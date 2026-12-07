@@ -381,16 +381,7 @@ const createRefine = (
   data: z.infer<typeof countyBodyBaseSchema>,
   ctx: z.RefinementCtx,
 ) => {
-  const hasGeofences = Boolean(data.geofences?.length);
-  const hasLegacyGeo = Boolean(data.coversAreasGeoJSON);
-  if (!hasGeofences && !hasLegacyGeo) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["geofences"],
-      message:
-        "At least one geofence is required (upload JSON FeatureCollection or provide geofences[])",
-    });
-  }
+  // Geofences are optional on create.
   countyRulesRefine(data, ctx);
 };
 

@@ -8,6 +8,7 @@ import { presentQuoteForViewer } from "./booking.presenter";
 import { sendDownload } from "../../../helpers/sendDownload";
 import ApiError from "../../../errors/ApiErrors";
 import { evaluateContractRules } from "./booking.contractRules";
+import { parseSelectedRouteMiles } from "./pricing/tripPricing";
 
 const isLngLat = (value: unknown): value is [number, number] =>
   Array.isArray(value) &&
@@ -210,6 +211,9 @@ const calculateTotalTripPrice = catchAsync(
         : Number(req.body.passengerSeats),
       adminOverride,
       adminOverride ? req.body.adminOverrideReason : undefined,
+      // The map route pick is staff-only, like the county and the override.
+      isRider ? undefined : parseSelectedRouteMiles(req.body.selectedRouteMiles),
+      typeof req.body.pickupTime === "string" ? req.body.pickupTime : undefined,
     );
     sendResponse(res, {
       statusCode: StatusCodes.OK,

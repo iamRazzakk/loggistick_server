@@ -303,17 +303,11 @@ No-show is allowed only from `assigned`, `confirmed` or `in-progress`, and needs
 
 ### Authorization IDs and 100% free funding sources
 
-- **Authorization IDs.** An admin uploads the valid IDs for a funding source
-  (`POST /funding-sources/:id/authorizations` with `{ codes: [...] }`). They
-  are stored in the `FundingAuthorization` collection, one row per code.
-- **Signup check.** On signup, on the app's "complete profile" step and when
-  staff create a rider, the rider's ID is checked against the funding source of
-  the selected county. A valid ID is marked `used` for that rider in a single
-  atomic update. A fake, already-used, revoked or expired ID gets the same
-  400 message ("Wrong authorization ID…"), which the app shows as a toast.
-  No admin approval is involved.
-- **Revoked IDs.** A rider whose ID the admin revoked, or whose ID has
-  expired, cannot book new trips.
+- **Authorization IDs.** The rider types their authorization ID on signup, on
+  the app's "complete profile" step, or staff enter it when creating a rider.
+  It is saved as typed (`User.authorizationID`); there is no uploaded ID list
+  to check it against. A county whose eligibility has
+  `authorizationIdRequired` blocks bookings for riders without an ID.
 - **100% free.** `FundingSources.isFullyCovered = true` sets the co-pay to 0
   for every rider under that source. No Stripe checkout URL is created and the
   app does not ask for a card (`cardRequired: false`). This works like the

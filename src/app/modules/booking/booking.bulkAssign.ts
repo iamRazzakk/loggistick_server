@@ -8,6 +8,7 @@ import { isDriverOnDuty } from "../driverduty";
 import { countyIdsFromQuery } from "./booking.query";
 import { sendPushNotification } from "../../../helpers/notificationsHelper";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
+import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
 
 export type BulkAssignPayload = {
   bookingIds?: string[];
@@ -133,16 +134,18 @@ export const bulkAssignDrivers = async (
       ),
     });
 
-    const when = [booking.serviceDate, booking.pickupTime]
-      .filter(Boolean)
-      .join(" ");
+    // Same dynamic text as a single assignment (rider name, date, time, trip #).
+    const ctx = await buildTripContext(updated);
+    const pushData = {
+      screen: "booking",
+      referenceId: bookingId,
+      bookingStatus: "assigned",
+    };
+    // Push goes only to the assigned driver (riders get a push only on arrival).
     await sendPushNotification({
       userIds: driverId,
-      title: "New trip assigned",
-      body: when
-        ? `You have been assigned trip #${bookingId.slice(-6)} on ${when}.`
-        : `You have been assigned trip #${bookingId.slice(-6)}.`,
-      data: { screen: "booking", referenceId: bookingId },
+      ...tripStatusCopy("assigned", "driver", ctx),
+      data: pushData,
     });
   }
 

@@ -3,12 +3,16 @@ import { Types } from "mongoose";
 import stripe from "../config/stripe";
 import config from "../config";
 import { User } from "../app/modules/user";
-import { Booking, emitBookingStatus } from "../app/modules/booking";
+import {
+  Booking,
+  buildTripContext,
+  copayPaidCopy,
+  emitBookingStatus,
+} from "../app/modules/booking";
 import { Payment } from "../app/modules/payment";
 import {
   emitToUsers,
   sendNotifications,
-  sendPushNotification,
 } from "./notificationsHelper";
 import { USER_ROLES } from "../enums/user";
 import { logger } from "../shared/logger";
@@ -207,10 +211,17 @@ export const finalizePassengerCopay = async (params: {
 
   await upsertPaymentRow(booking, params.txnNumber, params.amountPaid);
 
+  // Text with the amount, trip number and rider name; own wording per person.
+  const ctx = await buildTripContext(booking.toObject(), {
+    amount: params.amountPaid,
+  });
+  const riderCopy = copayPaidCopy("rider", ctx);
+  const driverCopy = copayPaidCopy("driver", ctx);
+
   // Live update for the rider's and driver's apps (paid, maybe completed).
   emitBookingStatus(booking.toObject(), {
-    title: "Co-pay paid",
-    body: "Your trip co-pay has been paid.",
+    rider: riderCopy,
+    driver: driverCopy,
   });
 
   // Only the sender id is needed: one admin, not every SUPER_ADMIN document.
@@ -218,20 +229,12 @@ export const finalizePassengerCopay = async (params: {
     .select("_id")
     .lean();
 
-  const recipients = [booking.userId, booking.driverId]
-    .map((value) => value?.toString())
-    .filter((value): value is string => Boolean(value));
-
+  // No push here: riders get a push only when the driver arrives, drivers
+  // only on a new assignment. The paid status shows in-app (list + socket).
   await Promise.all([
-    sendPushNotification({
-      userIds: recipients,
-      title: "Co-pay paid",
-      body: "Your trip co-pay has been paid.",
-      data: { screen: "booking", referenceId: String(booking._id) },
-    }),
     sendNotifications({
-      text: "Co-pay paid",
-      description: "Your trip co-pay has been paid.",
+      text: riderCopy.title,
+      description: riderCopy.body,
       sender: admin?._id,
       receiver: booking.userId,
       referenceId: String(booking._id),

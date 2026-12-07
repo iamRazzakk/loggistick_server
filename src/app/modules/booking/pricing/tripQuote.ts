@@ -12,10 +12,18 @@ import {
   MileageSource,
   PricedLeg,
   priceFundingSourceCharge,
+  SelectedRouteMiles,
   selectBillingMileage,
   toMoney,
   ZoneName,
 } from "./tripPricing";
+
+/**
+ * A driving route can't be shorter than the straight line between its points.
+ * 2% slack covers the map's own rounding; anything shorter is not a real route
+ * for these points (for example a route picked before an address changed).
+ */
+const ROUTE_SHORTER_THAN_LINE_TOLERANCE = 0.98;
 
 export type TripQuote = {
   totalPrice: number;
@@ -49,6 +57,8 @@ export const getTripPrice = async (input: {
   mobilityRequirements?: string;
   serviceDate?: string;
   actualGpsMileage?: number | null;
+  /** Staff only: driving miles of the route picked on the booking map. */
+  selectedRouteMiles?: SelectedRouteMiles;
 }): Promise<TripQuote> => {
   if (!isLngLat(input.pickup) || !isLngLat(input.dropoff)) {
     throw new ApiError(
@@ -94,17 +104,22 @@ export const getTripPrice = async (input: {
     pickupCounty.mileageSource ?? "straight_line";
   const rounding = pickupCounty.mileageRounding ?? "none";
   const precision = pickupCounty.mileagePrecision ?? 2;
-  const wantRoute = mileageSource === "calculated_route";
   const gps =
     input.actualGpsMileage != null && Number.isFinite(input.actualGpsMileage)
       ? input.actualGpsMileage
       : null;
+  // "actual_gps" has no GPS yet at booking time, so the estimate uses the
+  // driving route too (it used to drop to a straight line).
+  const wantRoute =
+    mileageSource === "calculated_route" ||
+    (mileageSource === "actual_gps" && gps == null);
 
   const paths: {
     leg: PricedLeg["leg"];
     zone: ZoneName;
     points: LngLat[];
     gps: number | null;
+    selected: number | null;
   }[] = [
     {
       leg: "outbound",
@@ -113,6 +128,7 @@ export const getTripPrice = async (input: {
         ? [input.pickup, input.stop, input.dropoff]
         : [input.pickup, input.dropoff],
       gps: input.tripType === "round-trip" ? null : gps,
+      selected: input.selectedRouteMiles?.outbound ?? null,
     },
   ];
   if (input.tripType === "round-trip") {
@@ -121,6 +137,7 @@ export const getTripPrice = async (input: {
       zone: returnZone,
       points: [input.dropoff, input.pickup],
       gps: null,
+      selected: input.selectedRouteMiles?.return ?? null,
     });
   }
   if (input.tripType === "one-way") {
@@ -131,12 +148,28 @@ export const getTripPrice = async (input: {
 
   const legs: PricedLeg[] = [];
   for (const path of paths) {
-    const measured = await measurePath(path.points, wantRoute);
+    // A route picked on the map already is the driving distance, so the
+    // server's own route lookup is skipped for that leg.
+    const measured = await measurePath(
+      path.points,
+      wantRoute && path.selected == null,
+    );
+    if (
+      path.selected != null &&
+      path.selected <
+        measured.straightLineMileage * ROUTE_SHORTER_THAN_LINE_TOLERANCE
+    ) {
+      throw new ApiError(
+        StatusCodes.BAD_REQUEST,
+        `The selected ${path.leg} route (${path.selected.toFixed(2)} mi) is shorter than the straight-line distance (${measured.straightLineMileage.toFixed(2)} mi). Select the route again.`,
+      );
+    }
     const selected = selectBillingMileage({
       source: mileageSource,
       calculatedRouteMileage: measured.calculatedRouteMileage,
       actualGpsMileage: path.gps,
       straightLineMileage: measured.straightLineMileage,
+      selectedRouteMileage: path.selected,
     });
     const card = rateCardFor(pickupCounty, path.zone, billingClass);
     const priced = priceFundingSourceCharge(
@@ -151,7 +184,7 @@ export const getTripPrice = async (input: {
       billingClass,
       priceMethod: card.priceMethod,
       straightLineMileage: Number(measured.straightLineMileage.toFixed(4)),
-      calculatedRouteMileage: measured.calculatedRouteMileage,
+      calculatedRouteMileage: measured.calculatedRouteMileage ?? path.selected,
       billingMileage: priced.billingMileage,
       billingMileageSource: selected.billingMileageSource,
       fundingSourceCharge: priced.charge,

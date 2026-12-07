@@ -5,7 +5,7 @@ import {
   assertMaxMilesAfterQuote,
   companionChargeFor,
 } from "./booking.contractRules";
-import { toMoney } from "./pricing/tripPricing";
+import { SelectedRouteMiles, toMoney } from "./pricing/tripPricing";
 
 export const calculateTotalTripPrice = async (
   pickupLocation: [number, number],
@@ -21,6 +21,9 @@ export const calculateTotalTripPrice = async (
   passengerSeats?: number,
   adminOverride?: boolean,
   adminOverrideReason?: string,
+  selectedRouteMiles?: SelectedRouteMiles,
+  /** Enables the advance-booking-hours check (serviceDate + pickupTime). */
+  pickupTime?: string,
 ) => {
   const rules = await assertContractRulesBeforePrice({
     pickup: pickupLocation,
@@ -29,6 +32,7 @@ export const calculateTotalTripPrice = async (
     countyId,
     userId,
     serviceDate,
+    pickupTime,
     tripReason,
     passengerSeats,
     adminOverride,
@@ -44,6 +48,7 @@ export const calculateTotalTripPrice = async (
     mobilityRequirements,
     serviceDate,
     actualGpsMileage,
+    selectedRouteMiles,
   });
   assertMaxMilesAfterQuote({
     county: rules.county,

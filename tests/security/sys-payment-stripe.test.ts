@@ -36,6 +36,16 @@ jest.mock("../../src/app/modules/booking", () => ({
     findById: (...a: any[]) => bookingFindById(...a),
   },
   emitBookingStatus: jest.fn(),
+  buildTripContext: jest.fn(async () => ({
+    tripNo: "ABC123",
+    date: "Dec 5",
+    time: "10:30 AM",
+    riderName: "Rider",
+    driverName: "Driver",
+    amount: "$5.00",
+    reason: "",
+  })),
+  copayPaidCopy: jest.fn(() => ({ title: "Co-pay paid", body: "b" })),
 }));
 const paymentUpdateOne = jest.fn(async () => ({}));
 jest.mock("../../src/app/modules/payment", () => ({

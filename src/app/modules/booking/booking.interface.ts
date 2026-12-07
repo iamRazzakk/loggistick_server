@@ -1,6 +1,10 @@
 import { Model, Types } from "mongoose";
 import { BookingStatus } from "../../../enums/BookingStatus";
-import { ChargeOutcome, PricedLeg } from "./pricing/tripPricing";
+import {
+  ChargeOutcome,
+  PricedLeg,
+  SelectedRouteMiles,
+} from "./pricing/tripPricing";
 
 export type IBooking = {
   userId: Types.ObjectId;
@@ -60,6 +64,12 @@ export type IBooking = {
   billingMileage?: number;
   billingMileageSource?: string;
   pricingLegs?: PricedLeg[];
+  /**
+   * Staff only: driving miles of the route picked on the booking map, per leg.
+   * Kept so a later re-price bills the same route; cleared when the trip's
+   * points change without a new pick.
+   */
+  selectedRouteMiles?: SelectedRouteMiles | null;
   cancellationOutcome?: ChargeOutcome;
   noShowOutcome?: ChargeOutcome;
   isApproved?: "pending" | "approved" | "rejected";

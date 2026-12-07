@@ -3,7 +3,6 @@ import { Types } from "mongoose";
 import ApiError from "../../../errors/ApiErrors";
 import { County, countyPointGeoFilter, ICounty } from "../serviceAndTariff";
 import { User } from "../user";
-import { FundingAuthorizationServices } from "../funding_sources";
 import { Booking } from "./booking.model";
 import { clockToMinutes } from "../appApi";
 import { classifyZone, isCountyEffective, ZoneName } from "./pricing/tripPricing";
@@ -133,7 +132,7 @@ export const evaluateContractRules = async (
 
   if (input.userId) {
     const rider = await User.findById(input.userId)
-      .select("authorizationID fundingAuthorizationId")
+      .select("authorizationID")
       .lean();
     if (
       eligibility.authorizationIdRequired &&
@@ -143,13 +142,6 @@ export const evaluateContractRules = async (
         "Authorization ID is required for this funding source program.",
       );
     }
-    // A verified ID the admin later revoked (or that expired) blocks new trips.
-    const authorizationProblem =
-      await FundingAuthorizationServices.getRiderAuthorizationProblem(
-        rider?.fundingAuthorizationId,
-        input.userId,
-      );
-    if (authorizationProblem) violations.push(authorizationProblem);
   }
 
   const monthlyLimit = eligibility.monthlyTripLimit ?? 0;
@@ -285,6 +277,76 @@ export const assertContractRulesBeforePrice = async (
   }
 
   return { county, zone, violations: [], overridden: false };
+};
+
+/**
+ * Date rules for every occurrence of a recurring booking. The main check only
+ * sees the first serviceDate, so later dates could fall past the funding
+ * source's effectiveTo or over its daily / monthly trip limit.
+ */
+export const evaluateRecurringDates = async (params: {
+  county: { _id: Types.ObjectId } & ICounty;
+  userId?: string;
+  dates: string[];
+}): Promise<string[]> => {
+  const { county, userId, dates } = params;
+  const violations: string[] = [];
+  if (!dates.length) return violations;
+
+  const notEffective = dates.filter((day) => !isCountyEffective(county, day));
+  if (notEffective.length) {
+    const range = [county.effectiveFrom, county.effectiveTo]
+      .map((d) => d || "…")
+      .join(" to ");
+    violations.push(
+      `Funding source is not effective on ${notEffective.join(", ")} (effective ${range}).`,
+    );
+  }
+
+  if (!userId || !Types.ObjectId.isValid(userId)) return violations;
+  const eligibility = county.eligibility ?? {};
+  const base = {
+    userId: new Types.ObjectId(userId),
+    countyId: county._id,
+    bookingStatus: { $nin: ["cancelled", "rejected"] },
+  };
+
+  const dailyLimit = eligibility.dailyTripLimit ?? 0;
+  if (dailyLimit > 0) {
+    const full: string[] = [];
+    for (const day of new Set(dates)) {
+      const used = await Booking.countDocuments({ ...base, serviceDate: day });
+      if (used + 1 > dailyLimit) full.push(day);
+    }
+    if (full.length) {
+      violations.push(
+        `Daily trip limit (${dailyLimit}) would be exceeded on ${full.join(", ")}.`,
+      );
+    }
+  }
+
+  const monthlyLimit = eligibility.monthlyTripLimit ?? 0;
+  if (monthlyLimit > 0) {
+    const perMonth = new Map<string, number>();
+    for (const day of dates) {
+      const month = day.slice(0, 7);
+      perMonth.set(month, (perMonth.get(month) ?? 0) + 1);
+    }
+    for (const [month, added] of perMonth) {
+      const { start, end } = monthRange(`${month}-01`);
+      const used = await Booking.countDocuments({
+        ...base,
+        serviceDate: { $gte: start, $lt: end },
+      });
+      if (used + added > monthlyLimit) {
+        violations.push(
+          `Monthly trip limit (${monthlyLimit}) would be exceeded in ${month} (${used} booked + ${added} new).`,
+        );
+      }
+    }
+  }
+
+  return violations;
 };
 
 /** After quote: enforce per-reason max miles (hard stop, not extra-mile pricing). */

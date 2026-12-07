@@ -73,24 +73,28 @@ export const bookingStatusCopy = (status?: string) =>
     body: `Your trip status is now ${status ?? "updated"}.`,
   };
 
+type Copy = { title: string; body: string };
+/** One text for both, or each its own (rider / driver). */
+export type BookingStatusCopy = Copy | { rider: Copy; driver: Copy };
+
 /** Tell the rider and the driver (live, by socket) that the trip changed. */
 export const emitBookingStatus = (
   booking: BookingLike,
-  copy: { title: string; body: string } = bookingStatusCopy(
-    booking.bookingStatus,
-  ),
+  copy: BookingStatusCopy = bookingStatusCopy(booking.bookingStatus),
   actorId?: string,
 ) => {
-  const payload: BookingStatusEvent = {
+  const base = {
     bookingId: String(booking._id),
     bookingStatus: booking.bookingStatus ?? "",
     paymentStatus: booking.paymentStatus,
-    title: copy.title,
-    body: copy.body,
     driverArrivedAt: booking.driverArrivedAt,
     driverPicupAt: booking.driverPicupAt,
     driverDropOffAt: booking.driverDropOffAt,
     actorId,
   };
-  emitToUsers([booking.userId, booking.driverId], BOOKING_STATUS_EVENT, payload);
+  const forRider = "rider" in copy ? copy.rider : copy;
+  const forDriver = "driver" in copy ? copy.driver : copy;
+  const payload = (c: Copy): BookingStatusEvent => ({ ...base, ...c });
+  emitToUsers(booking.userId, BOOKING_STATUS_EVENT, payload(forRider));
+  emitToUsers(booking.driverId, BOOKING_STATUS_EVENT, payload(forDriver));
 };
