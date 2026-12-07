@@ -19,9 +19,15 @@ const MULTER_STATUS: Record<string, number> = {
 };
 
 const globalErrorHandler: ErrorRequestHandler = (error, req, res, next) => {
-    config.node_env === 'development'
-    ? console.log('🚨 globalErrorHandler', error)
-    : errorLogger.error('🚨 globalErrorHandler', error);
+    // Logging must never break the response: util.inspect can throw on some
+    // error objects (e.g. ZodError), which used to turn a 400 into an HTML 500.
+    try {
+        config.node_env === 'development'
+        ? console.log('🚨 globalErrorHandler', error)
+        : errorLogger.error('🚨 globalErrorHandler', error);
+    } catch {
+        console.log('🚨 globalErrorHandler', error?.name, error?.message);
+    }
 
     let statusCode = 500;
     let message = GENERIC_MESSAGE;

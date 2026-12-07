@@ -192,6 +192,17 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
     billingMileage: { type: Number, required: false },
     billingMileageSource: { type: String, required: false },
     pricingLegs: { type: Schema.Types.Mixed, required: false },
+    selectedRouteMiles: {
+      type: new Schema(
+        {
+          outbound: { type: Number, required: false },
+          return: { type: Number, required: false },
+        },
+        { _id: false },
+      ),
+      required: false,
+      default: undefined,
+    },
     cancellationOutcome: {
       type: String,
       enum: ["none", "passenger_only", "funding_source_only", "both"],

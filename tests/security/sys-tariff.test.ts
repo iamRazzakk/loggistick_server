@@ -55,10 +55,6 @@ jest.mock("../../src/app/modules/serviceAndTariff/mobility/mobility.model", () =
 jest.mock("../../src/app/modules/funding_sources/funding_sources.model", () => ({
   FundingSources: modelFake("FundingSources"),
 }));
-jest.mock("../../src/app/modules/funding_sources/funding_authorization.model", () => ({
-  FundingAuthorization: modelFake("FundingAuthorization"),
-  AUTHORIZATION_STATUSES: ["active", "used", "revoked"],
-}));
 
 // Route wiring: capture which upload fields each route accepts and the order
 // of middlewares, without real auth / multer.
@@ -95,7 +91,6 @@ import { simplifyGeofences } from "../../src/app/modules/serviceAndTariff/counti
 import { MobilityServices } from "../../src/app/modules/serviceAndTariff/mobility/mobility.service";
 import { PayersServices } from "../../src/app/modules/serviceAndTariff/payers/payers.service";
 import { FundingSourcesServices } from "../../src/app/modules/funding_sources/funding_sources.service";
-import { FundingAuthorizationServices } from "../../src/app/modules/funding_sources/funding_authorization.service";
 import { CountiesRoutes } from "../../src/app/modules/serviceAndTariff/counties/counties.routes";
 import { MobilityRoutes } from "../../src/app/modules/serviceAndTariff/mobility/mobility.route";
 
@@ -422,12 +417,5 @@ describe("funding sources", () => {
     await expect(FundingSourcesServices.updateFundingSourcesInDB(id, { name: "a" } as any)).rejects.toMatchObject({
       statusCode: 400,
     });
-  });
-
-  it("authorization list caps page so skip stays bounded", async () => {
-    await FundingAuthorizationServices.listAuthorizations(VALID_ID, { page: "1e18", limit: "200" });
-    const skip = Number(callsNamed("skip")[0].args[0]);
-    expect(Number.isSafeInteger(skip)).toBe(true);
-    expect(skip).toBeLessThanOrEqual(200_000);
   });
 });

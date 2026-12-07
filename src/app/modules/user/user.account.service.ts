@@ -11,11 +11,7 @@ import { randomInt, randomUUID } from "crypto";
 import { emailQueue } from "../../../queue/email.queue";
 import { redisService } from "../../../redis/redis.service";
 import { USER_ROLES } from "../../../enums/user";
-import {
-  AuthorizationClaim,
-  FundingAuthorizationServices,
-  isRiderFullyCovered,
-} from "../funding_sources";
+import { isRiderFullyCovered } from "../funding_sources";
 import { SIGNUP_FIELDS, DRIVER_DATA_FIELDS, PROFILE_UPDATE_FIELDS, pickFields } from "./user.fields";
 
 // Public signup: only riders and drivers can self-register.
@@ -37,35 +33,16 @@ export const createUserToDB = async (payload: Partial<IUser>): Promise<IUser> =>
     safePayload.driverData = pickFields(payload.driverData, DRIVER_DATA_FIELDS);
   }
 
-  // Riders: verify the authorization ID against the county's funding source
-  // and reserve it for this new account before the user is saved.
-  const userId = new Types.ObjectId();
-  let claim: AuthorizationClaim | null = null;
+  // Riders keep the authorization ID they typed; drivers have none.
   if (payload.role === USER_ROLES.USER) {
-    claim = await FundingAuthorizationServices.claimAuthorization({
-      countyId: safePayload.county,
-      code: safePayload.authorizationID,
-      userId,
-    });
-    if (claim.code) safePayload.authorizationID = claim.code;
+    const authId = String(safePayload.authorizationID ?? "").trim();
+    if (authId) safePayload.authorizationID = authId;
     else delete safePayload.authorizationID;
-    if (claim.authorizationId) {
-      safePayload.fundingAuthorizationId = claim.authorizationId;
-    }
   } else {
     delete safePayload.authorizationID;
   }
 
-  let createUser;
-  try {
-    createUser = await User.create({ ...safePayload, _id: userId });
-  } catch (error) {
-    await FundingAuthorizationServices.releaseAuthorization(
-      claim?.authorizationId ?? null,
-      userId,
-    );
-    throw error;
-  }
+  const createUser = await User.create(safePayload);
   if (!createUser) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to create user");
   }
@@ -143,7 +120,6 @@ export const updateProfileToDB = async (
       ? PROFILE_UPDATE_FIELDS.filter((field) => field !== "middleName")
       : PROFILE_UPDATE_FIELDS;
   const safePayload: Record<string, unknown> = pickFields(payload, allowedFields);
-  let claim: AuthorizationClaim | null = null;
 
   // The app's "Complete your profile" popup asks a rider for these when they
   // are missing (e.g. a rider created from the admin dashboard without them).
@@ -163,29 +139,13 @@ export const updateProfileToDB = async (
     }
     const authId = String(payload.authorizationID ?? "").trim();
     if (!isExistUser.authorizationID?.trim() && authId) {
-      claim = await FundingAuthorizationServices.claimAuthorization({
-        countyId: safePayload.county ?? isExistUser.county,
-        code: authId,
-        userId: new Types.ObjectId(String(id)),
-      });
-      safePayload.authorizationID = claim.code;
-      if (claim.authorizationId) {
-        safePayload.fundingAuthorizationId = claim.authorizationId;
-      }
+      safePayload.authorizationID = authId;
     }
   }
 
-  try {
-    const updateDoc = await User.findOneAndUpdate({ _id: id }, safePayload, {
-      new: true,
-      runValidators: true,
-    });
-    return updateDoc;
-  } catch (error) {
-    await FundingAuthorizationServices.releaseAuthorization(
-      claim?.authorizationId ?? null,
-      new Types.ObjectId(String(id)),
-    );
-    throw error;
-  }
+  const updateDoc = await User.findOneAndUpdate({ _id: id }, safePayload, {
+    new: true,
+    runValidators: true,
+  });
+  return updateDoc;
 };

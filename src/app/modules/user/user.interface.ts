@@ -30,8 +30,6 @@ export type IUser = {
   role: USER_ROLES;
   county?: Types.ObjectId;
   authorizationID?: string;
-  /** Verified FundingAuthorization record claimed by this rider. */
-  fundingAuthorizationId?: Types.ObjectId | null;
   accessScope?: string[];
 
   password: string;

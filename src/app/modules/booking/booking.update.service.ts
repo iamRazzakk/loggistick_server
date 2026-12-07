@@ -19,7 +19,13 @@ import {
   sendNotifications,
   sendPushNotification,
 } from "../../../helpers/notificationsHelper";
-import { bookingStatusCopy, emitBookingStatus } from "./booking.events";
+import { emitBookingStatus } from "./booking.events";
+import {
+  Audience,
+  buildTripContext,
+  tripDetailsUpdatedCopy,
+  tripStatusCopy,
+} from "./booking.notificationCopy";
 import {
   LOCKED_FARE_FIELDS,
   NO_SHOW_FROM_STATUSES,
@@ -39,7 +45,36 @@ const PRICING_INPUTS = [
   "serviceDate",
   "actualGpsMileage",
   "countyId",
+  "selectedRouteMiles",
 ] as const;
+
+const ROUTE_POINT_FIELDS = [
+  "pickupLocation",
+  "dropOffLocation",
+  "stopAddress",
+] as const;
+
+const samePoint = (a: unknown, b: unknown) =>
+  JSON.stringify(Array.isArray(a) && a.length ? a : null) ===
+  JSON.stringify(Array.isArray(b) && b.length ? b : null);
+
+/**
+ * A map route belongs to the points it was picked for. When staff move
+ * pickup, drop-off or the stop without picking a new route, the stored pick
+ * is dropped so the trip is priced from the server's own mileage instead.
+ */
+const clearStaleRoutePick = (
+  existing: IBooking,
+  payload: Partial<IBooking>,
+) => {
+  if (payload.selectedRouteMiles !== undefined) return;
+  if (!existing.selectedRouteMiles) return;
+  const moved = ROUTE_POINT_FIELDS.some(
+    (key) =>
+      payload[key] !== undefined && !samePoint(payload[key], existing[key]),
+  );
+  if (moved) payload.selectedRouteMiles = null;
+};
 
 /**
  * No-show (PDF §41): driver arrived, passenger did not appear.
@@ -313,6 +348,7 @@ export const updateBookingInDB = async (
     (key) => payload[key] !== undefined,
   );
   if (shouldReprice) {
+    clearStaleRoutePick(existing, payload);
     const merged = { ...existing.toObject(), ...payload };
     const actor = await User.findById(user.id).select("role");
     const riderId =
@@ -331,6 +367,7 @@ export const updateBookingInDB = async (
       mobilityRequirements: merged.mobilityRequirements?.toString(),
       serviceDate: merged.serviceDate,
       actualGpsMileage: merged.actualGpsMileage,
+      selectedRouteMiles: merged.selectedRouteMiles ?? undefined,
     });
     applyServerFare(payload, quote);
     if (
@@ -468,41 +505,66 @@ export const updateBookingInDB = async (
     changes,
   });
   const actorId = user.id?.toString();
-  const recipientIds = [booking.userId, booking.driverId]
-    .map((id) => id?.toString())
-    .filter((id): id is string => Boolean(id) && id !== actorId);
+  const riderId = booking.userId?.toString();
+  const driverId = booking.driverId?.toString();
+  const previousDriverId = existing.driverId?.toString();
 
-  const statusChanged = booking.bookingStatus !== existing.bookingStatus;
+  const approvalChanged = booking.isApproved !== existing.isApproved;
+  const statusChanged =
+    booking.bookingStatus !== existing.bookingStatus || approvalChanged;
   const paymentChanged = booking.paymentStatus !== existing.paymentStatus;
-  // Was "<rider name> <raw status> your trip" (the rider's own name, even
-  // when the driver made the change). Now plain wording per status.
-  const copy = isNoShow
-    ? {
-        title: "Trip marked as no-show",
-        body: `Reason: ${booking.noShowReason ?? "Passenger did not show up"}`,
-      }
-    : statusChanged
-      ? bookingStatusCopy(booking.bookingStatus)
-      : { title: "Trip updated", body: "Your trip details were updated." };
+  // A new driver on the trip (first assignment or reassignment).
+  const driverChanged = Boolean(driverId) && driverId !== previousDriverId;
+
+  // "confirmed" means two things: dispatch approved the booking, or the
+  // driver arrived. Only a real arrival may say "driver has arrived".
+  const statusKey = isNoShow
+    ? "no-show"
+    : approvalChanged && booking.isApproved === "approved"
+      ? "approved"
+      : approvalChanged && booking.isApproved === "rejected"
+        ? "rejected"
+        : booking.bookingStatus === "confirmed" && !isDriverArrival
+          ? "approved"
+          : booking.bookingStatus;
+
+  // Text is built from this trip's data (trip #, date, time, names), and the
+  // rider and the driver each get their own wording.
+  const ctx = await buildTripContext(booking.toObject());
+  const copyFor = (audience: Audience) =>
+    statusChanged
+      ? tripStatusCopy(statusKey, audience, ctx)
+      : tripDetailsUpdatedCopy(audience, ctx);
+  const riderCopy = copyFor("rider");
+  const driverCopy =
+    driverChanged && !statusChanged
+      ? tripStatusCopy("assigned", "driver", ctx)
+      : copyFor("driver");
 
   // Live update for the rider's and driver's apps.
-  if (statusChanged || paymentChanged) {
-    emitBookingStatus(booking.toObject(), copy, actorId);
+  if (statusChanged || paymentChanged || driverChanged) {
+    emitBookingStatus(
+      booking.toObject(),
+      { rider: riderCopy, driver: driverCopy },
+      actorId,
+    );
   }
 
   // Rider's in-app notification list (also sent live by socket):
-  // driver arrived and pickup are the ones riders asked for.
+  // approved / rejected, driver assigned, arrived and pickup.
+  const approvalStatus = statusKey === "approved" || statusKey === "rejected";
   if (
     statusChanged &&
-    ["confirmed", "trip-started"].includes(booking.bookingStatus) &&
-    booking.driverId &&
-    String(booking.userId) !== actorId
+    riderId !== actorId &&
+    (approvalStatus ||
+      (driverId &&
+        ["assigned", "confirmed", "trip-started"].includes(statusKey)))
   ) {
     try {
       await sendNotifications({
-        text: copy.title,
-        description: copy.body,
-        sender: booking.driverId,
+        text: riderCopy.title,
+        description: riderCopy.body,
+        sender: booking.driverId ?? user.id,
         receiver: booking.userId,
         referenceId: booking._id.toString(),
         screen: "booking",
@@ -513,15 +575,27 @@ export const updateBookingInDB = async (
     }
   }
 
-  await sendPushNotification({
-    userIds: recipientIds,
-    title: copy.title,
-    body: copy.body,
-    data: {
-      screen: "booking",
-      referenceId: booking._id.toString(),
-      bookingStatus: booking.bookingStatus,
-    },
-  });
+  const pushData = {
+    screen: "booking",
+    referenceId: booking._id.toString(),
+    bookingStatus: booking.bookingStatus,
+  };
+  // Push rules (other changes go only to the in-app list / live socket):
+  //  - rider: only when the driver has arrived at the pickup (sent by the driver)
+  //  - driver: only when staff assign them a trip (new or reassigned)
+  if (isDriverArrival && riderId && riderId !== actorId) {
+    await sendPushNotification({
+      userIds: riderId,
+      ...tripStatusCopy("confirmed", "rider", ctx),
+      data: pushData,
+    });
+  }
+  if (driverChanged && driverId && driverId !== actorId) {
+    await sendPushNotification({
+      userIds: driverId,
+      ...tripStatusCopy("assigned", "driver", ctx),
+      data: pushData,
+    });
+  }
   return presentBookingForViewer(booking.toObject(), user.role);
 };

@@ -31,9 +31,59 @@ const straightLineMiles = (points: LngLat[]) => {
   return total;
 };
 
+const METERS_PER_MILE = 1609.344;
+
+/** Google Routes API (computeRoutes): driving distance in miles, or null. */
+const routesApiMiles = async (from: LngLat, to: LngLat, key: string) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const latLng = (p: LngLat) => ({
+      location: { latLng: { latitude: p[1], longitude: p[0] } },
+    });
+    const response = await fetch(
+      "https://routes.googleapis.com/directions/v2:computeRoutes",
+      {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": key,
+          "X-Goog-FieldMask": "routes.distanceMeters",
+        },
+        body: JSON.stringify({
+          origin: latLng(from),
+          destination: latLng(to),
+          travelMode: "DRIVE",
+        }),
+      },
+    );
+    const body = (await response.json()) as {
+      routes?: { distanceMeters?: number }[];
+    };
+    const meters = body.routes?.[0]?.distanceMeters;
+    return typeof meters === "number" ? meters / METERS_PER_MILE : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/**
+ * Driving miles between two points. Tries the Routes API first, then the
+ * legacy Distance Matrix API (only one of them needs to be enabled on the key).
+ */
 const drivingMiles = async (from: LngLat, to: LngLat) => {
   const key = config.googleMapApi?.apiKey;
   if (!key) return null;
+  const viaRoutes = await routesApiMiles(from, to, key);
+  if (viaRoutes != null) return viaRoutes;
+  return distanceMatrixMiles(from, to, key);
+};
+
+/** Legacy Distance Matrix API: driving distance in miles, or null. */
+const distanceMatrixMiles = async (from: LngLat, to: LngLat, key: string) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
   try {
@@ -57,7 +107,7 @@ const drivingMiles = async (from: LngLat, to: LngLat) => {
     ) {
       return null;
     }
-    return element.distance.value / 1609.344;
+    return element.distance.value / METERS_PER_MILE;
   } catch {
     return null;
   } finally {
