@@ -69,7 +69,6 @@ describe("public signup (createUserToDB)", () => {
   it("allows a normal rider signup", async () => {
     await UserService.createUserToDB({ ...base, role: "USER" } as any);
     const saved = (User.create as jest.Mock).mock.calls[0][0];
-    // _id is generated up front so the authorization ID can be reserved for it.
-    expect(saved).toEqual({ ...base, role: "USER", _id: expect.anything() });
+    expect(saved).toEqual({ ...base, role: "USER" });
   });
 });

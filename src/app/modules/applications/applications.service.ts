@@ -4,6 +4,9 @@ import { User } from "../user";
 import QueryBuilder from "../../builder/queryBuilder";
 import { USER_ROLES } from "../../../enums/user";
 import { VehicleAssign } from "../vehicleassign";
+import { emailTemplate } from "../../../shared/emailTemplate";
+import { emailHelper } from "../../../helpers/emailHelper";
+import { errorLogger } from "../../../shared/logger";
 
 /**
  * Never sent to the dashboard. Dispatchers can read this list, and these are
@@ -55,7 +58,21 @@ const updateDriverApplicationsStatusToDB = async (
   if (!driver) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Driver not found");
   }
-  // TODO: need to send the email to the driver
+
+  // Tell the driver the decision. It is already saved, so a mail-queue
+  // failure is logged and never turns it into an error response.
+  const name =
+    `${driver.firstName ?? ""} ${driver.middleName ? driver.middleName + " " : ""}${driver.lastName ?? ""}`.trim() ||
+    "there";
+  const decisionEmail =
+    status === "approved"
+      ? emailTemplate.driverApproved({ email: driver.email, name })
+      : emailTemplate.driverRejected({ email: driver.email, name });
+  try {
+    await emailHelper.sendEmail(decisionEmail);
+  } catch (error) {
+    errorLogger.error(`Failed to queue driver ${status} email`, error);
+  }
 
   return driver;
 };

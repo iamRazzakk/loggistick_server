@@ -48,26 +48,4 @@ router
     FundingSourcesController.deleteFundingSources,
   );
 
-// Authorization IDs issued under a funding source (super admin only).
-router
-  .route("/:id/authorizations")
-  .get(auth(USER_ROLES.SUPER_ADMIN), FundingSourcesController.listAuthorizations)
-  .post(
-    auth(USER_ROLES.SUPER_ADMIN),
-    validateRequest(FundingSourcesValidations.authorizationCodesZodSchema),
-    FundingSourcesController.addAuthorizations,
-  );
-
-router
-  .route("/:id/authorizations/:authId")
-  .patch(
-    auth(USER_ROLES.SUPER_ADMIN),
-    validateRequest(FundingSourcesValidations.updateAuthorizationZodSchema),
-    FundingSourcesController.updateAuthorization,
-  )
-  .delete(
-    auth(USER_ROLES.SUPER_ADMIN),
-    FundingSourcesController.deleteAuthorization,
-  );
-
 export const FundingSourcesRoutes = router;

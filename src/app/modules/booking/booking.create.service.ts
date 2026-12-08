@@ -26,12 +26,15 @@ import {
   assertContractRulesBeforePrice,
   assertMaxMilesAfterQuote,
   companionChargeFor,
+  evaluateRecurringDates,
 } from "./booking.contractRules";
-import { toMoney } from "./pricing/tripPricing";
+import { parseSelectedRouteMiles, toMoney } from "./pricing/tripPricing";
 import {
   notifyAdmins,
   sendNotifications,
+  sendPushNotification,
 } from "../../../helpers/notificationsHelper";
+import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
 import { LOCKED_FARE_FIELDS } from "./booking.constant";
 import { pickupAppointmentError } from "../appApi";
 import { BOOKING_JOB_WAIT_MS } from "./booking.constant";
@@ -58,6 +61,8 @@ const STAFF_ONLY_CREATE_FIELDS = [
   "adminOverride",
   "adminOverrideReason",
   "internalPrivateNote",
+  // Billing miles come from the map route the dispatcher picked.
+  "selectedRouteMiles",
 ] as const;
 
 export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) => {
@@ -91,16 +96,8 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
   ) {
     payload.isApproved = "approved";
     payload.bookingStatus = payload.driverId ? "assigned" : "confirmed";
-    if (payload.driverId) {
-      await sendNotifications({
-        receiver: payload.driverId,
-        sender: user.id,
-        text: "New booking created",
-        referenceId: Math.random().toString(36).substring(2, 15),
-        screen: "booking",
-        type: "user",
-      });
-    }
+    // The driver is notified after the booking is saved (see notifyAssignment),
+    // so the text can carry the trip number and the rider's name.
   } else {
     payload.isApproved = "pending";
     payload.bookingStatus = "pending";
@@ -143,7 +140,19 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     mobilityRequirements: payload.mobilityRequirements?.toString(),
     serviceDate: payload.serviceDate,
     actualGpsMileage: bookingExtras.actualGpsMileage,
+    selectedRouteMiles: payload.selectedRouteMiles ?? undefined,
   });
+  // One-way trips have no return leg, so a return pick is not stored.
+  if (payload.selectedRouteMiles) {
+    payload.selectedRouteMiles =
+      parseSelectedRouteMiles({
+        outbound: payload.selectedRouteMiles.outbound,
+        return:
+          payload.tripType === "round-trip"
+            ? payload.selectedRouteMiles.return
+            : undefined,
+      }) ?? null;
+  }
   assertMaxMilesAfterQuote({
     county: rules.county,
     zone: quote.zone,
@@ -185,9 +194,47 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     });
   };
 
+  /** Staff booked with a driver: tell the driver (dynamic text). */
+  const notifyAssignment = async (
+    booking: { _id: unknown; userId?: unknown; driverId?: unknown },
+    count = 1,
+  ) => {
+    if (!booking.driverId) return;
+    try {
+      const ctx = await buildTripContext(booking);
+      const referenceId = String(booking._id);
+      const data = { screen: "booking", referenceId, bookingStatus: "assigned" };
+      const driverCopy =
+        count > 1
+          ? {
+              title: `${count} new trips assigned`,
+              body: `Recurring trips with ${ctx.riderName}, first one on ${ctx.date}${ctx.time ? ` at ${ctx.time}` : ""}.`,
+            }
+          : tripStatusCopy("assigned", "driver", ctx);
+      await sendNotifications({
+        receiver: booking.driverId,
+        sender: user.id,
+        text: driverCopy.title,
+        description: driverCopy.body,
+        referenceId,
+        screen: "booking",
+        type: "user",
+      });
+      // Push goes only to the assigned driver (riders get a push only on arrival).
+      await sendPushNotification({
+        userIds: String(booking.driverId),
+        ...driverCopy,
+        data,
+      });
+    } catch (error) {
+      // The booking is saved; a failed notification must not fail the request.
+    }
+  };
+
   if (!payload.recurringBooking) {
     const created = await Booking.create(payload);
     await notifyAdminOfPendingBooking(created._id.toString());
+    await notifyAssignment(created.toObject());
     return presentBookingForViewer(created.toObject(), actor?.role);
   }
   if (!payload.endDate) {
@@ -217,6 +264,18 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
       "No booking dates found for the selected days and date range.",
     );
   }
+  // The rule check above saw only the first date: check every occurrence
+  // against the funding source's effective dates and trip limits too.
+  if (!rules.overridden) {
+    const dateViolations = await evaluateRecurringDates({
+      county: rules.county,
+      userId: riderId,
+      dates: recurringDates,
+    });
+    if (dateViolations.length) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, dateViolations.join(" "));
+    }
+  }
   const recurringBatchId = randomUUID();
   try {
     await bookingQueueEvents.waitUntilReady();
@@ -239,6 +298,9 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
       BOOKING_JOB_WAIT_MS,
     );
     await notifyAdminOfPendingBooking(recurringBatchId);
+    if (Array.isArray(created) && created.length) {
+      await notifyAssignment(created[0], created.length);
+    }
     return presentBookingsForViewer(created, actor?.role);
   } catch (error) {
     await Booking.deleteMany({ recurringBatchId });

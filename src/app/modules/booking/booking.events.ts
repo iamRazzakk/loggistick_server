@@ -1,4 +1,9 @@
-import { emitToUsers } from "../../../helpers/notificationsHelper";
+import { Types } from "mongoose";
+import {
+  emitToUsers,
+  sendNotifications,
+} from "../../../helpers/notificationsHelper";
+import { logger } from "../../../shared/logger";
 
 /**
  * Socket event sent to the rider and the driver whenever a trip's status or
@@ -18,6 +23,8 @@ export type BookingStatusEvent = {
   driverDropOffAt?: string;
   /** Who made the change; the app shows no banner to this user. */
   actorId?: string;
+  /** Sent to a driver who was taken off this trip (reassigned/unassigned). */
+  driverRemoved?: boolean;
 };
 
 type BookingLike = {
@@ -73,24 +80,65 @@ export const bookingStatusCopy = (status?: string) =>
     body: `Your trip status is now ${status ?? "updated"}.`,
   };
 
-/** Tell the rider and the driver (live, by socket) that the trip changed. */
-export const emitBookingStatus = (
+type Copy = { title: string; body: string };
+/** One text for both, or each its own (rider / driver). */
+export type BookingStatusCopy = Copy | { rider: Copy; driver: Copy };
+
+/** Notification sender/receiver are ObjectIds; anything else is skipped. */
+const toObjectId = (id: unknown) => {
+  const value = id == null ? "" : String(id);
+  return Types.ObjectId.isValid(value) ? new Types.ObjectId(value) : undefined;
+};
+
+/**
+ * Tell the rider and the driver that the trip changed: live by socket, and
+ * the same text saved in their notification list (so it is still there after
+ * the app was closed). The person who made the change gets the socket event
+ * (to refresh their screen) but no list entry.
+ *
+ * Never throws: the trip is already saved, a failed notice is only logged.
+ */
+export const emitBookingStatus = async (
   booking: BookingLike,
-  copy: { title: string; body: string } = bookingStatusCopy(
-    booking.bookingStatus,
-  ),
+  copy: BookingStatusCopy = bookingStatusCopy(booking.bookingStatus),
   actorId?: string,
 ) => {
-  const payload: BookingStatusEvent = {
+  const base = {
     bookingId: String(booking._id),
     bookingStatus: booking.bookingStatus ?? "",
     paymentStatus: booking.paymentStatus,
-    title: copy.title,
-    body: copy.body,
     driverArrivedAt: booking.driverArrivedAt,
     driverPicupAt: booking.driverPicupAt,
     driverDropOffAt: booking.driverDropOffAt,
     actorId,
   };
-  emitToUsers([booking.userId, booking.driverId], BOOKING_STATUS_EVENT, payload);
+  const forRider = "rider" in copy ? copy.rider : copy;
+  const forDriver = "driver" in copy ? copy.driver : copy;
+  const payload = (c: Copy): BookingStatusEvent => ({ ...base, ...c });
+  emitToUsers(booking.userId, BOOKING_STATUS_EVENT, payload(forRider));
+  emitToUsers(booking.driverId, BOOKING_STATUS_EVENT, payload(forDriver));
+
+  const riderId = toObjectId(booking.userId);
+  const driverId = toObjectId(booking.driverId);
+  const actor = toObjectId(actorId);
+  const save = async (receiver: Types.ObjectId | undefined, c: Copy, other?: Types.ObjectId) => {
+    if (!receiver || !c.title || (actor && receiver.equals(actor))) return;
+    try {
+      await sendNotifications({
+        text: c.title,
+        description: c.body,
+        sender: actor ?? other ?? receiver,
+        receiver,
+        referenceId: String(booking._id),
+        screen: "booking",
+        type: "user",
+      });
+    } catch (error) {
+      logger.error(`Saving trip notice failed: ${error}`);
+    }
+  };
+  await Promise.all([
+    save(riderId, forRider, driverId),
+    save(driverId, forDriver, riderId),
+  ]);
 };

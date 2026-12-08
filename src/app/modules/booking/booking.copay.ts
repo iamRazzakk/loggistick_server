@@ -6,6 +6,7 @@ import {
   createCopayCheckoutSession,
   expireCheckoutSession,
   getOrCreateStripeCustomer,
+  notifyAdminsAboutPayment,
 } from "../../../helpers/stripeCopay";
 import { errorLogger } from "../../../shared/logger";
 import { isRiderFullyCovered } from "../funding_sources";
@@ -134,7 +135,16 @@ export const chargeCopayOnArrival = async (id: string) => {
         "email firstName middleName lastName stripeCustomerId stripeDefaultPaymentMethodId",
       )
       .lean();
-    if (!rider?.email || !rider.stripeDefaultPaymentMethodId) return;
+    if (!rider?.email || !rider.stripeDefaultPaymentMethodId) {
+      // Admins hear live that nothing was charged at arrival.
+      await notifyAdminsAboutPayment({
+        bookingId: id,
+        paid: false,
+        amount,
+        reason: "the rider has no saved card (they can pay in the app after drop-off)",
+      });
+      return;
+    }
 
     const customerId = await getOrCreateStripeCustomer(rider);
     await expireCheckoutSession(booking.stripeCheckoutSessionId);

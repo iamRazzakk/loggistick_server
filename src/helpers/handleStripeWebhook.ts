@@ -10,6 +10,7 @@ import {
   COPAY_CHARGE,
   finalizePassengerCopay,
   isObjectIdString,
+  notifyAdminsAboutPayment,
   saveCardFromSetupSession,
   saveUserPaymentMethod,
   stripeId,
@@ -137,13 +138,24 @@ const handleStripeWebhook = async (req: Request, res: Response) => {
         if (bookingId) {
           // Never undo a payment that already succeeded another way
           // (saved card charged, or this event arrived late / out of order).
-          await Booking.updateOne(
+          const result = await Booking.updateOne(
             { _id: bookingId, paymentStatus: { $ne: "paid" } },
             {
               $set: { paymentStatus: "failed" },
               $unset: { stripeCheckoutSessionId: 1 },
             },
           );
+          if (result.modifiedCount) {
+            await notifyAdminsAboutPayment({
+              bookingId,
+              paid: false,
+              amount:
+                typeof session.amount_total === "number"
+                  ? session.amount_total / 100
+                  : null,
+              reason: "the online checkout payment did not go through",
+            });
+          }
         }
         break;
       }

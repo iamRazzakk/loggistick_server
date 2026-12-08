@@ -77,7 +77,7 @@ booking/
    the export small: a function or a model, not the whole service object.
 3. **A worker needs it.** Export it from `jobs.ts`.
 4. **Naming.** Use names that say what something is (`fundingSourceId`,
-   `isRiderFullyCovered`, `claimAuthorization`) and avoid abbreviations or
+   `isRiderFullyCovered`, `countyCoversPoint`) and avoid abbreviations or
    generic names like `data2` or `tmp`.
 
 ## Moving a module to its own service

@@ -8,10 +8,12 @@ const vehicleBodySchema = z.object({
     required_error: "License plate number is required",
   }),
   vinNumber: z.string({ required_error: "Vin number is required" }),
-  configurationType: z.enum(
-    ["ambulatory_van", "wheelchair_van", "stretcher_van"],
-    { required_error: "Configuration type is required" },
-  ),
+  // Free text typed by admin (e.g. "Wheelchair Van", "Stretcher Van XL").
+  configurationType: z
+    .string({ required_error: "Configuration type is required" })
+    .trim()
+    .min(1, "Configuration type is required")
+    .max(100, "Configuration type must be at most 100 characters"),
   maxPassengers: z.number({ required_error: "Max passengers is required" }),
   odometer: z.number({ required_error: "Odometer is required" }),
   nextServiceDate: z.coerce.date({

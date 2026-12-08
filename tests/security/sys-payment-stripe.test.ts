@@ -36,6 +36,16 @@ jest.mock("../../src/app/modules/booking", () => ({
     findById: (...a: any[]) => bookingFindById(...a),
   },
   emitBookingStatus: jest.fn(),
+  buildTripContext: jest.fn(async () => ({
+    tripNo: "ABC123",
+    date: "Dec 5",
+    time: "10:30 AM",
+    riderName: "Rider",
+    driverName: "Driver",
+    amount: "$5.00",
+    reason: "",
+  })),
+  copayPaidCopy: jest.fn(() => ({ title: "Co-pay paid", body: "b" })),
 }));
 const paymentUpdateOne = jest.fn(async () => ({}));
 jest.mock("../../src/app/modules/payment", () => ({
@@ -53,10 +63,12 @@ jest.mock("../../src/app/modules/user", () => ({
 }));
 const sendNotifications = jest.fn(async () => ({}));
 const sendPushNotification = jest.fn(async () => undefined);
+const notifyAllAdmins = jest.fn(async () => undefined);
 jest.mock("../../src/helpers/notificationsHelper", () => ({
   sendNotifications: (...a: any[]) => (sendNotifications as any)(...a),
   sendPushNotification: (...a: any[]) => (sendPushNotification as any)(...a),
   emitToUsers: jest.fn(),
+  notifyAllAdmins: (...a: any[]) => (notifyAllAdmins as any)(...a),
 }));
 
 import handleStripeWebhook from "../../src/helpers/handleStripeWebhook";
@@ -181,11 +193,36 @@ describe("finalizePassengerCopay", () => {
     expect(bookingFindOneAndUpdate).not.toHaveBeenCalled();
   });
 
-  it("looks up one admin (findOne), not every SUPER_ADMIN", async () => {
+  it("tells the admins once, in one plain sentence, that the payment was received", async () => {
+    notifyAllAdmins.mockClear();
     bookingFindOneAndUpdate.mockResolvedValue(bookingDoc());
-    await copay.finalizePassengerCopay({ bookingId: VALID_ID, txnNumber: "pi_1" });
-    expect(userFind).not.toHaveBeenCalled();
-    expect(userFindOne).toHaveBeenCalled();
+    bookingFindById.mockReturnValue({ select: () => ({ lean: async () => bookingDoc() }) });
+    await copay.finalizePassengerCopay({ bookingId: VALID_ID, txnNumber: "pi_1", amountPaid: 5 });
+    expect(notifyAllAdmins).toHaveBeenCalledTimes(1);
+    const notice = (notifyAllAdmins.mock.calls[0] as any[])[0];
+    expect(notice).toMatchObject({
+      text: "Payment of $5.00 received from Rider for trip #ABC123 (driver: Driver).",
+      referenceId: VALID_ID,
+      data: { kind: "payment-paid", bookingId: VALID_ID, txnNumber: "pi_1" },
+    });
+    expect(notice.description).toBeUndefined();
+  });
+
+  it("tells the admins when a saved-card charge is declined", async () => {
+    notifyAllAdmins.mockClear();
+    bookingFindById.mockReturnValue({ select: () => ({ lean: async () => bookingDoc() }) });
+    const RealStripe = jest.requireActual("stripe");
+    piCreate.mockRejectedValueOnce(
+      new RealStripe.errors.StripeCardError({ code: "card_declined", type: "card_error", message: "declined" }),
+    );
+    await copay.chargeSavedCard({
+      bookingId: VALID_ID, amount: 5, customerId: "cus_1", paymentMethodId: "pm_1", userId: "u1",
+    });
+    const notice = (notifyAllAdmins.mock.calls[0] as any[] | undefined)?.[0];
+    expect(notice?.text).toBe(
+      "Payment of $5.00 from Rider for trip #ABC123 (driver: Driver) failed: the card was declined.",
+    );
+    expect(notice?.data?.kind).toBe("payment-failed");
   });
 });
 

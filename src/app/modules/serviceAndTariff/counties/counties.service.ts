@@ -111,12 +111,6 @@ const createCountiesIntoDB = async (payload: ICounty) => {
   }
 
   const prepared = prepareCountyPayload(payload) as ICounty;
-  if (!prepared.geofences?.length && !prepared.coversAreasGeoJSON) {
-    throw new ApiError(
-      StatusCodes.BAD_REQUEST,
-      "At least one geofence (JSON upload) is required",
-    );
-  }
 
   const result = await withGeofenceErrors(() => County.create(prepared));
   if (!result) {

@@ -6,7 +6,8 @@ export type IVehicle = {
   year: number;
   licensePlateNumber: string;
   vinNumber: string;
-  configurationType: "ambulatory_van" | "wheelchair_van" | "stretcher_van";
+  /** Free text typed by admin (older records hold e.g. "wheelchair_van"). */
+  configurationType: string;
   maxPassengers: number;
   odometer: number;
   nextServiceDate: Date;

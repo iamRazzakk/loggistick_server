@@ -3,6 +3,7 @@ import { checkValidID } from "../../../shared/checkValidID";
 import { WEEKDAYS } from "./booking.constant";
 import { BOOKING_STATUSES } from "./booking.constant";
 import { pickupAppointmentError } from "../appApi";
+import { MAX_SELECTED_ROUTE_MILES } from "./pricing/tripPricing";
 
 const TRIP_TYPES = ["one-way", "round-trip"] as const;
 
@@ -68,6 +69,14 @@ const bookingBodySchema = z.object({
   price: z.number().optional().default(0),
   countyId: checkValidID("Valid countyId is required").optional(),
   actualGpsMileage: z.number().min(0).optional(),
+  // Driving miles of the route picked on the booking map (staff only).
+  selectedRouteMiles: z
+    .object({
+      outbound: z.number().positive().max(MAX_SELECTED_ROUTE_MILES).optional(),
+      return: z.number().positive().max(MAX_SELECTED_ROUTE_MILES).optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 const bookingBodyRefine = (

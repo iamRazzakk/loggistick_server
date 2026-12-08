@@ -11,6 +11,40 @@ export type ZoneName = "inside" | "outside";
 
 export type MileageSource = "calculated_route" | "actual_gps" | "straight_line";
 
+/** Driving miles of the route picked on the booking map, per leg. */
+export type SelectedRouteMiles = {
+  outbound?: number | null;
+  return?: number | null;
+};
+
+/** Longest single leg accepted from the map. */
+export const MAX_SELECTED_ROUTE_MILES = 1000;
+
+/**
+ * Reads `selectedRouteMiles` from a request body. Anything that is not a
+ * positive number up to MAX_SELECTED_ROUTE_MILES is dropped.
+ */
+export const parseSelectedRouteMiles = (
+  value: unknown,
+): SelectedRouteMiles | undefined => {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const pick = (v: unknown) => {
+    if (v == null || v === "") return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 && n <= MAX_SELECTED_ROUTE_MILES
+      ? n
+      : undefined;
+  };
+  const outbound = pick(raw.outbound);
+  const ret = pick(raw.return);
+  if (outbound == null && ret == null) return undefined;
+  const result: SelectedRouteMiles = {};
+  if (outbound != null) result.outbound = outbound;
+  if (ret != null) result.return = ret;
+  return result;
+};
+
 export type MileageRounding = "none" | "nearest" | "up" | "down";
 
 /** Extra "Mileage rounding" row added from the dashboard ("Add rule"). */
@@ -225,6 +259,8 @@ export const selectBillingMileage = (input: {
   calculatedRouteMileage: number | null;
   actualGpsMileage: number | null;
   straightLineMileage: number;
+  /** Driving route the dispatcher picked on the booking map (miles). */
+  selectedRouteMileage?: number | null;
 }) => {
   if (
     input.source === "actual_gps" &&
@@ -237,8 +273,21 @@ export const selectBillingMileage = (input: {
       billingMileageSource: "actual_gps" as const,
     };
   }
+  // A route picked on the map is a real driving distance, so it wins over the
+  // server's own route lookup and over the straight-line fallback.
   if (
-    input.source === "calculated_route" &&
+    input.selectedRouteMileage != null &&
+    Number.isFinite(input.selectedRouteMileage) &&
+    input.selectedRouteMileage > 0
+  ) {
+    return {
+      billingMileage: input.selectedRouteMileage,
+      billingMileageSource: "selected_route" as const,
+    };
+  }
+  // "actual_gps" without GPS miles (booking time) also uses the driving route.
+  if (
+    (input.source === "calculated_route" || input.source === "actual_gps") &&
     input.calculatedRouteMileage != null &&
     Number.isFinite(input.calculatedRouteMileage)
   ) {
