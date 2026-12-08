@@ -31,6 +31,7 @@ import {
   STAFF,
 } from "./booking.constant";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
+import { TripActivityServices } from "../tripActivity";
 import { isDriverOnDuty } from "../driverduty";
 import { County } from "../serviceAndTariff";
 
@@ -506,6 +507,13 @@ export const updateBookingInDB = async (
     entityId: booking._id.toString(),
     description: `Updated booking ${booking._id.toString()}`,
     changes,
+  });
+  // Dashboard "Recent Activity": on the way / arrived / onboard / dropped off.
+  await TripActivityServices.recordTripActivity({
+    before: existing,
+    after: booking.toObject(),
+    isDriverArrival,
+    actor: user,
   });
   const actorId = user.id?.toString();
   const riderId = booking.userId?.toString();

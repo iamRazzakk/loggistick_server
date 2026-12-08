@@ -31,6 +31,7 @@ import { ContuctDispatcherRoutes } from "../modules/appApi/contuct/contuctDispat
 import { DriverDutyRoutes } from "../modules/driverduty/driverduty.route";
 import { DriverTrackingRoutes } from "../modules/drivertracking/drivertracking.route";
 import { SystemLogRoutes } from "../modules/systemLog/systemLog.route";
+import { TripActivityRoutes } from "../modules/tripActivity/tripActivity.route";
 
 const router = express.Router();
 
@@ -67,6 +68,7 @@ const apiRoutes = [
   { path: "/driver-duty", route: DriverDutyRoutes },
   { path: "/driver-tracking", route: DriverTrackingRoutes },
   { path: "/system-logs", route: SystemLogRoutes },
+  { path: "/trip-activities", route: TripActivityRoutes },
 ];
 
 apiRoutes.forEach((route) => router.use(route.path, route.route));
