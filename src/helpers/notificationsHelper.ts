@@ -95,6 +95,59 @@ export const notifyAdmins = async ({
   });
 };
 
+/** Socket event the admin dashboard listens to (in each admin's own room). */
+export const ADMIN_NOTIFICATION_EVENT = "admin:notification";
+
+/**
+ * Tell every active super admin: saved in each one's notification list (so
+ * the bell count and Notifications page show it) and sent live by socket
+ * (`admin:notification`) so an open dashboard shows it right away.
+ * Never throws: the caller's work is already done.
+ */
+export const notifyAllAdmins = async ({
+  sender,
+  text,
+  description,
+  referenceId,
+  screen = "booking",
+  data,
+}: Omit<NotifyAdminsInput, "type" | "sender"> & {
+  sender?: unknown;
+  /** Extra fields for the dashboard (e.g. bookingId, amount). */
+  data?: Record<string, unknown>;
+}) => {
+  try {
+    const admins = await User.find({
+      role: USER_ROLES.SUPER_ADMIN,
+      isBanned: { $ne: true },
+    })
+      .select("_id")
+      .lean();
+    for (const admin of admins) {
+      const notification = await Notification.create({
+        receiver: admin._id,
+        sender: sender ?? admin._id,
+        text,
+        description,
+        referenceId,
+        screen,
+        type: "admin",
+      });
+      emitToUsers(admin._id, ADMIN_NOTIFICATION_EVENT, {
+        _id: String(notification._id),
+        text,
+        description,
+        referenceId,
+        screen,
+        createdAt: (notification as { createdAt?: Date }).createdAt,
+        ...data,
+      });
+    }
+  } catch (error) {
+    logger.error(`Admin notification "${text}" failed: ${error}`);
+  }
+};
+
 type SendPushNotificationInput = {
   userIds: string | string[];
   title: string;

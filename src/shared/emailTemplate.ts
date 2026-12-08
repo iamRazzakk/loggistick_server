@@ -191,6 +191,59 @@ const driverCreated = (values: {
   return data;
 };
 
+// driver application approved
+const driverApproved = (values: { email: string; name: string }) => {
+  const data = {
+    to: values.email,
+    subject: `Your ${BRAND_NAME} driver account has been approved`,
+    html: `
+            <body style="font-family: Arial, sans-serif; background-color: #f9f9f9; margin: 50px; padding: 20px; color: #555;">
+                <div style="width: 100%; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #fff; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
+
+                    ${logoHtml}
+
+                    <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hey, ${values.name}!</h2>
+
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">Good news: your ${BRAND_NAME} driver application has been reviewed and <strong>approved</strong>.</p>
+
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 24px;">You can now log in to the ${BRAND_NAME} app with your email and password and start taking trips.</p>
+
+                    <p style="color: #999; font-size: 12px; text-align: center; margin-top: 30px;">If you did not apply to drive with ${BRAND_NAME}, please contact support.</p>
+                    ${footerHtml}
+
+                </div>
+            </body>
+        `,
+  };
+  return data;
+};
+
+// driver application rejected
+const driverRejected = (values: { email: string; name: string }) => {
+  const data = {
+    to: values.email,
+    subject: `Update on your ${BRAND_NAME} driver application`,
+    html: `
+            <body style="font-family: Arial, sans-serif; background-color: #f9f9f9; margin: 50px; padding: 20px; color: #555;">
+                <div style="width: 100%; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #fff; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
+
+                    ${logoHtml}
+
+                    <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hey, ${values.name}!</h2>
+
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">Thank you for applying to drive with ${BRAND_NAME}. After reviewing your application, we are unable to approve it at this time.</p>
+
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 24px;">If you have questions or would like to know more, please contact our support team.</p>
+
+                    ${footerHtml}
+
+                </div>
+            </body>
+        `,
+  };
+  return data;
+};
+
 // report assigned email template
 const reportAssigned = (values: {
   email: string;
@@ -362,5 +415,7 @@ export const emailTemplate = {
   userCredentials: withEscapedHtml(userCredentials),
   dispatcherCreated: withEscapedHtml(dispatcherCreated),
   driverCreated: withEscapedHtml(driverCreated),
+  driverApproved: withEscapedHtml(driverApproved),
+  driverRejected: withEscapedHtml(driverRejected),
   reportAssigned: withEscapedHtml(reportAssigned),
 };

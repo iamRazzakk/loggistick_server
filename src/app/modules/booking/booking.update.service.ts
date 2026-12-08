@@ -15,11 +15,10 @@ import {
   fareAfterChargeOutcome,
 } from "./pricing/fareAdjustments";
 import { getTripPrice } from "./pricing/tripQuote";
-import {
-  sendNotifications,
-  sendPushNotification,
-} from "../../../helpers/notificationsHelper";
+import { sendPushNotification } from "../../../helpers/notificationsHelper";
+import { errorLogger } from "../../../shared/logger";
 import { emitBookingStatus } from "./booking.events";
+import { notifyDriverRemoved } from "./booking.assignNotify";
 import {
   Audience,
   buildTripContext,
@@ -318,7 +317,11 @@ export const updateBookingInDB = async (
     // Settled right away (saved card / nothing owed): tell both apps live.
     // A Stripe page payment is announced later by finalizePassengerCopay.
     if (payment.booking.paymentStatus === "paid") {
-      emitBookingStatus(payment.booking as never, undefined, user.id?.toString());
+      await emitBookingStatus(
+        payment.booking as never,
+        undefined,
+        user.id?.toString(),
+      );
     }
     const paymentBooking = payment.booking as unknown as Record<
       string,
@@ -535,44 +538,25 @@ export const updateBookingInDB = async (
     statusChanged
       ? tripStatusCopy(statusKey, audience, ctx)
       : tripDetailsUpdatedCopy(audience, ctx);
-  const riderCopy = copyFor("rider");
+  // A new driver on the trip: both get "assigned" wording (with the new
+  // driver's name for the rider), even when the status stays "assigned".
+  const riderCopy =
+    driverChanged && !statusChanged
+      ? tripStatusCopy("assigned", "rider", ctx)
+      : copyFor("rider");
   const driverCopy =
     driverChanged && !statusChanged
       ? tripStatusCopy("assigned", "driver", ctx)
       : copyFor("driver");
 
-  // Live update for the rider's and driver's apps.
+  // Live update for the rider's and driver's apps, also saved in their
+  // notification lists (see emitBookingStatus).
   if (statusChanged || paymentChanged || driverChanged) {
-    emitBookingStatus(
+    await emitBookingStatus(
       booking.toObject(),
       { rider: riderCopy, driver: driverCopy },
       actorId,
     );
-  }
-
-  // Rider's in-app notification list (also sent live by socket):
-  // approved / rejected, driver assigned, arrived and pickup.
-  const approvalStatus = statusKey === "approved" || statusKey === "rejected";
-  if (
-    statusChanged &&
-    riderId !== actorId &&
-    (approvalStatus ||
-      (driverId &&
-        ["assigned", "confirmed", "trip-started"].includes(statusKey)))
-  ) {
-    try {
-      await sendNotifications({
-        text: riderCopy.title,
-        description: riderCopy.body,
-        sender: booking.driverId ?? user.id,
-        receiver: booking.userId,
-        referenceId: booking._id.toString(),
-        screen: "booking",
-        type: "user",
-      });
-    } catch (error) {
-      // The trip is updated; a failed notification must not fail the request.
-    }
   }
 
   const pushData = {
@@ -581,21 +565,33 @@ export const updateBookingInDB = async (
     bookingStatus: booking.bookingStatus,
   };
   // Push rules (other changes go only to the in-app list / live socket):
-  //  - rider: only when the driver has arrived at the pickup (sent by the driver)
-  //  - driver: only when staff assign them a trip (new or reassigned)
+  //  - rider: when the driver has arrived at the pickup (sent by the driver),
+  //    and when staff assign them a driver (new or reassigned)
+  //  - driver: when staff assign them a trip (new or reassigned)
+  const push = async (userId: string, copy: { title: string; body: string }) => {
+    try {
+      await sendPushNotification({ userIds: userId, ...copy, data: pushData });
+    } catch (error) {
+      // The trip is updated; a failed push must not fail the request.
+      errorLogger.error(`Trip push failed for ${booking._id}`, error);
+    }
+  };
   if (isDriverArrival && riderId && riderId !== actorId) {
-    await sendPushNotification({
-      userIds: riderId,
-      ...tripStatusCopy("confirmed", "rider", ctx),
-      data: pushData,
-    });
+    await push(riderId, tripStatusCopy("confirmed", "rider", ctx));
   }
   if (driverChanged && driverId && driverId !== actorId) {
-    await sendPushNotification({
-      userIds: driverId,
-      ...tripStatusCopy("assigned", "driver", ctx),
-      data: pushData,
-    });
+    await push(driverId, tripStatusCopy("assigned", "driver", ctx));
+    if (riderId && riderId !== actorId) {
+      await push(riderId, tripStatusCopy("assigned", "rider", ctx));
+    }
+  }
+  // The driver who was taken off the trip (reassigned or unassigned).
+  if (
+    previousDriverId &&
+    previousDriverId !== driverId &&
+    previousDriverId !== actorId
+  ) {
+    await notifyDriverRemoved(booking, previousDriverId, actorId, ctx);
   }
   return presentBookingForViewer(booking.toObject(), user.role);
 };

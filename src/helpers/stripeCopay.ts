@@ -12,9 +12,9 @@ import {
 import { Payment } from "../app/modules/payment";
 import {
   emitToUsers,
+  notifyAllAdmins,
   sendNotifications,
 } from "./notificationsHelper";
-import { USER_ROLES } from "../enums/user";
 import { logger } from "../shared/logger";
 
 export const COPAY_CHARGE = "passenger-copay";
@@ -160,6 +160,50 @@ const upsertPaymentRow = async (
   );
 };
 
+/**
+ * One plain sentence to every admin (dashboard socket + bell list) when a
+ * passenger payment goes through or fails, e.g.
+ *   "Payment of $12.50 received from Jane Doe for trip #ABC123 (driver: John Smith)."
+ *   "Payment of $12.50 from Jane Doe for trip #ABC123 failed: the card was declined."
+ * Never throws.
+ */
+export const notifyAdminsAboutPayment = async (params: {
+  bookingId: string;
+  paid: boolean;
+  amount?: number | null;
+  /** Why it failed (plain words); only for paid: false. */
+  reason?: string;
+  txnNumber?: string;
+}) => {
+  try {
+    if (!isObjectIdString(params.bookingId)) return;
+    const booking = await Booking.findById(params.bookingId)
+      .select("userId driverId serviceDate pickupTime passengerCoPay")
+      .lean();
+    if (!booking) return;
+    const ctx = await buildTripContext(booking, { amount: params.amount });
+    const amount = ctx.amount ? `Payment of ${ctx.amount}` : "Payment";
+    const rider = ctx.riderName || "the rider";
+    const driver = ctx.driverName ? ` (driver: ${ctx.driverName})` : "";
+    const text = params.paid
+      ? `${amount} received from ${rider} for trip #${ctx.tripNo}${driver}.`
+      : `${amount} from ${rider} for trip #${ctx.tripNo}${driver} failed${params.reason ? `: ${params.reason}` : ""}.`;
+    await notifyAllAdmins({
+      sender: booking.userId,
+      text,
+      referenceId: params.bookingId,
+      data: {
+        kind: params.paid ? "payment-paid" : "payment-failed",
+        bookingId: params.bookingId,
+        amount: params.amount ?? null,
+        ...(params.txnNumber ? { txnNumber: params.txnNumber } : {}),
+      },
+    });
+  } catch (error) {
+    logger.error(`Admin payment notice failed for ${params.bookingId}: ${error}`);
+  }
+};
+
 export const finalizePassengerCopay = async (params: {
   bookingId: string;
   txnNumber: string;
@@ -218,30 +262,22 @@ export const finalizePassengerCopay = async (params: {
   const riderCopy = copayPaidCopy("rider", ctx);
   const driverCopy = copayPaidCopy("driver", ctx);
 
-  // Live update for the rider's and driver's apps (paid, maybe completed).
-  emitBookingStatus(booking.toObject(), {
+  // Live update for the rider's and driver's apps (paid, maybe completed),
+  // also saved in both notification lists. No push here: the paid status
+  // shows in-app (list + socket).
+  await emitBookingStatus(booking.toObject(), {
     rider: riderCopy,
     driver: driverCopy,
   });
 
-  // Only the sender id is needed: one admin, not every SUPER_ADMIN document.
-  const admin = await User.findOne({ role: USER_ROLES.SUPER_ADMIN })
-    .select("_id")
-    .lean();
-
-  // No push here: riders get a push only when the driver arrives, drivers
-  // only on a new assignment. The paid status shows in-app (list + socket).
-  await Promise.all([
-    sendNotifications({
-      text: riderCopy.title,
-      description: riderCopy.body,
-      sender: admin?._id,
-      receiver: booking.userId,
-      referenceId: String(booking._id),
-      screen: "booking",
-      type: "admin",
-    }),
-  ]);
+  // Admins see every collected co-pay live (dashboard socket + bell list).
+  // Runs once per trip: the update above only matches an unpaid booking.
+  await notifyAdminsAboutPayment({
+    bookingId: String(booking._id),
+    paid: true,
+    amount: params.amountPaid,
+    txnNumber: params.txnNumber,
+  });
 
   return booking;
 };
@@ -278,7 +314,18 @@ export const chargeSavedCard = async (params: {
       },
     );
 
-    if (intent.status !== "succeeded") return null;
+    if (intent.status !== "succeeded") {
+      await notifyAdminsAboutPayment({
+        bookingId: params.bookingId,
+        paid: false,
+        amount: params.amount,
+        reason:
+          intent.status === "requires_action"
+            ? "the card needs the rider's confirmation"
+            : `the card charge did not complete (${intent.status})`,
+      });
+      return null;
+    }
 
     const booking = await finalizePassengerCopay({
       bookingId: params.bookingId,
@@ -299,6 +346,19 @@ export const chargeSavedCard = async (params: {
         { $unset: { stripeDefaultPaymentMethodId: 1 } },
       );
     }
+    await notifyAdminsAboutPayment({
+      bookingId: params.bookingId,
+      paid: false,
+      amount: params.amount,
+      reason:
+        error.code === "card_declined"
+          ? "the card was declined"
+          : error.code === "authentication_required"
+            ? "the card needs the rider's confirmation"
+            : error.code === "resource_missing"
+              ? "the saved card no longer exists"
+              : `the card charge failed (${error.code ?? error.type})`,
+    });
     return null;
   }
 };

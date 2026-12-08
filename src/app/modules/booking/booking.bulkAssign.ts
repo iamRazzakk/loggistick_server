@@ -9,6 +9,8 @@ import { countyIdsFromQuery } from "./booking.query";
 import { sendPushNotification } from "../../../helpers/notificationsHelper";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
+import { emitBookingStatus } from "./booking.events";
+import { errorLogger } from "../../../shared/logger";
 
 export type BulkAssignPayload = {
   bookingIds?: string[];
@@ -27,7 +29,8 @@ export type BulkAssignResult = {
 /**
  * Randomly assign on-duty drivers to unassigned, approved bookings.
  * Drivers are shuffled and handed one booking at a time (round-robin), so the
- * load is spread evenly. Each driver gets a push for every trip they receive.
+ * load is spread evenly. Each driver (and the trip's rider) gets a push for
+ * every trip assigned.
  */
 const shuffle = <T>(list: T[]): T[] => {
   const out = [...list];
@@ -48,6 +51,7 @@ export const bulkAssignDrivers = async (
   user: JwtPayload,
   payload: BulkAssignPayload,
 ): Promise<BulkAssignResult> => {
+  const actorId = user.id?.toString();
   // 1. On-duty drivers (User.isOnDuty is synced from duty sessions; re-check cache).
   const driverFilter: Record<string, unknown> = {
     role: USER_ROLES.DRIVER,
@@ -141,12 +145,32 @@ export const bulkAssignDrivers = async (
       referenceId: bookingId,
       bookingStatus: "assigned",
     };
-    // Push goes only to the assigned driver (riders get a push only on arrival).
-    await sendPushNotification({
-      userIds: driverId,
-      ...tripStatusCopy("assigned", "driver", ctx),
-      data: pushData,
-    });
+    const driverCopy = tripStatusCopy("assigned", "driver", ctx);
+    const riderCopy = tripStatusCopy("assigned", "rider", ctx);
+    // Live update for the driver's and rider's apps, also saved in both
+    // notification lists (same as a single assign).
+    await emitBookingStatus(
+      updated,
+      { rider: riderCopy, driver: driverCopy },
+      actorId,
+    );
+    // Push to the assigned driver and to the rider ("Driver assigned").
+    const pushes: [unknown, { title: string; body: string }][] = [
+      [driverId, driverCopy],
+      [updated.userId, riderCopy],
+    ];
+    for (const [userId, copy] of pushes) {
+      if (!userId) continue;
+      try {
+        await sendPushNotification({
+          userIds: String(userId),
+          ...copy,
+          data: pushData,
+        });
+      } catch (error) {
+        errorLogger.error(`Bulk assign push failed for ${bookingId}`, error);
+      }
+    }
   }
 
   return {
