@@ -260,14 +260,13 @@ export const finalizePassengerCopay = async (params: {
     amount: params.amountPaid,
   });
   const riderCopy = copayPaidCopy("rider", ctx);
-  const driverCopy = copayPaidCopy("driver", ctx);
 
-  // Live update for the rider's and driver's apps (paid, maybe completed),
-  // also saved in both notification lists. No push here: the paid status
-  // shows in-app (list + socket).
+  // Live update for the rider's and driver's apps (paid, maybe completed).
+  // Saved in the rider's notification list only: the driver gets no payment
+  // notice (only admins, below), just the live status event.
   await emitBookingStatus(booking.toObject(), {
     rider: riderCopy,
-    driver: driverCopy,
+    driver: null,
   });
 
   // Admins see every collected co-pay live (dashboard socket + bell list).
