@@ -81,8 +81,11 @@ export const bookingStatusCopy = (status?: string) =>
   };
 
 type Copy = { title: string; body: string };
-/** One text for both, or each its own (rider / driver). */
-export type BookingStatusCopy = Copy | { rider: Copy; driver: Copy };
+/**
+ * One text for both, or each its own (rider / driver). `driver: null`: the
+ * driver still gets the live status event, but no list entry / push.
+ */
+export type BookingStatusCopy = Copy | { rider: Copy; driver: Copy | null };
 
 /** Notification sender/receiver are ObjectIds; anything else is skipped. */
 const toObjectId = (id: unknown) => {
@@ -116,7 +119,11 @@ export const emitBookingStatus = async (
   const forDriver = "driver" in copy ? copy.driver : copy;
   const payload = (c: Copy): BookingStatusEvent => ({ ...base, ...c });
   emitToUsers(booking.userId, BOOKING_STATUS_EVENT, payload(forRider));
-  emitToUsers(booking.driverId, BOOKING_STATUS_EVENT, payload(forDriver));
+  emitToUsers(
+    booking.driverId,
+    BOOKING_STATUS_EVENT,
+    payload(forDriver ?? bookingStatusCopy(booking.bookingStatus)),
+  );
 
   const riderId = toObjectId(booking.userId);
   const driverId = toObjectId(booking.driverId);
@@ -139,6 +146,6 @@ export const emitBookingStatus = async (
   };
   await Promise.all([
     save(riderId, forRider, driverId),
-    save(driverId, forDriver, riderId),
+    forDriver ? save(driverId, forDriver, riderId) : Promise.resolve(),
   ]);
 };
