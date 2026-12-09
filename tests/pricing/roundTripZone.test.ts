@@ -17,6 +17,7 @@ const COUNTY_ID = "64b7f0c2a1b2c3d4e5f60718";
 const county = {
   _id: COUNTY_ID,
   isActive: true,
+  geofences: [{ name: "Home", isActive: true, geometry: { type: "Polygon", coordinates: [[[90.2, 23.6], [90.6, 23.6], [90.6, 24.0], [90.2, 24.0], [90.2, 23.6]]] } }],
   priceMethod: "per_mile",
   mileageSource: "straight_line",
   mileageRounding: "none",
@@ -39,6 +40,10 @@ jest.mock("../../src/app/modules/serviceAndTariff/counties/counties.model", () =
       insideHome(pointFromFilter(filter)) ? { _id: COUNTY_ID } : null,
     ),
   },
+}));
+// Route = straight line through the points (no Google key in tests).
+jest.mock("../../src/app/modules/booking/pricing/routeLine", () => ({
+  getDrivingRouteLine: jest.fn(async (points: [number, number][]) => points),
 }));
 jest.mock("../../src/app/modules/user/user.model", () => ({ User: {} }));
 jest.mock("../../src/app/modules/booking/booking.model", () => ({ Booking: {} }));

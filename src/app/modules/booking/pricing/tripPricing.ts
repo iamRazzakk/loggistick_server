@@ -87,6 +87,8 @@ export type RateCard = {
 export type PricedLeg = {
   leg: "outbound" | "return";
   zone: ZoneName;
+  /** Metres of the driving route outside the service-area fences. */
+  outsideRouteMeters?: number;
   billingClass?: string;
   priceMethod: PriceMethod;
   straightLineMileage: number;

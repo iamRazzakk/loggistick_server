@@ -5,7 +5,9 @@ import { County, countyPointGeoFilter, ICounty } from "../serviceAndTariff";
 import { User } from "../user";
 import { Booking } from "./booking.model";
 import { clockToMinutes } from "../appApi";
-import { classifyZone, isCountyEffective, ZoneName } from "./pricing/tripPricing";
+import { isCountyEffective, ZoneName } from "./pricing/tripPricing";
+import { resolveLegZone } from "./pricing/tripZone";
+import { businessDateTimeToInstant, businessToday } from "../../../util/businessTime";
 
 type LngLat = [number, number];
 
@@ -33,7 +35,7 @@ export type ContractRuleContext = {
 
 const serviceDayOf = (serviceDate?: string) => {
   if (serviceDate && /^\d{4}-\d{2}-\d{2}$/.test(serviceDate)) return serviceDate;
-  return new Date().toISOString().slice(0, 10);
+  return businessToday();
 };
 
 const loadCounty = async (input: ContractRuleInput) => {
@@ -85,17 +87,16 @@ const loadCounty = async (input: ContractRuleInput) => {
   return county;
 };
 
-const pointInsideCounty = async (
-  countyId: Types.ObjectId,
-  point: LngLat,
-) =>
-  Boolean(
-    await County.exists({
-      _id: countyId,
-      isActive: true,
-      ...countyPointGeoFilter(point),
-    }),
-  );
+/** 0.5 → "30 minutes", 1 → "1 hour", 1.5 → "1 hour 30 minutes". */
+const formatLeadTime = (hours: number) => {
+  const total = Math.round(hours * 60);
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  const parts: string[] = [];
+  if (h) parts.push(`${h} hour${h === 1 ? "" : "s"}`);
+  if (m) parts.push(`${m} minute${m === 1 ? "" : "s"}`);
+  return parts.join(" ") || "0 minutes";
+};
 
 const monthRange = (serviceDay: string) => {
   const [y, m] = serviceDay.split("-").map(Number);
@@ -118,13 +119,14 @@ export const evaluateContractRules = async (
   violations: string[];
 }> => {
   const county = await loadCounty(input);
-  const pickupInside = await pointInsideCounty(county._id, input.pickup);
-  const dropoffInside = await pointInsideCounty(county._id, input.dropoff);
-  const stopInside = input.stop
-    ? await pointInsideCounty(county._id, input.stop)
-    : true;
-  // Same rule as pricing: any point outside the area makes the trip "outside".
-  const zone = classifyZone(pickupInside && stopInside, dropoffInside);
+  // Same rule as pricing: inside only when the whole driving route
+  // (pickup → stop → dropoff) stays inside the funding source's fences.
+  const { zone } = await resolveLegZone(
+    county,
+    input.stop
+      ? [input.pickup, input.stop, input.dropoff]
+      : [input.pickup, input.dropoff],
+  );
   const violations: string[] = [];
 
   const eligibility = county.eligibility ?? {};
@@ -202,12 +204,14 @@ export const evaluateContractRules = async (
       : program.advanceBookingHoursOutside ?? 0;
   if (advanceHours > 0 && input.serviceDate && input.pickupTime) {
     const minutes = clockToMinutes(input.pickupTime);
-    const dayMs = Date.parse(`${input.serviceDate}T00:00`);
-    if (minutes != null && Number.isFinite(dayMs)) {
-      const hoursBefore = (dayMs + minutes * 60_000 - Date.now()) / 3_600_000;
+    // Pickup is wall-clock time in the business time zone, not the server's.
+    const pickupAt =
+      minutes == null ? null : businessDateTimeToInstant(input.serviceDate, minutes);
+    if (pickupAt != null) {
+      const hoursBefore = (pickupAt - Date.now()) / 3_600_000;
       if (hoursBefore < advanceHours) {
         violations.push(
-          `Trips ${zone} the service area must be booked at least ${advanceHours} hour${advanceHours === 1 ? "" : "s"} before pickup.`,
+          `Trips ${zone} the service area must be booked at least ${formatLeadTime(advanceHours)} before pickup.`,
         );
       }
     }

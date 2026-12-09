@@ -16,6 +16,7 @@ const county = {
   _id: COUNTY_ID,
   name: "Chesterfield",
   isActive: true,
+  geofences: [{ name: "Home", isActive: true, geometry: { type: "Polygon", coordinates: [[[-77.8, 37.2], [-77.4, 37.2], [-77.4, 37.6], [-77.8, 37.6], [-77.8, 37.2]]] } }],
   eligibility: {},
   programRules: {
     extraStopsAllowed: false,
@@ -36,6 +37,10 @@ jest.mock("../../src/app/modules/serviceAndTariff/counties/counties.model", () =
       insideHome(pointFromFilter(filter)) ? { _id: COUNTY_ID } : null,
     ),
   },
+}));
+// Route = straight line through the points (no Google key in tests).
+jest.mock("../../src/app/modules/booking/pricing/routeLine", () => ({
+  getDrivingRouteLine: jest.fn(async (points: [number, number][]) => points),
 }));
 jest.mock("../../src/app/modules/user/user.model", () => ({ User: {} }));
 jest.mock("../../src/app/modules/booking/booking.model", () => ({ Booking: {} }));

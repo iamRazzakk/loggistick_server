@@ -2,6 +2,7 @@ import { StatusCodes } from "http-status-codes";
 import { Types } from "mongoose";
 import ApiError from "../../../../errors/ApiErrors";
 import { County, countyPointGeoFilter, ICounty } from "../../serviceAndTariff";
+import { businessToday } from "../../../../util/businessTime";
 import { User } from "../../user";
 import { isCountyEffective } from "./tripPricing";
 import { LngLat } from "./tripDistance";
@@ -11,7 +12,7 @@ export type PricingCounty = { _id: Types.ObjectId } & ICounty;
 const serviceDayOf = (serviceDate?: string) => {
   if (serviceDate && /^\d{4}-\d{2}-\d{2}$/.test(serviceDate))
     return serviceDate;
-  return new Date().toISOString().slice(0, 10);
+  return businessToday();
 };
 
 const effectiveFilter = (serviceDay: string) => ({
@@ -93,10 +94,3 @@ export const resolvePickupCounty = async (input: {
 
   return findCountyForPoint(input.pickup, serviceDay);
 };
-
-export const countyCoversPoint = (countyId: Types.ObjectId, point: LngLat) =>
-  County.exists({
-    _id: countyId,
-    isActive: true,
-    ...countyPointGeoFilter(point),
-  });

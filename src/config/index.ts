@@ -58,6 +58,8 @@ export default {
   googleMapApi: {
     apiKey: process.env.GOOGLE_MAPS_API_KEY!,
   },
+  /** IANA zone of service dates and pickup times (wall clock of the riders). */
+  businessTimeZone: process.env.BUSINESS_TIME_ZONE || "America/New_York",
   firebase: {
     projectId: process.env.FIREBASE_PROJECT_ID,
     clientEmail: process.env.FIREBASE_CLIENT_EMAIL,

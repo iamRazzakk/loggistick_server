@@ -3,12 +3,12 @@ import { Types } from "mongoose";
 import ApiError from "../../../../errors/ApiErrors";
 import { isRiderFullyCovered } from "../../funding_sources";
 import { ICounty } from "../../serviceAndTariff";
-import { countyCoversPoint, resolvePickupCounty } from "./pricingCounty";
+import { resolvePickupCounty } from "./pricingCounty";
+import { resolveLegZone } from "./tripZone";
 import { billingClassFor, rateCardFor } from "./rateCard";
 import { isLngLat, LngLat, measurePath } from "./tripDistance";
 import {
   ChargeOutcome,
-  classifyZone,
   MileageSource,
   PricedLeg,
   priceFundingSourceCharge,
@@ -81,21 +81,17 @@ export const getTripPrice = async (input: {
     );
   }
 
-  const pickupInside = Boolean(
-    await countyCoversPoint(pickupCounty._id, input.pickup),
-  );
-  const dropoffInside = Boolean(
-    await countyCoversPoint(pickupCounty._id, input.dropoff),
-  );
-  // A stop outside the service area makes the outbound leg "outside" even when
-  // pickup and dropoff are both inside (you still travelled out of the area).
-  const stopInside = input.stop
-    ? Boolean(await countyCoversPoint(pickupCounty._id, input.stop))
-    : true;
-  const outboundZone = classifyZone(pickupInside && stopInside, dropoffInside);
-  // Return leg runs dropoff → pickup (no stop). Inside only when BOTH ends are
-  // inside, so Inside → Outside → back is "outside" on both legs.
-  const returnZone = classifyZone(dropoffInside, pickupInside);
+  // Inside only when the whole driving route stays inside the funding
+  // source's fences (stops included); see tripZone.ts.
+  const outboundPoints: LngLat[] = input.stop
+    ? [input.pickup, input.stop, input.dropoff]
+    : [input.pickup, input.dropoff];
+  const returnPoints: LngLat[] = [input.dropoff, input.pickup];
+  const outboundZone = await resolveLegZone(pickupCounty, outboundPoints);
+  const returnZone =
+    input.tripType === "round-trip"
+      ? await resolveLegZone(pickupCounty, returnPoints)
+      : null;
   const billingClass = billingClassFor(
     pickupCounty,
     input.mobilityRequirements,
@@ -117,25 +113,26 @@ export const getTripPrice = async (input: {
   const paths: {
     leg: PricedLeg["leg"];
     zone: ZoneName;
+    outsideRouteMeters: number;
     points: LngLat[];
     gps: number | null;
     selected: number | null;
   }[] = [
     {
       leg: "outbound",
-      zone: outboundZone,
-      points: input.stop
-        ? [input.pickup, input.stop, input.dropoff]
-        : [input.pickup, input.dropoff],
+      zone: outboundZone.zone,
+      outsideRouteMeters: outboundZone.outsideMeters,
+      points: outboundPoints,
       gps: input.tripType === "round-trip" ? null : gps,
       selected: input.selectedRouteMiles?.outbound ?? null,
     },
   ];
-  if (input.tripType === "round-trip") {
+  if (returnZone) {
     paths.push({
       leg: "return",
-      zone: returnZone,
-      points: [input.dropoff, input.pickup],
+      zone: returnZone.zone,
+      outsideRouteMeters: returnZone.outsideMeters,
+      points: returnPoints,
       gps: null,
       selected: input.selectedRouteMiles?.return ?? null,
     });
@@ -181,6 +178,7 @@ export const getTripPrice = async (input: {
     legs.push({
       leg: path.leg,
       zone: path.zone,
+      outsideRouteMeters: path.outsideRouteMeters,
       billingClass,
       priceMethod: card.priceMethod,
       straightLineMileage: Number(measured.straightLineMileage.toFixed(4)),
@@ -227,7 +225,7 @@ export const getTripPrice = async (input: {
     zoneCoPay: passengerCoPay,
     priceMethod: legs[0]?.priceMethod,
     countyId: pickupCounty._id,
-    zone: outboundZone,
+    zone: outboundZone.zone,
     legs,
     calculatedRouteMileage,
     actualGpsMileage: gps,

@@ -30,6 +30,10 @@ jest.mock("../../src/app/modules/serviceAndTariff/counties/counties.model", () =
     ),
   },
 }));
+// Route = straight line through the points (no Google key in tests).
+jest.mock("../../src/app/modules/booking/pricing/routeLine", () => ({
+  getDrivingRouteLine: jest.fn(async (points: [number, number][]) => points),
+}));
 jest.mock("../../src/app/modules/user/user.model", () => ({ User: {} }));
 jest.mock("../../src/app/modules/booking/booking.model", () => ({ Booking: {} }));
 jest.mock("../../src/config/stripe", () => ({}));
@@ -50,6 +54,7 @@ const buildCounty = (rules: IPricingRule[], opts: { mapMobility?: boolean } = {}
   const c: any = {
     _id: COUNTY_ID,
     isActive: true,
+    geofences: [{ name: "Home", isActive: true, geometry: { type: "Polygon", coordinates: [[[-77.8, 37.2], [-77.4, 37.2], [-77.4, 37.5], [-77.8, 37.5], [-77.8, 37.2]]] } }],
     mileageSource: "straight_line",
     mileageRounding: "none",
     mileagePrecision: 2,
