@@ -1,4 +1,5 @@
 import config from "../../../../config";
+import { errorLogger } from "../../../../shared/logger";
 import type { LngLat } from "./tripDistance";
 
 /**
@@ -36,6 +37,17 @@ export const decodePolyline = (encoded: string, precision = 5): LngLat[] => {
   }
   return points;
 };
+
+/**
+ * Why Google gave no route, for the server log. Never logs the key or a URL
+ * that carries it. Timeouts show as "AbortError".
+ */
+const logRouteFailure = (api: string, reason: string) => {
+  errorLogger.error(`Google ${api}: no driving route (${reason})`);
+};
+
+const failureReason = (error: unknown) =>
+  error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 
 const withTimeout = async <T>(run: (signal: AbortSignal) => Promise<T>) => {
   const controller = new AbortController();
@@ -76,13 +88,23 @@ const routesApiLine = async (points: LngLat[], key: string) => {
       );
       const body = (await response.json()) as {
         routes?: { polyline?: { encodedPolyline?: string } }[];
+        error?: { status?: string; message?: string };
       };
       const encoded = body.routes?.[0]?.polyline?.encodedPolyline;
-      if (!encoded) return null;
+      if (!encoded) {
+        logRouteFailure(
+          "Routes API",
+          body.error
+            ? `HTTP ${response.status} ${body.error.status ?? ""}: ${body.error.message ?? ""}`
+            : `HTTP ${response.status}, no route returned`,
+        );
+        return null;
+      }
       const line = decodePolyline(encoded);
       return line.length >= 2 ? line : null;
     });
-  } catch {
+  } catch (error) {
+    logRouteFailure("Routes API", failureReason(error));
     return null;
   }
 };
@@ -104,9 +126,16 @@ const directionsApiLine = async (points: LngLat[], key: string) => {
       const response = await fetch(url, { signal });
       const body = (await response.json()) as {
         status?: string;
+        error_message?: string;
         routes?: { legs?: { steps?: { polyline?: { points?: string } }[] }[] }[];
       };
-      if (body.status !== "OK") return null;
+      if (body.status !== "OK") {
+        logRouteFailure(
+          "Directions API",
+          `HTTP ${response.status} ${body.status ?? ""}${body.error_message ? `: ${body.error_message}` : ""}`,
+        );
+        return null;
+      }
       const line: LngLat[] = [];
       for (const leg of body.routes?.[0]?.legs ?? []) {
         for (const step of leg.steps ?? []) {
@@ -115,7 +144,8 @@ const directionsApiLine = async (points: LngLat[], key: string) => {
       }
       return line.length >= 2 ? line : null;
     });
-  } catch {
+  } catch (error) {
+    logRouteFailure("Directions API", failureReason(error));
     return null;
   }
 };
@@ -129,7 +159,11 @@ const cache = new Map<string, { at: number; line: LngLat[] }>();
  */
 export const getDrivingRouteLine = async (points: LngLat[]): Promise<LngLat[] | null> => {
   const key = config.googleMapApi?.apiKey;
-  if (!key || points.length < 2) return null;
+  if (!key) {
+    logRouteFailure("Routes/Directions", "GOOGLE_MAPS_API_KEY is not set on the server");
+    return null;
+  }
+  if (points.length < 2) return null;
   const cacheKey = points.map((p) => `${p[0].toFixed(6)},${p[1].toFixed(6)}`).join(";");
   const hit = cache.get(cacheKey);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.line;
