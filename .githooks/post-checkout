@@ -1,0 +1,11 @@
+#!/bin/sh
+# Malware guard: runs after switching branches. Git cannot refuse a checkout,
+# so this warns loudly: go back before opening, building or running anything.
+. "$(git rev-parse --git-common-dir)/malware-guard/hooks/_guard.sh"
+[ "$3" = "1" ] || exit 0   # file checkouts: skip
+if ! scan; then
+  echo "" >&2
+  echo "!!!! post-checkout: this branch FAILED the malware guard." >&2
+  echo "!!!! Do NOT build, run or open tasks. Switch back now:  git checkout -" >&2
+fi
+exit 0

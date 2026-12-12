@@ -1,12 +1,12 @@
 #!/bin/sh
 # Malware guard: scan every NEW commit being pushed (catches a commit that
 # was rewritten after pre-commit ran, which is what the injected malware did).
-# Commits already on the remote are skipped: this push does not introduce them.
+. "$(git rev-parse --git-common-dir)/malware-guard/hooks/_guard.sh"
 zero=0000000000000000000000000000000000000000
 while read local_ref local_sha remote_ref remote_sha; do
   [ "$local_sha" = "$zero" ] && continue   # branch delete
   for c in $(git rev-list "$local_sha" --not --remotes); do
-    node scripts/security/scan-malware.cjs --ref "$c" || {
+    scan --ref "$c" || {
       echo "pre-push: commit $c failed the malware guard — push blocked." >&2
       exit 1
     }

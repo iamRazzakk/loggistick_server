@@ -35,8 +35,13 @@ jobs:
 
             cd /var/www/loggis/backend
 
-            git config core.hooksPath .githooks
-            git pull origin main
+            # Scan BEFORE the new code touches the server, with the scanner that
+            # is already deployed (the incoming code cannot switch it off).
+            # Fast-forward only: a force-pushed main is refused.
+            git -c core.hooksPath=/dev/null fetch origin main
+            node scripts/security/scan-malware.cjs --ref FETCH_HEAD || { echo "DEPLOY STOPPED: malware guard failed"; exit 1; }
+            git merge-base --is-ancestor HEAD FETCH_HEAD || { echo "DEPLOY STOPPED: origin/main was force-pushed (history rewritten)"; exit 1; }
+            git -c core.hooksPath=/dev/null merge --ff-only FETCH_HEAD || exit 1
             node scripts/security/scan-malware.cjs || exit 1
             npm ci
             npm run build

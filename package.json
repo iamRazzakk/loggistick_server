@@ -16,7 +16,7 @@
     "bench": "node bench/src/ask.js",
     "bench:booking": "node bench/src/booking.js",
     "redis:clear": "docker exec loggistick-redis redis-cli FLUSHDB",
-    "prepare": "git config core.hooksPath .githooks || exit 0"
+    "prepare": "node scripts/security/install-guard.cjs || exit 0"
   },
   "author": "Abdur Razzak",
   "license": "ISC",
