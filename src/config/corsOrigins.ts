@@ -9,12 +9,8 @@ import "./index";
  * added, so they work even when CORS_ORIGINS lists other sites.
  * Empty list = any origin, without cookies.
  */
-// dashboard.logissllc.com is the new dashboard address (2026-12-14); admin.
-// stays until the old address is switched off.
-const PRODUCTION_ORIGINS = [
-  "https://dashboard.logissllc.com",
-  "https://admin.logissllc.com",
-];
+// The dashboard moved from admin.logissllc.com (switched off 2026-12-14).
+const PRODUCTION_ORIGINS = ["https://dashboard.logissllc.com"];
 
 const DEV_TUNNEL_ORIGINS = [
   "https://n4xq5rvf-6001.inc1.devtunnels.ms",
