@@ -62,7 +62,7 @@ describe("trip reason zone permissions", () => {
     const r = await check("Personal", HOME_A, AWAY);
     expect(r.zone).toBe("outside");
     expect(r.violations).toEqual([
-      'Trip reason "Personal" is not permitted outside the service area.',
+      'Booking not permitted. Personal trips outside Chesterfield are not allowed under this Funding Source policy.',
     ]);
   });
 
@@ -106,6 +106,6 @@ describe("trip reason zone permissions", () => {
         tripReason: "Personal",
         countyId: COUNTY_ID,
       }),
-    ).rejects.toThrow('Trip reason "Personal" is not permitted outside the service area.');
+    ).rejects.toThrow('Booking not permitted. Personal trips outside Chesterfield are not allowed under this Funding Source policy.');
   });
 });

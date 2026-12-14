@@ -15,7 +15,7 @@ const serviceDayOf = (serviceDate?: string) => {
   return businessToday();
 };
 
-const effectiveFilter = (serviceDay: string) => ({
+export const effectiveFilter = (serviceDay: string) => ({
   $and: [
     {
       $or: [

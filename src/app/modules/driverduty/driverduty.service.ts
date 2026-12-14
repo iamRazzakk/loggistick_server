@@ -16,6 +16,7 @@ import { IDriverDuty, IDutyStateCache } from "./driverduty.interface";
 import { DriverDuty } from "./driverduty.model";
 import { applyDutyToggleInCache, flushDutyToDB } from "./driverduty.processor";
 import { normalizeDutyDate, presentDriverDuty } from "./driverduty.utils";
+import { notifyStaff } from "../../../helpers/notificationsHelper";
 
 const MAX_PAGE_SIZE = 200;
 const MAX_PAGE = 1000;
@@ -191,7 +192,35 @@ const toggleDutyIntoDB = async (user: JwtPayload) => {
       );
     }
   }
-  return applyDutyToggleInCache(driverId);
+  const result = await applyDutyToggleInCache(driverId);
+  // Dispatch sees who is available. Never fails the toggle (notifyStaff
+  // swallows its own errors).
+  let profile: { firstName?: string; lastName?: string } | null = null;
+  try {
+    profile = await User.findById(driverId)
+      .select("firstName lastName")
+      .lean<{ firstName?: string; lastName?: string } | null>();
+  } catch {
+    // The name is only for the notice text.
+  }
+  const name =
+    [profile?.firstName, profile?.lastName].filter(Boolean).join(" ").trim() ||
+    "A driver";
+  const now = Date.now();
+  await notifyStaff({
+    event: "driver.status",
+    text: `${name} is ${result?.action === "on" ? "on duty" : "off duty"}`,
+    description:
+      result?.action === "on"
+        ? "The driver started a duty session and can take trips."
+        : "The driver ended their duty session.",
+    entityType: "driver",
+    entityId: driverId,
+    sender: driverId,
+    dedupeKey: `driver.status:${driverId}:${result?.action}:${now}`,
+    data: { action: result?.action },
+  });
+  return result;
 };
 
 const getCurrentDutyFromDB = async (user: JwtPayload) => {

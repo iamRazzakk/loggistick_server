@@ -16,6 +16,8 @@ import {
   pickFields,
 } from "./user.fields";
 import { USER_HIDDEN_FIELDS, isObjectIdString } from "./user.query";
+import { notifyStaff } from "../../../helpers/notificationsHelper";
+import { errorLogger } from "../../../shared/logger";
 
 const MIN_PASSWORD_LENGTH = 8;
 
@@ -92,6 +94,16 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
   }
+  // A banned driver leaves the dispatch pool at once.
+  if (user.isBanned && user.role === USER_ROLES.DRIVER) {
+    try {
+      // Loaded on use: driverduty imports this module (import cycle).
+      const { endDutyIfOnDuty } = await import("../driverduty");
+      await endDutyIfOnDuty(String(user._id));
+    } catch (error) {
+      errorLogger.error(`Failed to end duty for banned driver ${id}`, error);
+    }
+  }
   return user;
 };
 
@@ -152,6 +164,9 @@ export const updateDriverApplicationIntoDB = async (
   const personalData = pickFields(payload, DRIVER_APPLICATION_FIELDS);
   const driverData = pickFields(payload.driverData, DRIVER_APPLICATION_DATA_FIELDS);
   const currentDriverData = driver.toObject().driverData;
+  // Sending the form again answers a "more information needed" request:
+  // the application goes back into the review queue.
+  const resubmitted = driver.applicationStatus === "info_requested";
 
   const result = await User.findByIdAndUpdate(
     driver._id,
@@ -163,7 +178,9 @@ export const updateDriverApplicationIntoDB = async (
           ...driverData,
           licenseImage,
         },
+        ...(resubmitted ? { applicationStatus: "pending" } : {}),
       },
+      ...(resubmitted ? { $unset: { infoRequestNote: "" } } : {}),
     },
     { new: true, runValidators: true },
   );
@@ -173,6 +190,31 @@ export const updateDriverApplicationIntoDB = async (
       StatusCodes.BAD_REQUEST,
       "Failed to update driver application",
     );
+  }
+
+  // Dispatch reviews applications: tell them one is waiting (new or
+  // updated after a "more information" request). Approved / rejected
+  // drivers editing their profile are not a new application.
+  if (result.applicationStatus === "pending") {
+    const name =
+      [result.firstName, result.lastName].filter(Boolean).join(" ").trim() ||
+      result.email ||
+      "A driver";
+    const at = result.get?.("updatedAt") ?? new Date();
+    await notifyStaff({
+      event: "driver_application.submitted",
+      text: resubmitted
+        ? `${name} updated their driver application`
+        : `${name} submitted a driver application`,
+      description: resubmitted
+        ? "The requested information was added. The application is ready for review."
+        : "A new driver application is ready for review.",
+      entityType: "driver_application",
+      entityId: String(result._id),
+      sender: result._id,
+      // One notice per submission (a later edit is a new submission).
+      dedupeKey: `driver_application.submitted:${result._id}:${new Date(at).getTime()}`,
+    });
   }
   return result;
 };

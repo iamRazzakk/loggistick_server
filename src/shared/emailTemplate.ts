@@ -219,7 +219,11 @@ const driverApproved = (values: { email: string; name: string }) => {
 };
 
 // driver application rejected
-const driverRejected = (values: { email: string; name: string }) => {
+const driverRejected = (values: {
+  email: string;
+  name: string;
+  reason?: string;
+}) => {
   const data = {
     to: values.email,
     subject: `Update on your ${BRAND_NAME} driver application`,
@@ -232,8 +236,46 @@ const driverRejected = (values: { email: string; name: string }) => {
                     <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hey, ${values.name}!</h2>
 
                     <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">Thank you for applying to drive with ${BRAND_NAME}. After reviewing your application, we are unable to approve it at this time.</p>
-
+${
+  values.reason
+    ? `
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;"><strong>Reason:</strong> ${values.reason}</p>
+`
+    : ""
+}
                     <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 24px;">If you have questions or would like to know more, please contact our support team.</p>
+
+                    ${footerHtml}
+
+                </div>
+            </body>
+        `,
+  };
+  return data;
+};
+
+// driver application: more information requested
+const driverInfoRequested = (values: {
+  email: string;
+  name: string;
+  note: string;
+}) => {
+  const data = {
+    to: values.email,
+    subject: `More information needed for your ${BRAND_NAME} driver application`,
+    html: `
+            <body style="font-family: Arial, sans-serif; background-color: #f9f9f9; margin: 50px; padding: 20px; color: #555;">
+                <div style="width: 100%; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #fff; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
+
+                    ${logoHtml}
+
+                    <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hey, ${values.name}!</h2>
+
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">We reviewed your ${BRAND_NAME} driver application and need a little more information before we can decide.</p>
+
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;"><strong>What we need:</strong> ${values.note}</p>
+
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 24px;">Please open the ${BRAND_NAME} app, update your application and submit it again.</p>
 
                     ${footerHtml}
 
@@ -417,5 +459,6 @@ export const emailTemplate = {
   driverCreated: withEscapedHtml(driverCreated),
   driverApproved: withEscapedHtml(driverApproved),
   driverRejected: withEscapedHtml(driverRejected),
+  driverInfoRequested: withEscapedHtml(driverInfoRequested),
   reportAssigned: withEscapedHtml(reportAssigned),
 };

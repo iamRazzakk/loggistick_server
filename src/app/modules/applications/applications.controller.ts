@@ -12,6 +12,7 @@ const updateDriverApplicationsStatus = catchAsync(
       await ApplicationsServices.updateDriverApplicationsStatusToDB(
         id,
         req.body,
+        req.user,
       );
     sendResponse(res, {
       success: true,

@@ -219,6 +219,7 @@ const countySchema = new Schema<ICounty>(
       tripReasons: { type: [tripReasonSchema], default: undefined },
       advanceBookingHoursInside: { type: Number, default: 0, min: 0 },
       advanceBookingHoursOutside: { type: Number, default: 0, min: 0 },
+      arrivalBufferMinutes: { type: Number, default: 5, min: 0, max: 240 },
     },
     reporting: {
       templateName: { type: String },

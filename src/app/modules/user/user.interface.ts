@@ -24,7 +24,12 @@ export type IUser = {
   dateOfBirth: Date;
   contact: string;
   email: string;
-  applicationStatus: "pending" | "approved" | "rejected";
+  applicationStatus: "pending" | "approved" | "rejected" | "info_requested";
+  /** Why the application was rejected (shown to the driver). */
+  rejectionReason?: string;
+  /** What the reviewer asked the driver to add or fix. */
+  infoRequestNote?: string;
+  applicationReviewedAt?: Date;
   // driver related fields
   driverData?: IDriverData;
   role: USER_ROLES;

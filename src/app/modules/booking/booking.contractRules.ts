@@ -6,6 +6,7 @@ import { User } from "../user";
 import { Booking } from "./booking.model";
 import { clockToMinutes } from "../appApi";
 import { isCountyEffective, ZoneName } from "./pricing/tripPricing";
+import { effectiveFilter } from "./pricing/pricingCounty";
 import { resolveLegZone } from "./pricing/tripZone";
 import { businessDateTimeToInstant, businessToday } from "../../../util/businessTime";
 
@@ -24,6 +25,8 @@ export type ContractRuleInput = {
   passengerSeats?: number;
   adminOverride?: boolean;
   adminOverrideReason?: string;
+  /** Editing a booking: leave it out of the daily / monthly trip counts. */
+  excludeBookingId?: string;
 };
 
 export type ContractRuleContext = {
@@ -38,7 +41,7 @@ const serviceDayOf = (serviceDate?: string) => {
   return businessToday();
 };
 
-const loadCounty = async (input: ContractRuleInput) => {
+export const loadCounty = async (input: ContractRuleInput) => {
   const serviceDay = serviceDayOf(input.serviceDate);
   let countyId = input.countyId;
 
@@ -71,8 +74,11 @@ const loadCounty = async (input: ContractRuleInput) => {
     return county;
   }
 
+  // Same lookup as pricing: only a contract effective on the service day, so
+  // the rules and the copay always come from the same funding source.
   const filter: Record<string, unknown> = {
     isActive: true,
+    ...effectiveFilter(serviceDay),
     ...countyPointGeoFilter(input.pickup),
   };
   const county = await County.findOne(filter)
@@ -85,6 +91,19 @@ const loadCounty = async (input: ContractRuleInput) => {
     );
   }
   return county;
+};
+
+/**
+ * Client wording: "Booking not permitted. Personal trips outside Chesterfield
+ * County are not allowed under this Funding Source policy."
+ */
+export const tripReasonBlockedMessage = (
+  reason: string,
+  zone: ZoneName,
+  fundingSource?: string,
+) => {
+  const area = fundingSource?.trim() || "the service area";
+  return `Booking not permitted. ${reason.trim()} trips ${zone} ${area} are not allowed under this Funding Source policy.`;
 };
 
 /** 0.5 → "30 minutes", 1 → "1 hour", 1.5 → "1 hour 30 minutes". */
@@ -128,6 +147,10 @@ export const evaluateContractRules = async (
       : [input.pickup, input.dropoff],
   );
   const violations: string[] = [];
+  const notThisBooking =
+    input.excludeBookingId && Types.ObjectId.isValid(input.excludeBookingId)
+      ? { _id: { $ne: new Types.ObjectId(input.excludeBookingId) } }
+      : {};
 
   const eligibility = county.eligibility ?? {};
   const program = county.programRules ?? {};
@@ -151,6 +174,7 @@ export const evaluateContractRules = async (
     const day = serviceDayOf(input.serviceDate);
     const { start, end } = monthRange(day);
     const used = await Booking.countDocuments({
+      ...notThisBooking,
       userId: new Types.ObjectId(input.userId),
       countyId: county._id,
       serviceDate: { $gte: start, $lt: end },
@@ -167,6 +191,7 @@ export const evaluateContractRules = async (
   if (dailyLimit > 0 && input.userId) {
     const day = serviceDayOf(input.serviceDate);
     const usedToday = await Booking.countDocuments({
+      ...notThisBooking,
       userId: new Types.ObjectId(input.userId),
       countyId: county._id,
       serviceDate: day,
@@ -231,9 +256,7 @@ export const evaluateContractRules = async (
     } else {
       const permission = zone === "inside" ? match.inside : match.outside;
       if (permission === "blocked") {
-        violations.push(
-          `Trip reason "${match.name}" is not permitted ${zone} the service area.`,
-        );
+        violations.push(tripReasonBlockedMessage(match.name, zone, county.name));
       }
     }
   }

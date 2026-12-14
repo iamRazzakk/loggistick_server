@@ -5,6 +5,7 @@ import { Booking } from "./booking.model";
 import { User } from "../user";
 import { USER_ROLES } from "../../../enums/user";
 import { isDriverOnDuty } from "../driverduty";
+import { ASSIGNABLE_DRIVER_FILTER } from "./booking.driverEligibility";
 import { countyIdsFromQuery } from "./booking.query";
 import { sendPushNotification } from "../../../helpers/notificationsHelper";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
@@ -54,7 +55,7 @@ export const bulkAssignDrivers = async (
   const actorId = user.id?.toString();
   // 1. On-duty drivers (User.isOnDuty is synced from duty sessions; re-check cache).
   const driverFilter: Record<string, unknown> = {
-    role: USER_ROLES.DRIVER,
+    ...ASSIGNABLE_DRIVER_FILTER,
     isOnDuty: true,
   };
   const pickedDrivers = toObjectIds(payload.driverIds);

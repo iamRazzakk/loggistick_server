@@ -191,6 +191,9 @@ export const notifyAdminsAboutPayment = async (params: {
     await notifyAllAdmins({
       sender: booking.userId,
       text,
+      event: params.paid ? "payment.received" : "payment.failed",
+      // One "received" per trip; failures may repeat (each retry is news).
+      dedupeKey: params.paid ? `payment.received:${params.bookingId}` : undefined,
       referenceId: params.bookingId,
       data: {
         kind: params.paid ? "payment-paid" : "payment-failed",

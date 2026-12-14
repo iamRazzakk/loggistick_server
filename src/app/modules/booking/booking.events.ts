@@ -4,6 +4,7 @@ import {
   sendNotifications,
 } from "../../../helpers/notificationsHelper";
 import { logger } from "../../../shared/logger";
+import { USER_ROLES } from "../../../enums/user";
 
 /**
  * Socket event sent to the rider and the driver whenever a trip's status or
@@ -136,9 +137,13 @@ export const emitBookingStatus = async (
         description: c.body,
         sender: actor ?? other ?? receiver,
         receiver,
+        recipientRole:
+          driverId && receiver.equals(driverId) ? USER_ROLES.DRIVER : USER_ROLES.USER,
         referenceId: String(booking._id),
         screen: "booking",
         type: "user",
+        event:
+          booking.bookingStatus === "cancelled" ? "trip.cancelled" : "trip.status",
       });
     } catch (error) {
       logger.error(`Saving trip notice failed: ${error}`);

@@ -30,10 +30,13 @@ const normalizeAudience = (
 /** In-app rows are written in batches of this size (one round trip each). */
 const INSERT_BATCH = 1000;
 
-const audienceRoles = (audience: BroadcastAudience[]) =>
-  audience.includes("ALL")
-    ? [USER_ROLES.USER, USER_ROLES.DRIVER, USER_ROLES.DISPATCHER]
-    : audience;
+/**
+ * "ALL" means the app users: riders and drivers. Dispatchers only get a
+ * broadcast when "DISPATCHER" is chosen explicitly, so rider/driver news
+ * never lands in the dispatch dashboard by accident.
+ */
+export const audienceRoles = (audience: BroadcastAudience[]) =>
+  audience.includes("ALL") ? [USER_ROLES.USER, USER_ROLES.DRIVER] : audience;
 
 /**
  * Everyone who gets this broadcast, with their push token, in ONE query.
@@ -45,8 +48,8 @@ const collectRecipients = async (audience: BroadcastAudience[]) => {
     isBanned: false,
     isPushNotificationEnabled: true,
   })
-    .select("_id fcmToken")
-    .lean<{ _id: unknown; fcmToken?: string | null }[]>();
+    .select("_id role fcmToken")
+    .lean<{ _id: unknown; role?: string; fcmToken?: string | null }[]>();
   const tokens = [
     ...new Set(
       users
@@ -146,6 +149,10 @@ const processBroadcast = async (notificationId: string) => {
       referenceId,
       screen: "push_notification" as const,
       type: "admin" as const,
+      recipientRole: user.role,
+      event: "broadcast" as const,
+      entityType: "broadcast" as const,
+      entityId: referenceId,
     }));
     const inserted = await Notification.insertMany(docs, { ordered: false });
     for (const doc of inserted) {

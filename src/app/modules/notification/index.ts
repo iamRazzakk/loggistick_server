@@ -7,4 +7,12 @@
  * they are mounted by src/app/routes/index.ts.
  */
 export { Notification } from "./notification.model";
-export type { INotification } from "./notification.interface";
+export type {
+  INotification,
+  NotificationEvent,
+  NotificationEntityType,
+} from "./notification.interface";
+export {
+  NOTIFICATION_EVENTS,
+  NOTIFICATION_ENTITY_TYPES,
+} from "./notification.interface";

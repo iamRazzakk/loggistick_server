@@ -19,7 +19,9 @@ import {
   presentBookingForViewer,
   presentBookingsForViewer,
   toBookingErrorMessage,
+  userDisplayName,
 } from "./booking.presenter";
+import { errorLogger } from "../../../shared/logger";
 import { applyServerFare } from "./pricing/fareAdjustments";
 import { getTripPrice } from "./pricing/tripQuote";
 import {
@@ -30,7 +32,7 @@ import {
 } from "./booking.contractRules";
 import { parseSelectedRouteMiles, toMoney } from "./pricing/tripPricing";
 import {
-  notifyAdmins,
+  notifyStaff,
   sendNotifications,
   sendPushNotification,
 } from "../../../helpers/notificationsHelper";
@@ -38,6 +40,8 @@ import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
 import { LOCKED_FARE_FIELDS } from "./booking.constant";
 import { pickupAppointmentError } from "../appApi";
 import { BOOKING_JOB_WAIT_MS } from "./booking.constant";
+import { assertAssignableDriver } from "./booking.driverEligibility";
+import { RecentAddressServices } from "../recentAddress";
 
 /** Set by the server only (status flow / audit), never taken from the body. */
 const SERVER_OWNED_FIELDS = [
@@ -95,6 +99,7 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     actor?.role === USER_ROLES.DISPATCHER
   ) {
     payload.isApproved = "approved";
+    if (payload.driverId) await assertAssignableDriver(payload.driverId);
     payload.bookingStatus = payload.driverId ? "assigned" : "confirmed";
     // The driver is notified after the booking is saved (see notifyAssignment),
     // so the text can carry the trip number and the rider's name.
@@ -179,19 +184,79 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
   }
   applyServerFare(payload, quote);
 
-  const notifyAdminOfPendingBooking = async (referenceId: string) => {
-    // Admin / dispatcher bookings are approved on create — nothing pending.
-    if (payload.isApproved === "approved") return;
-    const rider = await User.findById(payload.userId)
-      .select("firstName middleName lastName")
-      .lean();
-    const copy = pendingBookingNotificationCopy(rider, payload);
-    await notifyAdmins({
-      sender: user.id,
-      text: copy.text,
-      description: copy.description,
-      referenceId,
-    });
+  /**
+   * Every saved booking tells the dispatch dashboard (was: only rider
+   * bookings still pending, and only one super admin). The staff member who
+   * made it is not told about their own booking. A recurring series is one
+   * notice for all its trips (count + ids), linked to the first trip.
+   * Round trip without a return time = will-call return: its own notice.
+   * The rider gets a booking confirmation. Never throws.
+   */
+  const notifyBookingCreated = async (bookingIds: string[]) => {
+    if (!bookingIds.length) return;
+    try {
+      const first = bookingIds[0];
+      const count = bookingIds.length;
+      const rider = await User.findById(payload.userId)
+        .select("firstName middleName lastName")
+        .lean();
+      const copy = pendingBookingNotificationCopy(rider, payload);
+      const name = userDisplayName(rider);
+      const pending = payload.isApproved !== "approved";
+      await notifyStaff({
+        event: "booking.created",
+        text: count > 1 ? `${name} booked ${count} recurring trips` : copy.text,
+        description: `${copy.description}${pending ? " Waiting for approval." : ""}`,
+        entityType: count > 1 ? "booking_series" : "booking",
+        entityId: first,
+        sender: user.id,
+        excludeUserIds: [user.id],
+        data: { bookingIds, count, pending },
+      });
+      const willCall = payload.tripType === "round-trip" && !payload.returnTime;
+      if (willCall) {
+        await notifyStaff({
+          event: "booking.will_call",
+          text: `Will-call return for ${name}`,
+          description: `Round trip on ${payload.serviceDate} with a will-call return: the rider calls when ready to go back.`,
+          entityType: "booking",
+          entityId: first,
+          sender: user.id,
+          excludeUserIds: [user.id],
+        });
+      }
+      const riderCopy = pending
+        ? {
+            title: "Booking request received",
+            body:
+              count > 1
+                ? `Your ${count} recurring trips were received and are waiting for approval.`
+                : `Your trip on ${payload.serviceDate} at ${payload.pickupTime} was received and is waiting for approval.`,
+          }
+        : {
+            title: "Booking confirmed",
+            body:
+              count > 1
+                ? `Your ${count} recurring trips are confirmed.`
+                : `Your trip on ${payload.serviceDate} at ${payload.pickupTime} is confirmed.`,
+          };
+      if (String(payload.userId) !== String(user.id) || actor?.role === USER_ROLES.USER) {
+        await sendNotifications({
+          receiver: payload.userId,
+          sender: user.id,
+          recipientRole: USER_ROLES.USER,
+          text: riderCopy.title,
+          description: riderCopy.body,
+          referenceId: first,
+          screen: "booking",
+          type: "user",
+          event: "booking.confirmed",
+          dedupeKey: `booking.confirmed:${first}:${pending ? "received" : "confirmed"}`,
+        });
+      }
+    } catch (error) {
+      errorLogger.error("Booking created notice failed", error);
+    }
   };
 
   /** Staff booked with a driver: tell the driver (dynamic text). */
@@ -231,9 +296,18 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     }
   };
 
+  /** The passenger's recent addresses (never fails the booking). */
+  const rememberAddresses = () =>
+    RecentAddressServices.recordAddresses(payload.userId, [
+      { address: payload.pickupAddress, location: payload.pickupLocation },
+      { address: payload.stopAddressText, location: payload.stopAddress },
+      { address: payload.dropOffAddress, location: payload.dropOffLocation },
+    ]);
+
   if (!payload.recurringBooking) {
     const created = await Booking.create(payload);
-    await notifyAdminOfPendingBooking(created._id.toString());
+    await rememberAddresses();
+    await notifyBookingCreated([created._id.toString()]);
     await notifyAssignment(created.toObject());
     return presentBookingForViewer(created.toObject(), actor?.role);
   }
@@ -277,6 +351,7 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     }
   }
   const recurringBatchId = randomUUID();
+  let created: unknown;
   try {
     await bookingQueueEvents.waitUntilReady();
     const job = await bookingQueue.add(CREATE_RECURRING_BOOKINGS_JOB, {
@@ -293,17 +368,25 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
       },
     });
 
-    const created = await job.waitUntilFinished(
+    created = await job.waitUntilFinished(
       bookingQueueEvents,
       BOOKING_JOB_WAIT_MS,
     );
-    await notifyAdminOfPendingBooking(recurringBatchId);
-    if (Array.isArray(created) && created.length) {
-      await notifyAssignment(created[0], created.length);
-    }
-    return presentBookingsForViewer(created, actor?.role);
   } catch (error) {
     await Booking.deleteMany({ recurringBatchId });
     throw new ApiError(StatusCodes.BAD_REQUEST, toBookingErrorMessage(error));
   }
+  // Notices only after the trips are safely saved, and outside the try: a
+  // failed notice must never delete the bookings that were just created.
+  const trips = (Array.isArray(created) ? created : []) as {
+    _id: unknown;
+    userId?: unknown;
+    driverId?: unknown;
+  }[];
+  if (trips.length) await rememberAddresses();
+  await notifyBookingCreated(trips.map((trip) => String(trip._id)));
+  if (trips.length) {
+    await notifyAssignment(trips[0], trips.length);
+  }
+  return presentBookingsForViewer(created as never, actor?.role);
 };

@@ -128,6 +128,36 @@ export const applyDutyToggleInCache = async (driverId: string) => {
   return result;
 };
 
+/**
+ * Close the driver's open duty session, if any (application rejected,
+ * account banned ...). Same lock as the toggle, so it can never turn a
+ * driver ON. Returns true when a session was closed.
+ */
+export const endDutyIfOnDuty = async (driverId: string) => {
+  const ended = await withDutyLock(driverId, async () => {
+    const state = await loadDutyState(driverId);
+    const open = Object.values(state.days).some((day) =>
+      day.sessions.some((session) => !session.endTime),
+    );
+    if (!open) return false;
+    applyToggle(state);
+    state.version += 1;
+    state.updatedAt = Date.now();
+    await saveDutyState(state);
+    await markDriverDirty(driverId);
+    await syncUserOnDuty(driverId, false);
+    return true;
+  });
+  if (ended) {
+    try {
+      await scheduleDutyFlush(driverId);
+    } catch {
+      await flushDutyToDB(driverId);
+    }
+  }
+  return ended;
+};
+
 const dayToMongo = (day: IDutyDayCache) => ({
   sessions: day.sessions.map((session) => ({
     startTime: new Date(session.startTime),

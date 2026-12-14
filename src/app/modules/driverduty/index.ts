@@ -12,3 +12,5 @@ export {
   DRIVER_POPULATE_FIELDS,
   FLUSH_DRIVER_DUTY_JOB,
 } from "./driverduty.constants";
+// Last: the processor loads the duty queue, which imports the constants above.
+export { endDutyIfOnDuty } from "./driverduty.processor";

@@ -23,6 +23,10 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
       type: [Number],
       required: false,
     },
+    // Address text the user picked (the points above are what is priced).
+    pickupAddress: { type: String, trim: true, maxlength: 300 },
+    dropOffAddress: { type: String, trim: true, maxlength: 300 },
+    stopAddressText: { type: String, trim: true, maxlength: 300 },
 
     // mobility requirements
     mobilityRequirements: {

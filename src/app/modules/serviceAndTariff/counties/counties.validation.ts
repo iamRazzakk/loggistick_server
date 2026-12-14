@@ -224,6 +224,7 @@ const countyBodyBaseSchema = z.object({
       companionCharge: z.coerce.number().min(0).optional(),
       advanceBookingHoursInside: z.coerce.number().min(0).optional(),
       advanceBookingHoursOutside: z.coerce.number().min(0).optional(),
+      arrivalBufferMinutes: z.coerce.number().int().min(0).max(240).optional(),
       tripReasons: z
         .array(tripReasonSchema)
         .superRefine((reasons, ctx) => {

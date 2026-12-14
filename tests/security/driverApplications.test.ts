@@ -42,6 +42,21 @@ jest.mock("../../src/app/modules/vehicleassign", () => ({
   },
 }));
 
+const sendNotifications = jest.fn(async (_n: any) => ({}));
+const sendPushNotification = jest.fn(async (_p: any) => undefined);
+jest.mock("../../src/helpers/notificationsHelper", () => ({
+  sendNotifications: (n: any) => sendNotifications(n),
+  sendPushNotification: (p: any) => sendPushNotification(p),
+}));
+const sendEmail = jest.fn(async (_e: any) => undefined);
+jest.mock("../../src/helpers/emailHelper", () => ({
+  emailHelper: { sendEmail: (e: any) => sendEmail(e) },
+}));
+const endDutyIfOnDuty = jest.fn(async (_id: string) => true);
+jest.mock("../../src/app/modules/driverduty", () => ({
+  endDutyIfOnDuty: (id: string) => endDutyIfOnDuty(id),
+}));
+
 import { ApplicationsServices } from "../../src/app/modules/applications/applications.service";
 
 const SENSITIVE = [
@@ -67,6 +82,10 @@ beforeEach(() => {
   assignRows = [];
   assignCalls = [];
   findOneAndUpdate.mockReset();
+  sendNotifications.mockClear();
+  sendPushNotification.mockClear();
+  sendEmail.mockClear();
+  endDutyIfOnDuty.mockClear();
 });
 
 describe("GET /applications/drivers", () => {
@@ -155,7 +174,19 @@ describe("GET /applications/drivers", () => {
 
 describe("PATCH /applications/:id", () => {
   const VALID_ID = "507f1f77bcf86cd799439011";
+  const REVIEWER = { id: "507f1f77bcf86cd799439099", role: "DISPATCHER" };
+  const DRIVER_DOC = {
+    _id: VALID_ID,
+    firstName: "Dana",
+    lastName: "Lee",
+    email: "dana@x.io",
+  };
   const leanResult = (doc: any) => ({ lean: async () => doc });
+  const decide = (body: any) =>
+    ApplicationsServices.updateDriverApplicationsStatusToDB(VALID_ID, body, REVIEWER);
+  const saved = () => findOneAndUpdate.mock.calls[0][1];
+
+  beforeEach(() => findOneAndUpdate.mockReturnValue(leanResult(DRIVER_DOC)));
 
   it.each(["not-an-id", "", "{\"$ne\":null}"])("rejects bad id %j with 400", async (id) => {
     await expect(
@@ -166,56 +197,92 @@ describe("PATCH /applications/:id", () => {
     expect(findOneAndUpdate).not.toHaveBeenCalled();
   });
 
-  it.each(["hacked", "pending", "", undefined, { $ne: "x" }])(
+  it.each(["hacked", "pending", "", undefined, { $ne: "x" }, "APPROVED"])(
     "rejects applicationStatus %j with 400",
     async (applicationStatus) => {
-      await expect(
-        ApplicationsServices.updateDriverApplicationsStatusToDB(VALID_ID, {
-          applicationStatus,
-        } as any),
-      ).rejects.toMatchObject({ statusCode: 400 });
+      await expect(decide({ applicationStatus })).rejects.toMatchObject({
+        statusCode: 400,
+      });
       expect(findOneAndUpdate).not.toHaveBeenCalled();
     },
   );
 
+  it.each([
+    ["rejected", {}],
+    ["rejected", { reason: "   " }],
+    ["rejected", { reason: 42 }],
+    ["rejected", { note: "used the wrong field" }],
+    ["info_requested", {}],
+    ["info_requested", { note: "" }],
+    ["info_requested", { reason: "used the wrong field" }],
+  ])("%s without its text is a 400 (%j) and nothing is saved", async (status, extra) => {
+    await expect(
+      decide({ applicationStatus: status, ...extra }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+    expect(sendNotifications).not.toHaveBeenCalled();
+  });
+
+  it("a note longer than 1000 characters is a 400", async () => {
+    await expect(
+      decide({ applicationStatus: "rejected", reason: "x".repeat(1001) }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    await decide({ applicationStatus: "rejected", reason: "x".repeat(1000) });
+    expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
+  });
+
   it("only touches DRIVER accounts (can't flag an admin or rider)", async () => {
-    findOneAndUpdate.mockReturnValue(leanResult({ _id: VALID_ID }));
-    await ApplicationsServices.updateDriverApplicationsStatusToDB(VALID_ID, {
-      applicationStatus: "approved",
-    } as any);
+    await decide({ applicationStatus: "approved" });
     expect(findOneAndUpdate.mock.calls[0][0]).toEqual({ _id: VALID_ID, role: "DRIVER" });
   });
 
-  it("writes only the two status fields; extra body keys are dropped", async () => {
-    findOneAndUpdate.mockReturnValue(leanResult({ _id: VALID_ID }));
-    await ApplicationsServices.updateDriverApplicationsStatusToDB(VALID_ID, {
+  it("approve: verified, both notes cleared; extra body keys are dropped", async () => {
+    await decide({
       applicationStatus: "approved",
       isAdminVerifiedDriver: false,
       role: "SUPER_ADMIN",
       accessScope: ["/staff"],
       $set: { role: "SUPER_ADMIN" },
-    } as any);
-    expect(findOneAndUpdate.mock.calls[0][1]).toEqual({
-      $set: { applicationStatus: "approved", isAdminVerifiedDriver: true },
+      reason: "ignored on approve",
     });
+    const update = saved();
+    expect(Object.keys(update).sort()).toEqual(["$set", "$unset"]);
+    expect(update.$set).toEqual({
+      applicationStatus: "approved",
+      isAdminVerifiedDriver: true,
+      applicationReviewedAt: expect.any(Date),
+    });
+    expect(update.$unset).toEqual({ rejectionReason: "", infoRequestNote: "" });
   });
 
-  it("rejected always means not verified", async () => {
-    findOneAndUpdate.mockReturnValue(leanResult({ _id: VALID_ID }));
-    await ApplicationsServices.updateDriverApplicationsStatusToDB(VALID_ID, {
+  it("reject: never verified, reason stored trimmed, old info note cleared", async () => {
+    await decide({
       applicationStatus: "rejected",
+      reason: "  License expired  ",
       isAdminVerifiedDriver: true,
-    } as any);
-    expect(findOneAndUpdate.mock.calls[0][1]).toEqual({
-      $set: { applicationStatus: "rejected", isAdminVerifiedDriver: false },
     });
+    expect(saved().$set).toEqual({
+      applicationStatus: "rejected",
+      isAdminVerifiedDriver: false,
+      applicationReviewedAt: expect.any(Date),
+      rejectionReason: "License expired",
+    });
+    expect(saved().$unset).toEqual({ infoRequestNote: "" });
+  });
+
+  it("request info: not verified, note stored, old rejection reason cleared", async () => {
+    await decide({ applicationStatus: "info_requested", note: "Upload the back of your license" });
+    expect(saved().$set).toEqual({
+      applicationStatus: "info_requested",
+      isAdminVerifiedDriver: false,
+      applicationReviewedAt: expect.any(Date),
+      infoRequestNote: "Upload the back of your license",
+    });
+    expect(saved().$unset).toEqual({ rejectionReason: "" });
   });
 
   it("runs validators and hides sensitive fields in the response", async () => {
-    findOneAndUpdate.mockReturnValue(leanResult({ _id: VALID_ID }));
-    await ApplicationsServices.updateDriverApplicationsStatusToDB(VALID_ID, {
-      applicationStatus: "approved",
-    } as any);
+    await decide({ applicationStatus: "approved" });
     const options = findOneAndUpdate.mock.calls[0][2];
     expect(options).toMatchObject({ new: true, runValidators: true });
     for (const field of SENSITIVE) {
@@ -223,12 +290,96 @@ describe("PATCH /applications/:id", () => {
     }
   });
 
-  it("404 when the id is not a driver", async () => {
+  it("404 when the id is not a driver, and nobody is notified", async () => {
     findOneAndUpdate.mockReturnValue(leanResult(null));
+    await expect(decide({ applicationStatus: "approved" })).rejects.toMatchObject({
+      statusCode: 404,
+    });
+    expect(sendNotifications).not.toHaveBeenCalled();
+    expect(sendPushNotification).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["approved", {}, "driver_application.approved", "Application approved", null],
+    ["rejected", { reason: "License expired" }, "driver_application.rejected", "Application not approved", "License expired"],
+    ["info_requested", { note: "Upload insurance" }, "driver_application.info_requested", "More information needed", "Upload insurance"],
+  ])("%s: the applicant gets an in-app notice and a push, linked to the application", async (status, extra, event, title, text) => {
+    await decide({ applicationStatus: status, ...extra });
+    expect(sendNotifications).toHaveBeenCalledTimes(1);
+    const row = sendNotifications.mock.calls[0][0];
+    expect(row).toMatchObject({
+      text: title,
+      receiver: VALID_ID,
+      sender: REVIEWER.id,
+      recipientRole: "DRIVER",
+      referenceId: VALID_ID,
+      screen: "driver_application",
+      type: "user",
+      event,
+      entityType: "driver_application",
+      entityId: VALID_ID,
+    });
+    if (text) expect(row.description).toContain(text);
+    expect(sendPushNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userIds: VALID_ID,
+        title,
+        data: expect.objectContaining({
+          screen: "driver_application",
+          event,
+          referenceId: VALID_ID,
+          applicationStatus: status,
+        }),
+      }),
+    );
+  });
+
+  it("emails: approval, rejection with the reason, info request with the note", async () => {
+    await decide({ applicationStatus: "approved" });
+    expect(sendEmail.mock.calls[0][0].subject).toMatch(/approved/i);
+
+    await decide({ applicationStatus: "rejected", reason: "License expired" });
+    expect(sendEmail.mock.calls[1][0].html).toContain("License expired");
+
+    await decide({ applicationStatus: "info_requested", note: "Upload insurance" });
+    expect(sendEmail.mock.calls[2][0].subject).toMatch(/more information/i);
+    expect(sendEmail.mock.calls[2][0].html).toContain("Upload insurance");
+    for (const [mail] of sendEmail.mock.calls) expect(mail.to).toBe("dana@x.io");
+  });
+
+  it("the reviewer's text is HTML-escaped in the email", async () => {
+    await decide({
+      applicationStatus: "rejected",
+      reason: '<a href="https://evil">verify</a>',
+    });
+    const html = sendEmail.mock.calls[0][0].html;
+    expect(html).not.toContain('<a href="https://evil">');
+    expect(html).toContain("&lt;a href=");
+  });
+
+  it("reject and info request take the driver off duty; approve does not", async () => {
+    await decide({ applicationStatus: "approved" });
+    expect(endDutyIfOnDuty).not.toHaveBeenCalled();
+    await decide({ applicationStatus: "rejected", reason: "No" });
+    await decide({ applicationStatus: "info_requested", note: "More" });
+    expect(endDutyIfOnDuty.mock.calls).toEqual([[VALID_ID], [VALID_ID]]);
+  });
+
+  it("a failing notice, push, email or duty end never undoes the saved decision", async () => {
+    sendNotifications.mockRejectedValueOnce(new Error("db down"));
+    sendPushNotification.mockRejectedValueOnce(new Error("redis down"));
+    sendEmail.mockRejectedValueOnce(new Error("smtp down"));
+    endDutyIfOnDuty.mockRejectedValueOnce(new Error("lock busy"));
     await expect(
-      ApplicationsServices.updateDriverApplicationsStatusToDB(VALID_ID, {
-        applicationStatus: "approved",
-      } as any),
-    ).rejects.toMatchObject({ statusCode: 404 });
+      decide({ applicationStatus: "rejected", reason: "No" }),
+    ).resolves.toMatchObject({ _id: VALID_ID });
+  });
+
+  it("without a reviewer the driver is the sender (system decision)", async () => {
+    await ApplicationsServices.updateDriverApplicationsStatusToDB(VALID_ID, {
+      applicationStatus: "approved",
+    } as any);
+    expect(sendNotifications.mock.calls[0][0].sender).toBe(VALID_ID);
   });
 });

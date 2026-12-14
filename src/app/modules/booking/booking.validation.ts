@@ -21,6 +21,9 @@ const bookingBodySchema = z.object({
     })
     .length(2, { message: "Drop off location must be an array of 2 numbers" }),
   stopAddress: z.array(z.number()).optional(),
+  pickupAddress: z.string().trim().max(300).optional(),
+  dropOffAddress: z.string().trim().max(300).optional(),
+  stopAddressText: z.string().trim().max(300).optional(),
 
   mobilityRequirements: checkValidID("Valid mobilityRequirements is required"),
 

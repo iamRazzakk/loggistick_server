@@ -92,6 +92,11 @@ export type ICountyProgramRules = {
   advanceBookingHoursInside?: number;
   /** Book at least this many hours before pickup for outside trips (0 = no limit). */
   advanceBookingHoursOutside?: number;
+  /**
+   * Minutes the passenger should arrive before the appointment. The suggested
+   * pickup is appointment − driving time − this buffer. Default 5.
+   */
+  arrivalBufferMinutes?: number;
 };
 
 export type ICancellationNoShowCharges = {

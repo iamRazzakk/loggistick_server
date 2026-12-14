@@ -102,9 +102,12 @@ jest.mock("../../src/app/modules/driverrating", () => ({
   },
 }));
 const userFind = jest.fn((..._a: any[]) => makeQuery([], "User."));
+/** Assignable-driver lookup: by default every driver id is eligible. */
+const userFindOne = jest.fn((f: any) => makeQuery({ _id: f?._id }, "User.findOne."));
 jest.mock("../../src/app/modules/user", () => ({
   User: {
     find: (...a: any[]) => userFind(...a),
+    findOne: (f: any) => userFindOne(f),
     findById: (id: string) =>
       makeQuery({ _id: id, role: id === RIDER ? "USER" : id === DRIVER ? "DRIVER" : "SUPER_ADMIN" }),
   },
@@ -148,6 +151,15 @@ jest.mock("../../src/app/modules/booking/booking.events", () => ({
   emitBookingStatus: jest.fn(),
   bookingStatusCopy: () => ({ title: "t", body: "b" }),
 }));
+const recordAddresses = jest.fn(async (..._a: any[]) => 1);
+jest.mock("../../src/app/modules/recentAddress", () => ({
+  RecentAddressServices: { recordAddresses: (...a: any[]) => recordAddresses(...a) },
+}));
+// Dashboard "Recent Activity" writes to MongoDB: without this mock driver
+// status updates waited on a real connection and timed out.
+jest.mock("../../src/app/modules/tripActivity", () => ({
+  TripActivityServices: { recordTripActivity: jest.fn(async () => undefined) },
+}));
 jest.mock("../../src/app/modules/systemLog", () => ({
   SystemLogServices: { createSystemLogIntoDB: jest.fn() },
   collectSystemLogChanges: () => [],
@@ -156,6 +168,7 @@ jest.mock("../../src/helpers/notificationsHelper", () => ({
   sendNotifications: jest.fn(),
   sendPushNotification: jest.fn(),
   notifyAdmins: jest.fn(),
+  notifyStaff: jest.fn(async () => 1),
 }));
 const runExportJob = jest.fn(async (_name: string, data: any) => data);
 jest.mock("../../src/helpers/runExportJob", () => ({
@@ -525,5 +538,390 @@ describe("presenter — staff-only note", () => {
   it("staff keeps it", () => {
     const out: any = presentBookingForViewer({ internalPrivateNote: "x" }, "DISPATCHER");
     expect(out.internalPrivateNote).toBe("x");
+  });
+});
+
+// =====================================================================
+// Client 2026-12-14: an edit must not turn a booking into a trip the funding
+// source forbids (e.g. Personal + outside dropoff). PATCH re-runs the rules
+// when a rule input changes; trip limits leave this booking out; minimum
+// booking notice is not re-checked on edits.
+describe("PATCH /booking/:id — funding source rules re-checked on edit", () => {
+  const HOME: [number, number] = [-77.59, 37.42];
+  const AWAY: [number, number] = [-77.0, 38.9];
+  const trip = (over: any = {}) =>
+    makeDoc({
+      bookingStatus: "approved",
+      tripReason: "Medical",
+      pickupLocation: HOME,
+      dropOffLocation: [-77.6, 37.43],
+      countyId: COUNTY,
+      passengerSeats: 1,
+      ...over,
+    });
+  const update = (payload: any, user: any = admin) =>
+    BookingServices.updateBookingInDB(BOOKING, payload, user);
+
+  it("changing the trip reason re-checks with the merged booking", async () => {
+    bookingDoc = trip();
+    await update({ tripReason: "Personal" });
+    expect(assertRules).toHaveBeenCalledTimes(1);
+    expect(assertRules.mock.calls[0][0]).toMatchObject({
+      tripReason: "Personal",
+      pickup: HOME,
+      dropoff: [-77.6, 37.43],
+      countyId: COUNTY,
+      userId: RIDER,
+      serviceDate: "2099-01-01",
+      excludeBookingId: BOOKING,
+    });
+  });
+
+  it("minimum booking notice is not applied to edits (no pickupTime sent)", async () => {
+    bookingDoc = trip();
+    await update({ tripReason: "Personal" });
+    expect(assertRules.mock.calls[0][0].pickupTime).toBeUndefined();
+  });
+
+  it("moving the dropoff outside re-checks with the new dropoff", async () => {
+    bookingDoc = trip({ tripReason: "Personal" });
+    await update({ dropOffLocation: AWAY });
+    expect(assertRules.mock.calls[0][0]).toMatchObject({ tripReason: "Personal", dropoff: AWAY });
+  });
+
+  it("a blocked edit is rejected and nothing is written", async () => {
+    bookingDoc = trip();
+    assertRules.mockRejectedValueOnce(
+      Object.assign(new Error("Booking not permitted. Personal trips outside Chesterfield are not allowed under this Funding Source policy."), { statusCode: 400 }),
+    );
+    await expect(update({ tripReason: "Personal", dropOffLocation: AWAY })).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringMatching(/^Booking not permitted\. Personal trips outside/),
+    });
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+    expect(findByIdAndUpdate).not.toHaveBeenCalled();
+    expect(getTripPrice).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["stopAddress", [-77.61, 37.44]],
+    ["pickupLocation", [-77.62, 37.45]],
+    ["serviceDate", "2099-01-02"],
+    ["passengerSeats", 2],
+    ["countyId", FREE_COUNTY],
+  ])("changing %s re-checks", async (key, value) => {
+    bookingDoc = trip();
+    await update({ [key]: value });
+    expect(assertRules).toHaveBeenCalledTimes(1);
+  });
+
+  it("sending the same values again (full form save) does not re-check", async () => {
+    bookingDoc = trip();
+    await update({
+      tripReason: "Medical",
+      pickupLocation: HOME,
+      dropOffLocation: [-77.6, 37.43],
+      countyId: COUNTY,
+      passengerSeats: 1,
+      serviceDate: "2099-01-01",
+      internalPrivateNote: "call before",
+    });
+    expect(assertRules).not.toHaveBeenCalled();
+  });
+
+  it("countyId stored as ObjectId equals the same id sent as a string", async () => {
+    const { Types } = jest.requireActual("mongoose");
+    bookingDoc = trip({ countyId: new Types.ObjectId(COUNTY) });
+    await update({ countyId: COUNTY });
+    expect(assertRules).not.toHaveBeenCalled();
+  });
+
+  it("status-only changes (driver flow, cancel) never re-check", async () => {
+    bookingDoc = trip({ bookingStatus: "assigned", tripReason: "Personal", dropOffLocation: AWAY });
+    await update({ bookingStatus: "confirmed" }, driver);
+    await update({ bookingStatus: "cancelled" }, admin);
+    expect(assertRules).not.toHaveBeenCalled();
+  });
+
+  it("a rider cannot sneak a reason change past the check (field is stripped)", async () => {
+    bookingDoc = trip({ bookingStatus: "pending", driverId: undefined });
+    await update({ bookingStatus: "cancelled", tripReason: "Personal", dropOffLocation: AWAY }, rider);
+    expect(assertRules).not.toHaveBeenCalled();
+    const w = (findOneAndUpdate.mock.calls[0] ?? findByIdAndUpdate.mock.calls[0])?.[1] ?? {};
+    expect(w).not.toHaveProperty("tripReason");
+    expect(w).not.toHaveProperty("dropOffLocation");
+  });
+
+  it("staff override is passed through; a rider's is not", async () => {
+    bookingDoc = trip();
+    await update({ tripReason: "Personal", adminOverride: true, adminOverrideReason: "approved by county" });
+    expect(assertRules.mock.calls[0][0]).toMatchObject({
+      adminOverride: true,
+      adminOverrideReason: "approved by county",
+    });
+  });
+});
+
+// =====================================================================
+// Client request 2026-12-14: every booking reaches dispatch, the rider is
+// told, and only approved active drivers can be given a trip.
+describe("POST /booking — notifications", () => {
+  const helper = jest.requireMock("../../src/helpers/notificationsHelper");
+  const body = (over: any = {}) =>
+    ({
+      pickupLocation: [1, 1],
+      dropOffLocation: [2, 2],
+      mobilityRequirements: "64b7f0c2a1b2c3d4e5f6d001",
+      tripType: "one-way",
+      tripReason: "Medical",
+      passengerSeats: 1,
+      serviceDate: "2099-01-01",
+      appointmentTime: "11:00",
+      pickupTime: "10:00",
+      ...over,
+    }) as any;
+  const staffEvents = () => helper.notifyStaff.mock.calls.map((c: any[]) => c[0].event);
+
+  it("a rider's booking notifies dispatch once, linked to the booking, rider excluded", async () => {
+    await BookingServices.createBookingIntoDB(rider as any, body());
+    expect(staffEvents()).toEqual(["booking.created"]);
+    expect(helper.notifyStaff.mock.calls[0][0]).toMatchObject({
+      event: "booking.created",
+      entityType: "booking",
+      entityId: BOOKING,
+      excludeUserIds: [RIDER],
+      data: expect.objectContaining({ bookingIds: [BOOKING], count: 1, pending: true }),
+    });
+    expect(helper.notifyStaff.mock.calls[0][0].description).toMatch(/waiting for approval/i);
+  });
+
+  it("the rider gets a 'request received' notice with a dedupe key", async () => {
+    await BookingServices.createBookingIntoDB(rider as any, body());
+    const toRider = helper.sendNotifications.mock.calls
+      .map((c: any[]) => c[0])
+      .filter((n: any) => n.event === "booking.confirmed");
+    expect(toRider).toHaveLength(1);
+    expect(toRider[0]).toMatchObject({
+      receiver: expect.anything(),
+      recipientRole: "USER",
+      text: "Booking request received",
+      referenceId: BOOKING,
+      screen: "booking",
+      dedupeKey: `booking.confirmed:${BOOKING}:received`,
+    });
+    expect(String(toRider[0].receiver)).toBe(RIDER);
+  });
+
+  it("a dispatcher's booking for a rider: dispatch told (creator excluded), rider told 'confirmed'", async () => {
+    const dispatcher = { id: "64b7f0c2a1b2c3d4e5f6a002", role: "DISPATCHER" };
+    await BookingServices.createBookingIntoDB(dispatcher as any, body({ userId: OTHER_RIDER }));
+    expect(helper.notifyStaff.mock.calls[0][0].excludeUserIds).toEqual([dispatcher.id]);
+    expect(helper.notifyStaff.mock.calls[0][0].data.pending).toBe(false);
+    const toRider = helper.sendNotifications.mock.calls
+      .map((c: any[]) => c[0])
+      .find((n: any) => n.event === "booking.confirmed");
+    expect(toRider).toMatchObject({ text: "Booking confirmed" });
+    expect(String(toRider.receiver)).toBe(OTHER_RIDER);
+  });
+
+  it("a round trip without a return time also raises a will-call notice", async () => {
+    await BookingServices.createBookingIntoDB(rider as any, body({ tripType: "round-trip" }));
+    expect(staffEvents()).toEqual(["booking.created", "booking.will_call"]);
+    expect(helper.notifyStaff.mock.calls[1][0]).toMatchObject({
+      entityType: "booking",
+      entityId: BOOKING,
+    });
+  });
+
+  it("a round trip with a return time is not a will-call", async () => {
+    await BookingServices.createBookingIntoDB(
+      rider as any,
+      body({ tripType: "round-trip", returnTime: "14:00" }),
+    );
+    expect(staffEvents()).toEqual(["booking.created"]);
+  });
+
+  it("a failing dispatch notice never fails the booking", async () => {
+    helper.notifyStaff.mockRejectedValueOnce(new Error("db down"));
+    await expect(
+      BookingServices.createBookingIntoDB(rider as any, body()),
+    ).resolves.toBeTruthy();
+    expect(bookingCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("a blocked booking (funding source rule) notifies nobody", async () => {
+    const ApiError = jest.requireActual("../../src/errors/ApiErrors").default;
+    assertRules.mockRejectedValueOnce(new ApiError(400, "Booking not permitted."));
+    await expect(
+      BookingServices.createBookingIntoDB(rider as any, body({ tripReason: "Personal" })),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(helper.notifyStaff).not.toHaveBeenCalled();
+    expect(helper.sendNotifications).not.toHaveBeenCalled();
+  });
+});
+
+describe("driver assignment eligibility", () => {
+  const body = (over: any = {}) =>
+    ({
+      pickupLocation: [1, 1],
+      dropOffLocation: [2, 2],
+      mobilityRequirements: "64b7f0c2a1b2c3d4e5f6d001",
+      tripType: "one-way",
+      tripReason: "Medical",
+      passengerSeats: 1,
+      serviceDate: "2099-01-01",
+      appointmentTime: "11:00",
+      pickupTime: "10:00",
+      userId: RIDER,
+      ...over,
+    }) as any;
+  const notEligible = () => userFindOne.mockReturnValueOnce(makeQuery(null));
+
+  it("the eligibility lookup asks for an approved, verified, not banned DRIVER", async () => {
+    await BookingServices.createBookingIntoDB(admin as any, body({ driverId: DRIVER }));
+    expect(userFindOne.mock.calls[0][0]).toEqual({
+      _id: DRIVER,
+      role: "DRIVER",
+      applicationStatus: "approved",
+      isAdminVerifiedDriver: true,
+      isBanned: { $ne: true },
+    });
+    expect(bookingCreate.mock.calls[0][0].bookingStatus).toBe("assigned");
+  });
+
+  it("staff can't book with a pending / rejected / banned driver (400, nothing saved)", async () => {
+    notEligible();
+    await expect(
+      BookingServices.createBookingIntoDB(admin as any, body({ driverId: OTHER_DRIVER })),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(bookingCreate).not.toHaveBeenCalled();
+  });
+
+  it("a malformed driver id is a 400 without a lookup", async () => {
+    await expect(
+      BookingServices.createBookingIntoDB(admin as any, body({ driverId: "nope" })),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(userFindOne).not.toHaveBeenCalled();
+  });
+
+  it("a rider's driverId is dropped, never looked up", async () => {
+    await BookingServices.createBookingIntoDB(rider as any, body({ driverId: OTHER_DRIVER }));
+    expect(userFindOne).not.toHaveBeenCalled();
+    expect(bookingCreate.mock.calls[0][0].driverId).toBeUndefined();
+  });
+
+  it("PATCH: re-assigning to an ineligible driver is a 400 and nothing is written", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "confirmed", driverId: undefined });
+    notEligible();
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER } as any, admin),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+    expect(findByIdAndUpdate).not.toHaveBeenCalled();
+    expect(isDriverOnDuty).not.toHaveBeenCalled();
+  });
+
+  it("PATCH: an eligible driver still has to be on duty", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "confirmed", driverId: undefined });
+    isDriverOnDuty.mockResolvedValueOnce(false);
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER } as any, admin),
+    ).rejects.toMatchObject({ statusCode: 400 });
+  });
+});
+
+describe("PATCH /booking/:id — who is told", () => {
+  const helper = jest.requireMock("../../src/helpers/notificationsHelper");
+  const update = (payload: any, user: any) =>
+    BookingServices.updateBookingInDB(BOOKING, payload, user);
+
+  it("a rider cancelling tells dispatch (booking.cancelled, linked)", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "confirmed" });
+    await update({ bookingStatus: "cancelled" }, rider);
+    const cancelled = helper.notifyStaff.mock.calls
+      .map((c: any[]) => c[0])
+      .filter((n: any) => n.event === "booking.cancelled");
+    expect(cancelled).toHaveLength(1);
+    expect(cancelled[0]).toMatchObject({ entityType: "booking", entityId: BOOKING });
+  });
+
+  it("a rider cancelling also pushes the assigned driver", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "assigned" });
+    await update({ bookingStatus: "cancelled" }, rider);
+    const pushedTo = helper.sendPushNotification.mock.calls.map((c: any[]) => String(c[0].userIds));
+    expect(pushedTo).toContain(DRIVER);
+  });
+
+  it("staff cancelling does not notify dispatch about itself", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "confirmed" });
+    await update({ bookingStatus: "cancelled" }, admin);
+    const events = helper.notifyStaff.mock.calls.map((c: any[]) => c[0].event);
+    expect(events).not.toContain("booking.cancelled");
+  });
+
+  it("staff changing trip details pushes the assigned driver", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "assigned" });
+    await update({ pickupTime: "09:30" }, admin);
+    const pushedTo = helper.sendPushNotification.mock.calls.map((c: any[]) => String(c[0].userIds));
+    expect(pushedTo).toContain(DRIVER);
+  });
+
+  it("a driver's own status update does not push the driver", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "assigned" });
+    await update({ bookingStatus: "in-progress" }, driver).catch(() => undefined);
+    const pushedTo = helper.sendPushNotification.mock.calls.map((c: any[]) => String(c[0].userIds));
+    expect(pushedTo).not.toContain(DRIVER);
+  });
+});
+
+describe("POST /booking — recent addresses", () => {
+  const body = (over: any = {}) =>
+    ({
+      pickupLocation: [-77.59, 37.42],
+      dropOffLocation: [-77.43, 37.54],
+      mobilityRequirements: "64b7f0c2a1b2c3d4e5f6d001",
+      tripType: "one-way",
+      tripReason: "Medical",
+      passengerSeats: 1,
+      serviceDate: "2099-01-01",
+      appointmentTime: "11:00",
+      pickupTime: "10:00",
+      pickupAddress: "9 Oak Rd, Chester",
+      dropOffAddress: "VCU Clinic",
+      ...over,
+    }) as any;
+
+  it("a rider's booking saves the address text and remembers it for the rider", async () => {
+    await BookingServices.createBookingIntoDB(rider as any, body({ stopAddress: [-77.5, 37.5], stopAddressText: "Pharmacy" }));
+    expect(bookingCreate.mock.calls[0][0]).toMatchObject({
+      pickupAddress: "9 Oak Rd, Chester",
+      dropOffAddress: "VCU Clinic",
+      stopAddressText: "Pharmacy",
+    });
+    expect(recordAddresses).toHaveBeenCalledTimes(1);
+    const [owner, uses] = recordAddresses.mock.calls[0];
+    expect(String(owner)).toBe(RIDER);
+    expect(uses).toEqual([
+      { address: "9 Oak Rd, Chester", location: [-77.59, 37.42] },
+      { address: "Pharmacy", location: [-77.5, 37.5] },
+      { address: "VCU Clinic", location: [-77.43, 37.54] },
+    ]);
+  });
+
+  it("staff booking for a passenger: remembered under the passenger, not the dispatcher", async () => {
+    await BookingServices.createBookingIntoDB(admin as any, body({ userId: OTHER_RIDER }));
+    expect(String(recordAddresses.mock.calls[0][0])).toBe(OTHER_RIDER);
+  });
+
+  it("a rider can't file addresses under another rider", async () => {
+    await BookingServices.createBookingIntoDB(rider as any, body({ userId: OTHER_RIDER }));
+    expect(String(recordAddresses.mock.calls[0][0])).toBe(RIDER);
+  });
+
+  it("a blocked booking remembers nothing", async () => {
+    const ApiError = jest.requireActual("../../src/errors/ApiErrors").default;
+    assertRules.mockRejectedValueOnce(new ApiError(400, "Booking not permitted."));
+    await expect(BookingServices.createBookingIntoDB(rider as any, body())).rejects.toBeTruthy();
+    expect(recordAddresses).not.toHaveBeenCalled();
   });
 });

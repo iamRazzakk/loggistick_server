@@ -12,9 +12,11 @@ router.get(
   checkDispatcherRoute("/drivers"),
   ApplicationsController.getAllDriver,
 );
+// Dispatchers who can open the Applications page may decide too.
 router.patch(
   "/:id",
-  auth(USER_ROLES.SUPER_ADMIN),
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/applications"),
   ApplicationsController.updateDriverApplicationsStatus,
 );
 

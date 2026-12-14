@@ -115,7 +115,7 @@ describe("PATCH /user/driver-application (driver edits own application)", () => 
 describe.each([
   ["driver applications", () => UserService.getAllDriverApplicationsFromDB, {
     role: "DRIVER",
-    applicationStatus: "pending",
+    applicationStatus: { $in: ["pending", "info_requested"] },
     isAdminVerifiedDriver: false,
   }],
   ["dispatchers", () => UserService.getAllDispatchersFromDB, { role: "DISPATCHER" }],

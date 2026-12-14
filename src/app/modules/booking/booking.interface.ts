@@ -11,6 +11,10 @@ export type IBooking = {
   pickupLocation: number[];
   dropOffLocation: number[];
   stopAddress?: number[];
+  /** Address text as the user picked it (for display + recent addresses). */
+  pickupAddress?: string;
+  dropOffAddress?: string;
+  stopAddressText?: string;
   mobilityRequirements: Types.ObjectId;
   tripNote?: string;
   internalPrivateNote?: string;

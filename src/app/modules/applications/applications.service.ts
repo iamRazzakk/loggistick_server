@@ -7,6 +7,11 @@ import { VehicleAssign } from "../vehicleassign";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { emailHelper } from "../../../helpers/emailHelper";
 import { errorLogger } from "../../../shared/logger";
+import {
+  sendNotifications,
+  sendPushNotification,
+} from "../../../helpers/notificationsHelper";
+import { NotificationEvent } from "../notification";
 
 /**
  * Never sent to the dashboard. Dispatchers can read this list, and these are
@@ -24,12 +29,42 @@ const DRIVER_HIDDEN_FIELDS = [
   .map((field) => `-${field}`)
   .join(" ");
 
-const APPLICATION_DECISIONS = ["approved", "rejected"] as const;
+const APPLICATION_DECISIONS = ["approved", "rejected", "info_requested"] as const;
 type ApplicationDecision = (typeof APPLICATION_DECISIONS)[number];
+
+/** Longest reason / note a reviewer can send (matches the User schema). */
+export const APPLICATION_NOTE_MAX = 1000;
+
+/** What the driver sees in the app (in-app row + push) for each decision. */
+const DECISION_COPY: Record<
+  ApplicationDecision,
+  { event: NotificationEvent; title: string; body: (note: string) => string }
+> = {
+  approved: {
+    event: "driver_application.approved",
+    title: "Application approved",
+    body: () => "Your driver application was approved. You can now go on duty and take trips.",
+  },
+  rejected: {
+    event: "driver_application.rejected",
+    title: "Application not approved",
+    body: (note) => `Your driver application was not approved. Reason: ${note}`,
+  },
+  info_requested: {
+    event: "driver_application.info_requested",
+    title: "More information needed",
+    body: (note) =>
+      `Please update your driver application and submit it again. We need: ${note}`,
+  },
+};
+
+const cleanNote = (value: unknown) =>
+  typeof value === "string" ? value.trim() : "";
 
 const updateDriverApplicationsStatusToDB = async (
   id: string,
-  payload: { applicationStatus?: unknown },
+  payload: { applicationStatus?: unknown; reason?: unknown; note?: unknown },
+  reviewer?: { id?: unknown; [key: string]: unknown },
 ) => {
   // Explicit 24-hex check (Types.ObjectId.isValid semantics vary by bson version).
   if (typeof id !== "string" || !/^[0-9a-f]{24}$/i.test(id)) {
@@ -39,39 +74,113 @@ const updateDriverApplicationsStatusToDB = async (
   if (!APPLICATION_DECISIONS.includes(status as ApplicationDecision)) {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
-      'applicationStatus must be "approved" or "rejected"',
+      'applicationStatus must be "approved", "rejected" or "info_requested"',
+    );
+  }
+  const decision = status as ApplicationDecision;
+  // Reject needs a reason, "request info" needs a note: the driver is told it.
+  const note = cleanNote(decision === "rejected" ? payload.reason : payload.note);
+  if (decision !== "approved" && !note) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      decision === "rejected"
+        ? "A reason is required to reject an application"
+        : "Say what information the driver must add",
+    );
+  }
+  if (note.length > APPLICATION_NOTE_MAX) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `The note can be at most ${APPLICATION_NOTE_MAX} characters`,
     );
   }
 
   // Only drivers; the verified flag always follows the decision, so a driver
   // can never be "approved but unverified" or "rejected but verified".
+  const update: Record<string, unknown> = {
+    $set: {
+      applicationStatus: decision,
+      isAdminVerifiedDriver: decision === "approved",
+      applicationReviewedAt: new Date(),
+      ...(decision === "rejected" ? { rejectionReason: note } : {}),
+      ...(decision === "info_requested" ? { infoRequestNote: note } : {}),
+    },
+    $unset: {
+      ...(decision !== "rejected" ? { rejectionReason: "" } : {}),
+      ...(decision !== "info_requested" ? { infoRequestNote: "" } : {}),
+    },
+  };
   const driver = await User.findOneAndUpdate(
     { _id: id, role: USER_ROLES.DRIVER },
-    {
-      $set: {
-        applicationStatus: status,
-        isAdminVerifiedDriver: status === "approved",
-      },
-    },
+    update,
     { new: true, runValidators: true, projection: DRIVER_HIDDEN_FIELDS },
   ).lean();
   if (!driver) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Driver not found");
   }
 
-  // Tell the driver the decision. It is already saved, so a mail-queue
-  // failure is logged and never turns it into an error response.
+  // The decision is saved; nothing below may turn it into an error response.
+
+  // A driver who is no longer approved must leave the dispatch pool.
+  if (decision !== "approved") {
+    try {
+      // Loaded on use: keeps the duty queue out of this module's import graph.
+      const { endDutyIfOnDuty } = await import("../driverduty");
+      await endDutyIfOnDuty(id);
+    } catch (error) {
+      errorLogger.error(`Failed to end duty for driver ${id}`, error);
+    }
+  }
+
+  // In-app notice (bell, offline-safe) + push, then the email.
+  const copy = DECISION_COPY[decision];
+  const body = copy.body(note);
+  try {
+    await sendNotifications({
+      text: copy.title,
+      description: body,
+      sender: reviewer?.id ?? driver._id,
+      receiver: driver._id,
+      recipientRole: USER_ROLES.DRIVER,
+      referenceId: id,
+      screen: "driver_application",
+      type: "user",
+      event: copy.event,
+      entityType: "driver_application",
+      entityId: id,
+    });
+  } catch (error) {
+    errorLogger.error(`Failed to save driver ${decision} notice`, error);
+  }
+  try {
+    await sendPushNotification({
+      userIds: String(driver._id),
+      title: copy.title,
+      body,
+      data: {
+        screen: "driver_application",
+        event: copy.event,
+        referenceId: id,
+        applicationStatus: decision,
+      },
+    });
+  } catch (error) {
+    errorLogger.error(`Failed to queue driver ${decision} push`, error);
+  }
+
   const name =
     `${driver.firstName ?? ""} ${driver.middleName ? driver.middleName + " " : ""}${driver.lastName ?? ""}`.trim() ||
     "there";
   const decisionEmail =
-    status === "approved"
+    decision === "approved"
       ? emailTemplate.driverApproved({ email: driver.email, name })
-      : emailTemplate.driverRejected({ email: driver.email, name });
+      : decision === "rejected"
+        ? emailTemplate.driverRejected({ email: driver.email, name, reason: note })
+        : emailTemplate.driverInfoRequested({ email: driver.email, name, note });
   try {
     await emailHelper.sendEmail(decisionEmail);
   } catch (error) {
-    errorLogger.error(`Failed to queue driver ${status} email`, error);
+    errorLogger.error(`Failed to queue driver ${decision} email`, error);
   }
 
   return driver;

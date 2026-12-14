@@ -32,6 +32,7 @@ import { DriverDutyRoutes } from "../modules/driverduty/driverduty.route";
 import { DriverTrackingRoutes } from "../modules/drivertracking/drivertracking.route";
 import { SystemLogRoutes } from "../modules/systemLog/systemLog.route";
 import { TripActivityRoutes } from "../modules/tripActivity/tripActivity.route";
+import { RecentAddressRoutes } from "../modules/recentAddress/recentAddress.route";
 
 const router = express.Router();
 
@@ -69,6 +70,7 @@ const apiRoutes = [
   { path: "/driver-tracking", route: DriverTrackingRoutes },
   { path: "/system-logs", route: SystemLogRoutes },
   { path: "/trip-activities", route: TripActivityRoutes },
+  { path: "/recent-addresses", route: RecentAddressRoutes },
 ];
 
 apiRoutes.forEach((route) => router.use(route.path, route.route));

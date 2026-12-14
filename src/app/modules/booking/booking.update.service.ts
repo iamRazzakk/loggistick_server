@@ -15,7 +15,11 @@ import {
   fareAfterChargeOutcome,
 } from "./pricing/fareAdjustments";
 import { getTripPrice } from "./pricing/tripQuote";
-import { sendPushNotification } from "../../../helpers/notificationsHelper";
+import { assertContractRulesBeforePrice } from "./booking.contractRules";
+import {
+  notifyStaff,
+  sendPushNotification,
+} from "../../../helpers/notificationsHelper";
 import { errorLogger } from "../../../shared/logger";
 import { emitBookingStatus } from "./booking.events";
 import { notifyDriverRemoved } from "./booking.assignNotify";
@@ -33,6 +37,7 @@ import {
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 import { TripActivityServices } from "../tripActivity";
 import { isDriverOnDuty } from "../driverduty";
+import { assertAssignableDriver } from "./booking.driverEligibility";
 import { County } from "../serviceAndTariff";
 
 
@@ -46,6 +51,39 @@ const PRICING_INPUTS = [
   "actualGpsMileage",
   "countyId",
   "selectedRouteMiles",
+] as const;
+
+/**
+ * Fields the funding-source rules depend on. Changing one on an existing
+ * booking re-runs the rules (trip reason × inside/outside, stops, companions,
+ * trip limits). Without this, an edit could turn a booking into e.g. a
+ * Personal trip outside the county.
+ */
+const RULE_INPUTS = [
+  "tripReason",
+  "pickupLocation",
+  "dropOffLocation",
+  "stopAddress",
+  "countyId",
+  "serviceDate",
+  "passengerSeats",
+] as const;
+
+const sameValue = (a: unknown, b: unknown) =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** Changing one of these on an assigned trip notifies the driver. */
+const TRIP_DETAIL_FIELDS = [
+  "serviceDate",
+  "pickupTime",
+  "appointmentTime",
+  "returnTime",
+  "pickupLocation",
+  "dropOffLocation",
+  "stopAddress",
+  "passengerSeats",
+  "mobilityRequirements",
+  "tripNote",
 ] as const;
 
 const ROUTE_POINT_FIELDS = [
@@ -253,6 +291,7 @@ export const updateBookingInDB = async (
 
   // Only staff can (re)assign a driver, so only staff reach the duty lookup.
   if (payload.driverId) {
+    await assertAssignableDriver(payload.driverId);
     const onDuty = await isDriverOnDuty(String(payload.driverId));
     if (!onDuty) {
       throw new ApiError(
@@ -346,6 +385,45 @@ export const updateBookingInDB = async (
       checkoutUrl: payment.checkoutUrl,
       paymentStatus: payment.booking.paymentStatus,
     };
+  }
+
+  const extras = payload as IBooking & {
+    countyId?: unknown;
+    adminOverride?: boolean;
+    adminOverrideReason?: string;
+  };
+  const existingRecord = existing.toObject() as unknown as Record<string, unknown>;
+  const rulesChanged = RULE_INPUTS.some((key) => {
+    const next = (extras as unknown as Record<string, unknown>)[key];
+    if (next === undefined) return false;
+    const before = existingRecord[key];
+    // ObjectIds compare as strings.
+    const norm = (v: unknown) =>
+      v instanceof Types.ObjectId ? v.toString() : v;
+    return !sameValue(norm(next), norm(before));
+  });
+  if (rulesChanged) {
+    const merged = { ...existingRecord, ...payload } as IBooking & {
+      countyId?: unknown;
+    };
+    const stop = merged.stopAddress as unknown as number[] | undefined;
+    // Minimum booking notice is a rule for NEW bookings; it is not
+    // re-checked on edits (pickupTime left out), dispatch may edit same day.
+    await assertContractRulesBeforePrice({
+      pickup: merged.pickupLocation as [number, number],
+      dropoff: merged.dropOffLocation as [number, number],
+      stop: stop?.length ? (stop as [number, number]) : undefined,
+      countyId: merged.countyId ? String(merged.countyId) : undefined,
+      userId: merged.userId ? String(merged.userId) : undefined,
+      serviceDate: merged.serviceDate,
+      tripReason: merged.tripReason,
+      passengerSeats: merged.passengerSeats,
+      adminOverride: STAFF.has(user.role) ? extras.adminOverride : undefined,
+      adminOverrideReason: STAFF.has(user.role)
+        ? extras.adminOverrideReason
+        : undefined,
+      excludeBookingId: id,
+    });
   }
 
   const shouldReprice = PRICING_INPUTS.some(
@@ -557,9 +635,23 @@ export const updateBookingInDB = async (
       ? tripStatusCopy("assigned", "driver", ctx)
       : copyFor("driver");
 
+  // Trip details a driver works from (time, place, seats, notes). Staff
+  // changing them on an assigned trip = "trip modified" for the driver.
+  const detailsChanged =
+    !statusChanged &&
+    !driverChanged &&
+    TRIP_DETAIL_FIELDS.some(
+      (key) =>
+        payload[key] !== undefined &&
+        !sameValue(
+          (existing.toObject() as unknown as Record<string, unknown>)[key],
+          (booking!.toObject() as unknown as Record<string, unknown>)[key],
+        ),
+    );
+
   // Live update for the rider's and driver's apps, also saved in their
   // notification lists (see emitBookingStatus).
-  if (statusChanged || paymentChanged || driverChanged) {
+  if (statusChanged || paymentChanged || driverChanged || detailsChanged) {
     await emitBookingStatus(
       booking.toObject(),
       { rider: riderCopy, driver: driverCopy },
@@ -592,6 +684,27 @@ export const updateBookingInDB = async (
     if (riderId && riderId !== actorId) {
       await push(riderId, tripStatusCopy("assigned", "rider", ctx));
     }
+  }
+  const cancelledNow =
+    booking.bookingStatus === "cancelled" &&
+    existing.bookingStatus !== "cancelled";
+  // Driver app: a cancelled trip and a changed trip are pushed too.
+  if (cancelledNow && driverId && driverId !== actorId) {
+    await push(driverId, tripStatusCopy("cancelled", "driver", ctx));
+  }
+  if (detailsChanged && driverId && driverId !== actorId) {
+    await push(driverId, tripDetailsUpdatedCopy("driver", ctx));
+  }
+  // Dispatch dashboard: the rider cancelled their own trip.
+  if (cancelledNow && user.role === USER_ROLES.USER) {
+    await notifyStaff({
+      event: "booking.cancelled",
+      text: `${ctx.riderName || "A rider"} cancelled trip #${ctx.tripNo}`,
+      description: `Trip on ${ctx.date}${ctx.time ? ` at ${ctx.time}` : ""} was cancelled by the rider.`,
+      entityType: "booking",
+      entityId: booking._id.toString(),
+      sender: actorId,
+    });
   }
   // The driver who was taken off the trip (reassigned or unassigned).
   if (

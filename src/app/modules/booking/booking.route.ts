@@ -105,6 +105,13 @@ router
     auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN, USER_ROLES.USER),
     BookingController.checkContractRules,
   );
+// suggested pickup from appointment time + driving time + arrival buffer
+router
+  .route("/suggest-pickup")
+  .post(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN, USER_ROLES.USER),
+    BookingController.suggestPickup,
+  );
 // calculate total trip price
 router
   .route("/calculate-price")

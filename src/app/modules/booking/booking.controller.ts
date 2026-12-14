@@ -8,6 +8,7 @@ import { presentQuoteForViewer } from "./booking.presenter";
 import { sendDownload } from "../../../helpers/sendDownload";
 import ApiError from "../../../errors/ApiErrors";
 import { evaluateContractRules } from "./booking.contractRules";
+import { suggestPickupTime } from "./booking.pickupSuggestion";
 import { parseSelectedRouteMiles } from "./pricing/tripPricing";
 
 const isLngLat = (value: unknown): value is [number, number] =>
@@ -266,8 +267,42 @@ const checkContractRules = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+/**
+ * Suggested pickup for an appointment: appointment − driving time (traffic)
+ * − the funding source's arrival buffer. Also returns the latest time the
+ * trip may be booked (pickup − minimum booking notice).
+ */
+const suggestPickup = catchAsync(async (req: Request, res: Response) => {
+  const pickup = req.body.pickup ?? req.body.pickupLocation;
+  const dropoff = req.body.dropoff ?? req.body.dropOffLocation;
+  const stop = req.body.stop ?? req.body.stopAddress;
+  if (!isLngLat(pickup) || !isLngLat(dropoff) || (stop != null && !isLngLat(stop))) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Pickup, dropoff and stop must be [longitude, latitude].",
+    );
+  }
+  const isRider = req.user?.role === USER_ROLES.USER;
+  const data = await suggestPickupTime({
+    pickup,
+    dropoff,
+    stop: stop ?? undefined,
+    serviceDate: String(req.body.serviceDate ?? ""),
+    appointmentTime: String(req.body.appointmentTime ?? ""),
+    countyId: isRider ? undefined : req.body.countyId,
+    userId: isRider ? req.user?.id : req.body.userId,
+  });
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Suggested pickup time",
+    data,
+  });
+});
+
 export const BookingController = {
   checkContractRules,
+  suggestPickup,
   createBooking,
   getAllMyBookings,
   getAllBookings,

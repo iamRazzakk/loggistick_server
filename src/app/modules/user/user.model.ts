@@ -140,9 +140,13 @@ const userSchema = new Schema<IUser, UserModal>(
     },
     applicationStatus: {
       type: String,
-      enum: ["pending", "approved", "rejected"],
+      enum: ["pending", "approved", "rejected", "info_requested"],
       default: "pending",
     },
+    // Set by the reviewer; shown to the driver. Cleared on approval.
+    rejectionReason: { type: String, trim: true, maxlength: 1000 },
+    infoRequestNote: { type: String, trim: true, maxlength: 1000 },
+    applicationReviewedAt: { type: Date },
     isOnDuty: {
       type: Boolean,
       default: false,

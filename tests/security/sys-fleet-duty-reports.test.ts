@@ -67,7 +67,11 @@ jest.mock("../../src/shared/emailTemplate", () => ({
 
 const duty: Record<string, jest.Mock> = { find: jest.fn(), exists: jest.fn(async () => null) };
 jest.mock("../../src/app/modules/driverduty/driverduty.model", () => ({ DriverDuty: duty }));
-const toggle = jest.fn(async () => ({ action: "on", duty: {} }));
+const toggle = jest.fn(async (): Promise<any> => ({ action: "on", duty: {} }));
+const notifyStaff = jest.fn(async (_n: any) => 1);
+jest.mock("../../src/helpers/notificationsHelper", () => ({
+  notifyStaff: (n: any) => notifyStaff(n),
+}));
 jest.mock("../../src/app/modules/driverduty/driverduty.processor", () => ({
   applyDutyToggleInCache: (...a: any[]) => (toggle as any)(...a),
   flushDutyToDB: jest.fn(async () => ({})),
@@ -127,6 +131,38 @@ describe("driver duty", () => {
     );
     await DriverDutyServices.toggleDutyIntoDB(asDriver);
     expect(toggle).toHaveBeenCalledWith(DRIVER);
+  });
+
+  it("going on duty tells dispatch (driver.status, linked to the driver)", async () => {
+    user.findById.mockReturnValue(
+      makeQuery({ applicationStatus: "approved", isAdminVerifiedDriver: true }, calls),
+    );
+    await DriverDutyServices.toggleDutyIntoDB(asDriver);
+    expect(notifyStaff).toHaveBeenCalledTimes(1);
+    expect(notifyStaff.mock.calls[0][0]).toMatchObject({
+      event: "driver.status",
+      entityType: "driver",
+      entityId: DRIVER,
+      data: { action: "on" },
+    });
+    expect(notifyStaff.mock.calls[0][0].text).toMatch(/on duty$/);
+    expect(notifyStaff.mock.calls[0][0].dedupeKey).toMatch(new RegExp(`^driver.status:${DRIVER}:on:\\d+$`));
+  });
+
+  it("going off duty tells dispatch too", async () => {
+    onDuty.mockResolvedValue(true);
+    toggle.mockResolvedValueOnce({ action: "off", duty: {} });
+    user.findById.mockReturnValue(makeQuery({ firstName: "Dana", lastName: "Lee" }, calls));
+    await DriverDutyServices.toggleDutyIntoDB(asDriver);
+    expect(notifyStaff.mock.calls[0][0].text).toBe("Dana Lee is off duty");
+  });
+
+  it("a refused toggle (unapproved) tells nobody", async () => {
+    user.findById.mockReturnValue(makeQuery({ applicationStatus: "pending" }, calls));
+    await expect(DriverDutyServices.toggleDutyIntoDB(asDriver)).rejects.toMatchObject({
+      statusCode: 403,
+    });
+    expect(notifyStaff).not.toHaveBeenCalled();
   });
 
   it("going OFF duty is always allowed (no approval lookup)", async () => {
