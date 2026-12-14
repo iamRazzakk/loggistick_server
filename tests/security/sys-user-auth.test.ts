@@ -166,6 +166,61 @@ describe("POST /auth/login: no user enumeration", () => {
   });
 });
 
+// ---------------------------------------------------------------- driver sign-in by application status
+describe("POST /auth/login + social-login: which drivers may sign in", () => {
+  const driver = (over: any) =>
+    baseUser({ role: "DRIVER", email: "drv@x.io", ...over });
+  const login = () =>
+    AuthService.loginUserFromDB({ email: "drv@x.io", password: "correct-pass" } as any);
+
+  it.each([
+    ["approved", { isAdminVerifiedDriver: true, applicationStatus: "approved" }],
+    // asked for more information: may sign in to fix the application
+    ["info_requested", { isAdminVerifiedDriver: false, applicationStatus: "info_requested" }],
+  ])("%s driver: signs in", async (_l, over) => {
+    users = [driver(over)];
+    const res: any = await login();
+    expect(res.accessToken).toBeTruthy();
+  });
+
+  it.each([
+    ["pending", { applicationStatus: "pending" }],
+    ["rejected", { applicationStatus: "rejected" }],
+    ["no status", {}],
+    ["status text in other case", { applicationStatus: "INFO_REQUESTED" }],
+  ])("%s driver: still refused", async (_l, over) => {
+    users = [driver({ isAdminVerifiedDriver: false, ...over })];
+    const res = await errorOf(login());
+    expect(res?.status).toBe(400);
+    expect(res?.message).toMatch(/admin verification/i);
+  });
+
+  it("info_requested but banned: refused", async () => {
+    users = [driver({ applicationStatus: "info_requested", isBanned: true })];
+    expect((await errorOf(login()))?.message).toMatch(/banned/i);
+  });
+
+  it("riders are not affected by the driver rule", async () => {
+    users = [baseUser({ email: "drv@x.io", applicationStatus: "pending" })];
+    const res: any = await login();
+    expect(res.accessToken).toBeTruthy();
+  });
+
+  it("social login: info_requested signs in, pending is refused", async () => {
+    verifyIdToken.mockResolvedValue({
+      uid: "g-drv",
+      email: "drv@x.io",
+      email_verified: true,
+      firebase: { sign_in_provider: "google.com" },
+    });
+    users = [driver({ socialId: "g-drv", isAdminVerifiedDriver: false, applicationStatus: "info_requested" })];
+    expect(((await AuthService.socialLoginFromDB({ token: "t" } as any)) as any).accessToken).toBeTruthy();
+    users = [driver({ socialId: "g-drv", isAdminVerifiedDriver: false, applicationStatus: "pending" })];
+    const res = await errorOf(AuthService.socialLoginFromDB({ token: "t" } as any));
+    expect(res?.message).toMatch(/admin verification/i);
+  });
+});
+
 // ---------------------------------------------------------------- OTP
 describe("POST /auth/verify-email: OTP brute force", () => {
   it("locks the OTP after 5 wrong guesses (the right code no longer works)", async () => {

@@ -11,6 +11,19 @@ import { USER_ROLES } from "../../../enums/user";
 import { setDispatcherRoutes } from "../../../helpers/dispatcherRouteCache";
 import { getFirebaseAuth } from "../../../firebase";
 
+/**
+ * Drivers may sign in once approved, or while the admin has asked them for
+ * more information (so they can fix their application in the app). They
+ * still can't go on duty or be given trips until approved (driverduty
+ * toggle and booking.driverEligibility check that separately).
+ */
+export const driverMaySignIn = (user: {
+  isAdminVerifiedDriver?: boolean;
+  applicationStatus?: string;
+}) =>
+  user.isAdminVerifiedDriver === true ||
+  user.applicationStatus === "info_requested";
+
 /** Same answer for "no such user", "wrong password" and "no password set". */
 const INVALID_LOGIN = "Invalid email or password!";
 /**
@@ -51,7 +64,7 @@ export const loginUserFromDB = async (payload: ILoginData) => {
     );
   }
   if (user.role === USER_ROLES.DRIVER) {
-    if (!user.isAdminVerifiedDriver) {
+    if (!driverMaySignIn(user)) {
       throw new ApiError(
         StatusCodes.BAD_REQUEST,
         "Please wait for admin verification!",
@@ -187,7 +200,7 @@ export const socialLoginFromDB = async (payload: ISocialLoginData) => {
   }
 
   // 3. Same checks as normal login (device token is optional, see login)
-  if (user.role === USER_ROLES.DRIVER && !user.isAdminVerifiedDriver) {
+  if (user.role === USER_ROLES.DRIVER && !driverMaySignIn(user)) {
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       "Please wait for admin verification!",
