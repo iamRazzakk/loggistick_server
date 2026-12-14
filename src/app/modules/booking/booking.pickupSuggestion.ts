@@ -221,6 +221,8 @@ export const suggestPickupTime = async (
     latestBookingAt:
       latestBookingAt == null ? null : new Date(latestBookingAt).toISOString(),
     latestBookingLabel,
+    /** True when the suggested pickup time is already over. */
+    pickupInPast: pickupInstant != null && pickupInstant < Date.now(),
     /** False when the booking is already past the minimum notice. */
     meetsMinimumNotice:
       latestBookingAt == null || noticeHours <= 0 || Date.now() <= latestBookingAt,

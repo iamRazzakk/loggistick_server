@@ -251,4 +251,26 @@ describe("advance booking hours on same-day trips", () => {
     const result = await run(90, [-77.3, 37.4]);
     expect(result.violations).toEqual([]);
   });
+
+  it("pickup already passed: one clear message (not the notice one)", async () => {
+    county = rulesCounty();
+    const result = await run(-30, [-77.5, 37.4]);
+    expect(result.violations).toEqual([
+      "This pickup time has already passed. Choose a later time or date.",
+    ]);
+  });
+
+  it("pickup already passed is refused even with NO minimum notice set", async () => {
+    county = fenceCounty([polygon([BOX])], { eligibility: {}, programRules: {} });
+    const result = await run(-5, [-77.5, 37.4]);
+    expect(result.violations).toEqual([
+      "This pickup time has already passed. Choose a later time or date.",
+    ]);
+  });
+
+  it("no minimum notice: a pickup a few minutes ahead is fine", async () => {
+    county = fenceCounty([polygon([BOX])], { eligibility: {}, programRules: {} });
+    const result = await run(10, [-77.5, 37.4]);
+    expect(result.violations).toEqual([]);
+  });
 });

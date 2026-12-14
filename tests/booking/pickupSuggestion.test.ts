@@ -171,6 +171,22 @@ describe("suggestPickupTime", () => {
     expect(result.meetsMinimumNotice).toBe(false);
   });
 
+  it("pickup time already over → pickupInPast true (and notice missed)", async () => {
+    // Pickup is 1:30 PM; it is now 1:31 PM.
+    nowSpy.mockReturnValue(businessDateTimeToInstant(DAY, 13 * 60 + 31)!);
+    const result = await suggestPickupTime(input(), async () => minutesOf(25 * 60));
+    expect(result.pickupTime).toBe("1:30 PM");
+    expect(result.pickupInPast).toBe(true);
+    expect(result.meetsMinimumNotice).toBe(false);
+  });
+
+  it("notice missed but pickup still ahead → pickupInPast false", async () => {
+    nowSpy.mockReturnValue(businessDateTimeToInstant(DAY, 12 * 60)!);
+    const result = await suggestPickupTime(input(), async () => minutesOf(25 * 60));
+    expect(result.pickupInPast).toBe(false);
+    expect(result.meetsMinimumNotice).toBe(false);
+  });
+
   it("notice exactly at the latest moment is still allowed", async () => {
     nowSpy.mockReturnValue(businessDateTimeToInstant(DAY, 11 * 60 + 30)!);
     const result = await suggestPickupTime(input(), async () => minutesOf(25 * 60));

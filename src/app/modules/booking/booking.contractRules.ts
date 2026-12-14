@@ -227,12 +227,19 @@ export const evaluateContractRules = async (
     zone === "inside"
       ? program.advanceBookingHoursInside ?? 0
       : program.advanceBookingHoursOutside ?? 0;
-  if (advanceHours > 0 && input.serviceDate && input.pickupTime) {
+  // pickupTime is only sent for new bookings (edits leave it out), so a
+  // same-day edit of an earlier trip is not refused here.
+  if (input.serviceDate && input.pickupTime) {
     const minutes = clockToMinutes(input.pickupTime);
     // Pickup is wall-clock time in the business time zone, not the server's.
     const pickupAt =
       minutes == null ? null : businessDateTimeToInstant(input.serviceDate, minutes);
-    if (pickupAt != null) {
+    if (pickupAt != null && pickupAt < Date.now()) {
+      // Always, even when the funding source has no minimum notice.
+      violations.push(
+        "This pickup time has already passed. Choose a later time or date.",
+      );
+    } else if (pickupAt != null && advanceHours > 0) {
       const hoursBefore = (pickupAt - Date.now()) / 3_600_000;
       if (hoursBefore < advanceHours) {
         violations.push(
