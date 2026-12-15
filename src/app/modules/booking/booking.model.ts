@@ -228,6 +228,14 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
       ],
       default: undefined,
     },
+    /** Driver's last shared GPS on this trip (throttled; for arrival checks). */
+    driverLastLocation: {
+      type: new Schema(
+        { lat: Number, lng: Number, at: Date },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     /** Where the booking was first submitted. Set once by the server. */
     bookingChannel: {
       type: String,

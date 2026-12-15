@@ -220,6 +220,8 @@ const countySchema = new Schema<ICounty>(
       advanceBookingHoursInside: { type: Number, default: 0, min: 0 },
       advanceBookingHoursOutside: { type: Number, default: 0, min: 0 },
       arrivalBufferMinutes: { type: Number, default: 5, min: 0, max: 240 },
+      /** How close (meters) the driver's fresh GPS must be to mark Arrived / Drop off. */
+      gpsArrivalToleranceMeters: { type: Number, min: 50, max: 5000 },
     },
     reporting: {
       templateName: { type: String },

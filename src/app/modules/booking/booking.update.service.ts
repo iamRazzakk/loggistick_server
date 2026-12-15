@@ -40,6 +40,14 @@ import { TripActivityServices } from "../tripActivity";
 import { isDriverOnDuty } from "../driverduty";
 import { assertAssignableDriver } from "./booking.driverEligibility";
 import { County } from "../serviceAndTariff";
+import {
+  checkStepPosition,
+  DEFAULT_GPS_TOLERANCE_M,
+  DRIVER_STEPS,
+  driverStepError,
+  farFromPlaceMessage,
+  SHORT_TRIP_FLAG_SECONDS,
+} from "./booking.tripSequence";
 
 
 const PRICING_INPUTS = [
@@ -200,11 +208,10 @@ const NON_STAFF_TRANSITIONS: Record<string, Record<string, readonly string[]>> =
     // "Pay now" after drop-off (handlePayment also requires trip-completed).
     completed: ["trip-completed"],
   },
+  // One step at a time (QA-16): Arrived needs En route, Drop off needs
+  // Picked up, so "Arrived -> Drop off" is refused. See booking.tripSequence.
   [USER_ROLES.DRIVER]: {
-    confirmed: ["assigned", "in-progress", "confirmed"],
-    "in-progress": ["assigned", "in-progress"],
-    "trip-started": ["assigned", "in-progress", "confirmed", "trip-started"],
-    "trip-completed": ["trip-started", "in-progress", "confirmed", "trip-completed"],
+    ...DRIVER_STEPS,
     "no-show": [...NO_SHOW_FROM_STATUSES],
   },
 };
@@ -243,7 +250,9 @@ const assertNonStaffTransition = (
   if (!from.includes(existing.bookingStatus)) {
     throw new ApiError(
       StatusCodes.FORBIDDEN,
-      `A ${existing.bookingStatus} trip can't be set to "${nextStatus}".`,
+      (role === USER_ROLES.DRIVER &&
+        driverStepError(existing.bookingStatus, nextStatus)) ||
+        `A ${existing.bookingStatus} trip can't be set to "${nextStatus}".`,
     );
   }
 };
@@ -287,7 +296,53 @@ export const updateBookingInDB = async (
       );
     }
     payload = pickNonStaffPayload(payload, user.role);
+    // A repeated tap / offline replay of the step the trip is already at:
+    // nothing changes and nothing is sent or charged again.
+    if (
+      user.role === USER_ROLES.DRIVER &&
+      payload.bookingStatus !== undefined &&
+      payload.bookingStatus === existing.bookingStatus &&
+      DRIVER_STEPS[payload.bookingStatus]
+    ) {
+      return presentBookingForViewer(existing.toObject(), user.role);
+    }
     assertNonStaffTransition(existing, payload.bookingStatus, user.role);
+  }
+
+  // Arrived / Drop off: the driver's fresh GPS must be at the place. No fresh
+  // GPS does not block (flagged for review below); dispatch can correct.
+  const reviewFlags: string[] = [];
+  if (user.role === USER_ROLES.DRIVER && payload.bookingStatus) {
+    let tolerance = DEFAULT_GPS_TOLERANCE_M;
+    if (existing.countyId) {
+      const county = (await County.findById(existing.countyId)
+        .select("programRules.gpsArrivalToleranceMeters")
+        .lean()) as { programRules?: { gpsArrivalToleranceMeters?: number } } | null;
+      tolerance = county?.programRules?.gpsArrivalToleranceMeters || tolerance;
+    }
+    const position = checkStepPosition(existing, payload.bookingStatus, tolerance);
+    if (position?.result === "far") {
+      throw new ApiError(
+        StatusCodes.CONFLICT,
+        farFromPlaceMessage(payload.bookingStatus, position.meters),
+      );
+    }
+    if (position?.result === "unknown" && position.why !== "no_target") {
+      reviewFlags.push(
+        `${payload.bookingStatus === "confirmed" ? "Arrived" : "Drop off"} marked without ${
+          position.why === "stale_gps" ? "recent" : ""
+        } GPS: location not verified`.replace("  ", " "),
+      );
+    }
+    if (payload.bookingStatus === "trip-completed" && existing.driverPicupAt) {
+      const pickedUp = new Date(String(existing.driverPicupAt).replace(" ", "T")).getTime();
+      const seconds = (Date.now() - pickedUp) / 1000;
+      if (Number.isFinite(seconds) && seconds >= 0 && seconds < SHORT_TRIP_FLAG_SECONDS) {
+        reviewFlags.push(
+          `Dropped off ${Math.round(seconds)} s after pickup: unusually short trip, please review`,
+        );
+      }
+    }
   }
 
   // Only staff can (re)assign a driver, so only staff reach the duty lookup.
@@ -652,6 +707,9 @@ export const updateBookingInDB = async (
         booking._id.toString(),
         await buildAuditEntry(user, action, summary, { changes: auditChanges, reason }),
       );
+    }
+    for (const flag of reviewFlags) {
+      await pushAudit(booking._id.toString(), await buildAuditEntry(user, "review_flag", flag));
     }
   }
   // Dashboard "Recent Activity": on the way / arrived / onboard / dropped off.

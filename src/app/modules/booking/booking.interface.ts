@@ -94,6 +94,7 @@ export type IBooking = {
     violations: string[];
   }[];
   bookingChannel?: BookingChannel;
+  driverLastLocation?: { lat: number; lng: number; at: Date };
   auditTrail?: BookingAuditEntry[];
   driverArrivedAt?: string;
   driverPicupAt?: string;

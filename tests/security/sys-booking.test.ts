@@ -505,11 +505,13 @@ describe("PATCH /booking/:id — rider / driver mass assignment & state rules", 
   });
 
   it("status change is conditional on the status we read (no lost update)", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "confirmed" });
     await update({ bookingStatus: "trip-started" }, driver);
-    expect(findOneAndUpdate.mock.calls[0][0]).toEqual({ _id: BOOKING, bookingStatus: "assigned" });
+    expect(findOneAndUpdate.mock.calls[0][0]).toEqual({ _id: BOOKING, bookingStatus: "confirmed" });
   });
 
   it("a concurrent change returns 409 instead of overwriting it", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "confirmed" });
     findOneAndUpdate.mockResolvedValueOnce(null);
     await expect(update({ bookingStatus: "trip-started" }, driver)).rejects.toMatchObject({
       statusCode: 409,
@@ -638,7 +640,7 @@ describe("PATCH /booking/:id — funding source rules re-checked on edit", () =>
   });
 
   it("status-only changes (driver flow, cancel) never re-check", async () => {
-    bookingDoc = trip({ bookingStatus: "assigned", tripReason: "Personal", dropOffLocation: AWAY });
+    bookingDoc = trip({ bookingStatus: "in-progress", tripReason: "Personal", dropOffLocation: AWAY });
     await update({ bookingStatus: "confirmed" }, driver);
     await update({ bookingStatus: "cancelled" }, admin);
     expect(assertRules).not.toHaveBeenCalled();
@@ -1082,5 +1084,77 @@ describe("trip audit trail (QA-07)", () => {
       channel: "dispatcher_portal",
       role: "DISPATCHER",
     });
+  });
+});
+
+describe("driver trip sequence (QA-16)", () => {
+  const Booking = jest.requireMock("../../src/app/modules/booking/booking.model").Booking;
+  const PICKUP = [-77.59, 37.42];
+  const DROP = [-77.4, 37.55];
+  const at = (s: string, over: any = {}) => {
+    bookingDoc = makeDoc({ bookingStatus: s, pickupLocation: PICKUP, dropOffLocation: DROP, ...over });
+  };
+  const gps = (lng: number, lat: number, ageMs = 0) => ({ lat, lng, at: new Date(Date.now() - ageMs) });
+
+  it("Arrived -> Drop off right away is refused, nothing written", async () => {
+    at("confirmed");
+    findOneAndUpdate.mockClear();
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { bookingStatus: "trip-completed" } as any, driver as any),
+    ).rejects.toMatchObject({ statusCode: 403, message: expect.stringMatching(/next step is "Passenger picked up"/) });
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["assigned", "confirmed"],
+    ["assigned", "trip-started"],
+    ["in-progress", "trip-started"],
+    ["in-progress", "trip-completed"],
+    ["assigned", "trip-completed"],
+  ])("skipping %s -> %s is refused", async (from, to) => {
+    at(from);
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { bookingStatus: to } as any, driver as any),
+    ).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  it("a repeated tap of the current step changes and sends nothing", async () => {
+    at("confirmed");
+    findOneAndUpdate.mockClear();
+    const res: any = await BookingServices.updateBookingInDB(BOOKING, { bookingStatus: "confirmed" } as any, driver as any);
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+    expect(res.bookingStatus).toBe("confirmed");
+  });
+
+  it("Drop off with fresh GPS far from the drop-off is refused", async () => {
+    at("trip-started", { driverLastLocation: gps(PICKUP[0], PICKUP[1]) });
+    findOneAndUpdate.mockClear();
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { bookingStatus: "trip-completed" } as any, driver as any),
+    ).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/from the drop-off/) });
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("Drop off with fresh GPS at the drop-off goes through", async () => {
+    at("trip-started", { driverLastLocation: gps(DROP[0] + 0.001, DROP[1]) });
+    findOneAndUpdate.mockClear();
+    await BookingServices.updateBookingInDB(BOOKING, { bookingStatus: "trip-completed" } as any, driver as any);
+    expect(findOneAndUpdate).toHaveBeenCalled();
+  });
+
+  it("Arrived with stale GPS is allowed but flagged for review", async () => {
+    at("in-progress", { driverLastLocation: gps(DROP[0], DROP[1], 10 * 60 * 1000) });
+    Booking.updateMany.mockClear();
+    await BookingServices.updateBookingInDB(BOOKING, { bookingStatus: "confirmed" } as any, driver as any);
+    const flags = Booking.updateMany.mock.calls.filter((c: any[]) => c[1]?.$push?.auditTrail?.action === "review_flag");
+    expect(flags).toHaveLength(1);
+    expect(flags[0][1].$push.auditTrail.summary).toMatch(/without recent GPS/);
+  });
+
+  it("staff can still correct the status out of order (audited)", async () => {
+    at("confirmed");
+    findOneAndUpdate.mockClear();
+    await BookingServices.updateBookingInDB(BOOKING, { bookingStatus: "trip-completed" } as any, admin as any);
+    expect(findOneAndUpdate).toHaveBeenCalled();
   });
 });

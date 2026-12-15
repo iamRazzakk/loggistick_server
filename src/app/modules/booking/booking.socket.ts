@@ -2,6 +2,7 @@ import { Server, Socket } from "socket.io";
 import { Types } from "mongoose";
 import { Booking } from "./booking.model";
 import { errorLogger } from "../../../shared/logger";
+import { rememberDriverLocation } from "./booking.tripSequence";
 
 type Ack = (payload: {
   success: boolean;
@@ -114,6 +115,10 @@ export const registerBookingLocationSocket = (_io: Server, socket: Socket) => {
         lngNum > 180
       ) {
         return safeAck(ack, { success: false, message: "Invalid lat/lng" });
+      }
+      // The driver's position is kept (throttled) for the Arrived / Drop off check.
+      if (joined.role === "DRIVER") {
+        void rememberDriverLocation(bookingId, joined.userId, latNum, lngNum);
       }
       socket.to(roomOf(bookingId)).emit("location:share", {
         bookingId,

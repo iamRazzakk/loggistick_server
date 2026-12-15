@@ -97,6 +97,11 @@ export type ICountyProgramRules = {
    * pickup is appointment − driving time − this buffer. Default 5.
    */
   arrivalBufferMinutes?: number;
+  /**
+   * How close (meters) the driver's fresh GPS must be to the pickup / drop-off
+   * to mark Arrived / Drop off. Default 400.
+   */
+  gpsArrivalToleranceMeters?: number;
 };
 
 export type ICancellationNoShowCharges = {
