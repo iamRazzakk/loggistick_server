@@ -92,12 +92,12 @@ const formatBookingDate = (value?: string) => {
   if (match) {
     return format(
       new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])),
-      "MMM d, yyyy",
+      "MM/dd/yyyy",
     );
   }
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return value;
-  return format(parsed, "MMM d, yyyy");
+  return format(parsed, "MM/dd/yyyy");
 };
 
 export const pendingBookingNotificationCopy = (

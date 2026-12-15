@@ -36,7 +36,7 @@ import {
   sendNotifications,
   sendPushNotification,
 } from "../../../helpers/notificationsHelper";
-import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
+import { buildTripContext, shortDate, tripStatusCopy } from "./booking.notificationCopy";
 import { LOCKED_FARE_FIELDS } from "./booking.constant";
 import { pickupAppointmentError } from "../appApi";
 import { BOOKING_JOB_WAIT_MS } from "./booking.constant";
@@ -277,7 +277,7 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
         await notifyStaff({
           event: "booking.will_call",
           text: `Will-call return for ${name}`,
-          description: `Round trip on ${payload.serviceDate} with a will-call return: the rider calls when ready to go back.`,
+          description: `Round trip on ${shortDate(payload.serviceDate)} with a will-call return: the rider calls when ready to go back.`,
           entityType: "booking",
           // Opens the return leg itself (the one dispatch activates).
           entityId: opts.returnLegId ?? first,
@@ -291,14 +291,14 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
             body:
               count > 1
                 ? `Your ${count} recurring trips were received and are waiting for approval.`
-                : `Your trip on ${payload.serviceDate} at ${payload.pickupTime} was received and is waiting for approval.`,
+                : `Your trip on ${shortDate(payload.serviceDate)} at ${payload.pickupTime} was received and is waiting for approval.`,
           }
         : {
             title: "Booking confirmed",
             body:
               count > 1
                 ? `Your ${count} recurring trips are confirmed.`
-                : `Your trip on ${payload.serviceDate} at ${payload.pickupTime} is confirmed.`,
+                : `Your trip on ${shortDate(payload.serviceDate)} at ${payload.pickupTime} is confirmed.`,
           };
       if (String(payload.userId) !== String(user.id) || actor?.role === USER_ROLES.USER) {
         await sendNotifications({

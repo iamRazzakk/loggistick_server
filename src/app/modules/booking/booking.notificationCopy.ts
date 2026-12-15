@@ -11,7 +11,7 @@ export type Audience = "rider" | "driver";
 
 export type TripNotificationContext = {
   tripNo: string;
-  /** e.g. "Dec 5" (empty when the trip has no date). */
+  /** e.g. "12/05/2026" (empty when the trip has no date). */
   date: string;
   /** e.g. "10:30 AM" (empty when the trip has no pickup time). */
   time: string;
@@ -49,10 +49,11 @@ const idOf = (value: unknown) => {
 export const tripNumber = (bookingId: unknown) =>
   idOf(bookingId).slice(-6).toUpperCase();
 
-const shortDate = (serviceDate?: string) => {
+/** Trip date as the client wants it everywhere: MM/DD/YYYY. */
+export const shortDate = (serviceDate?: string) => {
   if (!serviceDate) return "";
   const parsed = parseISO(serviceDate);
-  return isValid(parsed) ? format(parsed, "MMM d") : serviceDate;
+  return isValid(parsed) ? format(parsed, "MM/dd/yyyy") : serviceDate;
 };
 
 export const formatMoney = (amount?: number | null) =>
@@ -88,7 +89,7 @@ export const buildTripContext = async (
   };
 };
 
-/** "on Dec 5 at 10:30 AM" / "on Dec 5" / "at 10:30 AM" / "". */
+/** "on 12/05/2026 at 10:30 AM" / "on 12/05/2026" / "at 10:30 AM" / "". */
 const when = (c: TripNotificationContext) =>
   [c.date && `on ${c.date}`, c.time && `at ${c.time}`]
     .filter(Boolean)
