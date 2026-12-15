@@ -5,6 +5,12 @@
 const findOne = jest.fn();
 const findByIdAndUpdate = jest.fn();
 const findById = jest.fn();
+// QA-13 document gates: policy off (the default), as before.
+jest.mock("../../src/app/modules/driverDocuments", () => ({
+  activationBlockers: async () => [],
+  applicationSubmitBlockers: async () => [],
+  expiredDocumentDutyBlock: async () => null,
+}));
 jest.mock("../../src/app/modules/user/user.model", () => ({
   User: {
     findOne: (...a: any[]) => findOne(...a),

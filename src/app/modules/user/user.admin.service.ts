@@ -167,6 +167,21 @@ export const updateDriverApplicationIntoDB = async (
   // Sending the form again answers a "more information needed" request:
   // the application goes back into the review queue.
   const resubmitted = driver.applicationStatus === "info_requested";
+  // QA-13: an application goes back for review only with the required
+  // documents uploaded (both license sides), once that policy is on.
+  if (resubmitted) {
+    // Loaded on use: driverDocuments imports the user module.
+    const { applicationSubmitBlockers } = await import("../driverDocuments");
+    const missing = await applicationSubmitBlockers(String(driver._id));
+    if (missing.length) {
+      throw new ApiError(
+        StatusCodes.BAD_REQUEST,
+        `Upload these documents before sending your application: ${missing
+          .map((req) => req.name)
+          .join(", ")}`,
+      );
+    }
+  }
 
   const result = await User.findByIdAndUpdate(
     driver._id,

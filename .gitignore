@@ -28,3 +28,6 @@ SECURITY_FIXES.md
 
 # VS Code workspace config can auto-run tasks on folder open: never commit it
 .vscode/
+
+# Driver documents (QA-13): private files, never served statically
+secure-uploads

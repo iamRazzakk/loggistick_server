@@ -23,6 +23,13 @@ let assignRows: any[] = [];
 let assignCalls: Call[] = [];
 const findOneAndUpdate = jest.fn();
 
+// QA-13 document gates: policy off (the default), as before.
+const activationBlockers = jest.fn(async (_id: string): Promise<any[]> => []);
+jest.mock("../../src/app/modules/driverDocuments", () => ({
+  activationBlockers: (id: string) => activationBlockers(id),
+  applicationSubmitBlockers: async () => [],
+  expiredDocumentDutyBlock: async () => null,
+}));
 jest.mock("../../src/app/modules/user", () => ({
   User: {
     find: (...args: any[]) => {
@@ -381,5 +388,30 @@ describe("PATCH /applications/:id", () => {
       applicationStatus: "approved",
     } as any);
     expect(sendNotifications.mock.calls[0][0].sender).toBe(VALID_ID);
+  });
+});
+
+describe("QA-13: required documents before approval (policy on)", () => {
+  const ID = "64b7f0c2a1b2c3d4e5f60009";
+  it("approve is refused with what is missing; nothing saved, nobody told", async () => {
+    activationBlockers.mockResolvedValueOnce([
+      { key: "drivers_license", name: "Driver's License", problem: "waiting_review" },
+      { key: "mvr", name: "Motor Vehicle Record (MVR)", problem: "missing" },
+    ]);
+    findOneAndUpdate.mockClear();
+    sendNotifications.mockClear();
+    await expect(
+      ApplicationsServices.updateDriverApplicationsStatusToDB(ID, { applicationStatus: "approved" }),
+    ).rejects.toThrow(
+      "Approve the required documents first: Driver's License (not reviewed yet), Motor Vehicle Record (MVR) (not uploaded)",
+    );
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+    expect(sendNotifications).not.toHaveBeenCalled();
+  });
+  it("reject is never held back by documents", async () => {
+    activationBlockers.mockClear();
+    findOneAndUpdate.mockReturnValueOnce({ lean: async () => ({ _id: ID, email: "d@x.test", firstName: "D" }) });
+    await ApplicationsServices.updateDriverApplicationsStatusToDB(ID, { applicationStatus: "rejected", reason: "No" });
+    expect(activationBlockers).not.toHaveBeenCalled();
   });
 });

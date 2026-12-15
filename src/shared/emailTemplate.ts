@@ -286,6 +286,69 @@ const driverInfoRequested = (values: {
   return data;
 };
 
+const P = (text: string) =>
+  `<p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">${text}</p>`;
+
+const documentEmail = (to: string, subject: string, name: string, paragraphs: string[]) => ({
+  to,
+  subject,
+  html: `
+            <body style="font-family: Arial, sans-serif; background-color: #f9f9f9; margin: 50px; padding: 20px; color: #555;">
+                <div style="width: 100%; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #fff; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
+                    ${logoHtml}
+                    <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hey, ${name}!</h2>
+                    ${paragraphs.map(P).join("\n                    ")}
+                    ${footerHtml}
+                </div>
+            </body>
+        `,
+});
+
+// QA-13: one driver document was rejected or must be uploaded again
+const driverDocumentReviewed = (values: {
+  email: string;
+  name: string;
+  category: string;
+  decision: "rejected" | "replacement_requested";
+  reason: string;
+}) =>
+  documentEmail(
+    values.email,
+    values.decision === "rejected"
+      ? `Your ${values.category} was not accepted`
+      : `Please upload a new ${values.category}`,
+    values.name,
+    [
+      values.decision === "rejected"
+        ? `We reviewed your <strong>${values.category}</strong> and could not accept it.`
+        : `We need a new copy of your <strong>${values.category}</strong>.`,
+      `<strong>Reason:</strong> ${values.reason}`,
+      `Please open the ${BRAND_NAME} app and upload this document again. Your other documents stay as they are.`,
+    ],
+  );
+
+// QA-13: a driver document expires soon / has expired (dates MM/DD/YYYY)
+const driverDocumentExpiring = (values: {
+  email: string;
+  name: string;
+  category: string;
+  date: string;
+  expired: boolean;
+}) =>
+  documentEmail(
+    values.email,
+    values.expired
+      ? `Your ${values.category} has expired`
+      : `Your ${values.category} expires on ${values.date}`,
+    values.name,
+    [
+      values.expired
+        ? `Your <strong>${values.category}</strong> expired on ${values.date}.`
+        : `Your <strong>${values.category}</strong> expires on ${values.date}.`,
+      `Please open the ${BRAND_NAME} app and upload a new one.`,
+    ],
+  );
+
 // report assigned email template
 const reportAssigned = (values: {
   email: string;
@@ -461,4 +524,6 @@ export const emailTemplate = {
   driverRejected: withEscapedHtml(driverRejected),
   driverInfoRequested: withEscapedHtml(driverInfoRequested),
   reportAssigned: withEscapedHtml(reportAssigned),
+  driverDocumentReviewed: withEscapedHtml(driverDocumentReviewed),
+  driverDocumentExpiring: withEscapedHtml(driverDocumentExpiring),
 };

@@ -12,6 +12,7 @@ import {
   sendPushNotification,
 } from "../../../helpers/notificationsHelper";
 import { NotificationEvent } from "../notification";
+import { activationBlockers } from "../driverDocuments";
 
 /**
  * Never sent to the dashboard. Dispatchers can read this list, and these are
@@ -93,6 +94,27 @@ const updateDriverApplicationsStatusToDB = async (
       StatusCodes.BAD_REQUEST,
       `The note can be at most ${APPLICATION_NOTE_MAX} characters`,
     );
+  }
+
+  // QA-13: with "required for activation" on, every required document
+  // must be approved (and not expired) first.
+  if (decision === "approved") {
+    const unmet = await activationBlockers(id);
+    if (unmet.length) {
+      const PROBLEM: Record<string, string> = {
+        missing: "not uploaded",
+        waiting_review: "not reviewed yet",
+        rejected: "rejected",
+        replacement_requested: "replacement requested",
+        expired: "expired",
+      };
+      throw new ApiError(
+        StatusCodes.BAD_REQUEST,
+        `Approve the required documents first: ${unmet
+          .map((req) => `${req.name} (${PROBLEM[req.problem]})`)
+          .join(", ")}`,
+      );
+    }
   }
 
   // Only drivers; the verified flag always follows the decision, so a driver

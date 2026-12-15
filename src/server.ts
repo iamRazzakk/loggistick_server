@@ -15,6 +15,7 @@ import "./worker/pushNotification.worker"; // Push notification worker
 import "./worker/export.worker"; // File export worker
 import "./worker/driverduty.worker"; // Driver duty worker
 import "./worker/drivertracking.worker"; // Driver GPS tracking flush (every 5 min)
+import "./worker/driverDocuments.worker"; // Driver document expiry reminders (daily)
 import "./worker/report.worker"; // Report assigned worker
 // redis client
 import "./config/redis.config";

@@ -35,6 +35,12 @@ const booking: Record<string, jest.Mock> = {
   distinct: jest.fn(async () => []),
   populate: jest.fn(async (docs: any) => docs),
 };
+// QA-13 document gates: policy off (the default), as before.
+jest.mock("../../src/app/modules/driverDocuments", () => ({
+  activationBlockers: async () => [],
+  applicationSubmitBlockers: async () => [],
+  expiredDocumentDutyBlock: async () => null,
+}));
 jest.mock("../../src/app/modules/booking", () => ({ Booking: booking }));
 
 const user: Record<string, jest.Mock> = {

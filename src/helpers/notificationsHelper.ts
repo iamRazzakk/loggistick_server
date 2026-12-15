@@ -132,6 +132,8 @@ export const STAFF_EVENT_ROUTE: Partial<
   "booking.cancelled": "/bookings",
   "booking.will_call": "/bookings",
   "driver_application.submitted": "/applications",
+  "driver_document.uploaded": "/applications",
+  "driver_document.expiring": "/drivers",
   "driver.status": "/drivers",
   "payment.received": "/transactions",
   "payment.failed": "/transactions",

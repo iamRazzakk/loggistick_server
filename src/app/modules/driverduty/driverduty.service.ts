@@ -191,6 +191,11 @@ const toggleDutyIntoDB = async (user: JwtPayload) => {
         "Your driver account is not approved yet",
       );
     }
+    // QA-13: only when the document policy says an expired required
+    // document keeps the driver off duty.
+    const { expiredDocumentDutyBlock } = await import("../driverDocuments");
+    const expired = await expiredDocumentDutyBlock(driverId);
+    if (expired) throw new ApiError(StatusCodes.FORBIDDEN, expired);
   }
   const result = await applyDutyToggleInCache(driverId);
   // Dispatch sees who is available. Never fails the toggle (notifyStaff

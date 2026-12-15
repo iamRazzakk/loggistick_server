@@ -10,6 +10,8 @@ export const NOTIFICATION_EVENTS = [
   "booking.cancelled",
   "booking.will_call",
   "driver_application.submitted",
+  "driver_document.uploaded",
+  "driver_document.expiring",
   "driver.status",
   "payment.received",
   "payment.failed",
@@ -26,6 +28,7 @@ export const NOTIFICATION_EVENTS = [
   "driver_application.approved",
   "driver_application.rejected",
   "driver_application.info_requested",
+  "driver_document.reviewed",
   // admin broadcast
   "broadcast",
 ] as const;
