@@ -53,6 +53,9 @@ export const presentQuoteForViewer = (quote: TripQuote, role?: string) => {
   return {
     passengerCoPay: quote.passengerCoPay,
     price: quote.passengerCoPay,
+    // QA-12: the rider's own copay per leg (outbound, return); never the
+    // funding source's charge.
+    legCoPays: (quote.legs ?? []).map((leg) => leg.passengerCoPay),
     zone: quote.zone,
   };
 };
