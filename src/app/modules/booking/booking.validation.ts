@@ -4,8 +4,12 @@ import { WEEKDAYS } from "./booking.constant";
 import { BOOKING_STATUSES } from "./booking.constant";
 import { pickupAppointmentError } from "../appApi";
 import { MAX_SELECTED_ROUTE_MILES } from "./pricing/tripPricing";
+import { normalizeAddressText } from "../../../util/addressText";
 
 const TRIP_TYPES = ["one-way", "round-trip"] as const;
+
+// QA-15: "400, 400 Southlake Blvd" (older apps) is saved as "400 Southlake Blvd".
+const addressText = z.string().trim().max(300).transform(normalizeAddressText).optional();
 
 const bookingBodySchema = z.object({
   userId: checkValidID("Valid userId is required").optional(),
@@ -21,9 +25,9 @@ const bookingBodySchema = z.object({
     })
     .length(2, { message: "Drop off location must be an array of 2 numbers" }),
   stopAddress: z.array(z.number()).optional(),
-  pickupAddress: z.string().trim().max(300).optional(),
-  dropOffAddress: z.string().trim().max(300).optional(),
-  stopAddressText: z.string().trim().max(300).optional(),
+  pickupAddress: addressText,
+  dropOffAddress: addressText,
+  stopAddressText: addressText,
 
   mobilityRequirements: checkValidID("Valid mobilityRequirements is required"),
 
