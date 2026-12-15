@@ -16,11 +16,7 @@ import {
 } from "./pricing/fareAdjustments";
 import { getTripPrice } from "./pricing/tripQuote";
 import { assertContractRulesBeforePrice } from "./booking.contractRules";
-import {
-  notifyStaff,
-  sendPushNotification,
-} from "../../../helpers/notificationsHelper";
-import { errorLogger } from "../../../shared/logger";
+import { notifyStaff } from "../../../helpers/notificationsHelper";
 import { emitBookingStatus } from "./booking.events";
 import { AUDITED_FIELDS, buildAuditEntry, describeUpdate, pushAudit } from "./booking.audit";
 import { notifyDriverRemoved } from "./booking.assignNotify";
@@ -830,42 +826,11 @@ export const updateBookingInDB = async (
     );
   }
 
-  const pushData = {
-    screen: "booking",
-    referenceId: booking._id.toString(),
-    bookingStatus: booking.bookingStatus,
-  };
-  // Push rules (other changes go only to the in-app list / live socket):
-  //  - rider: when the driver has arrived at the pickup (sent by the driver),
-  //    and when staff assign them a driver (new or reassigned)
-  //  - driver: when staff assign them a trip (new or reassigned)
-  const push = async (userId: string, copy: { title: string; body: string }) => {
-    try {
-      await sendPushNotification({ userIds: userId, ...copy, data: pushData });
-    } catch (error) {
-      // The trip is updated; a failed push must not fail the request.
-      errorLogger.error(`Trip push failed for ${booking._id}`, error);
-    }
-  };
-  if (isDriverArrival && riderId && riderId !== actorId) {
-    await push(riderId, tripStatusCopy("confirmed", "rider", ctx));
-  }
-  if (driverChanged && driverId && driverId !== actorId) {
-    await push(driverId, tripStatusCopy("assigned", "driver", ctx));
-    if (riderId && riderId !== actorId) {
-      await push(riderId, tripStatusCopy("assigned", "rider", ctx));
-    }
-  }
+  // Push: emitBookingStatus above sends it with the list entry (QA-08), to
+  // everyone who gets one, for every status / driver / detail change.
   const cancelledNow =
     booking.bookingStatus === "cancelled" &&
     existing.bookingStatus !== "cancelled";
-  // Driver app: a cancelled trip and a changed trip are pushed too.
-  if (cancelledNow && driverId && driverId !== actorId) {
-    await push(driverId, tripStatusCopy("cancelled", "driver", ctx));
-  }
-  if (detailsChanged && driverId && driverId !== actorId) {
-    await push(driverId, tripDetailsUpdatedCopy("driver", ctx));
-  }
   // Dispatch dashboard: the rider cancelled their own trip.
   if (cancelledNow && user.role === USER_ROLES.USER) {
     await notifyStaff({

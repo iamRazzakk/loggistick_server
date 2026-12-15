@@ -56,6 +56,8 @@ export type IUser = {
   };
   trip: number;
   fcmToken?: string | null;
+  /** All devices (QA-08); select: false. */
+  fcmTokens?: string[];
   // need to add new field for push notification will send or not for this user
   isPushNotificationEnabled?: boolean;
   /** Stripe Customer reused for saved cards after the first co-pay. */

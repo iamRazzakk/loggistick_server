@@ -208,6 +208,13 @@ const userSchema = new Schema<IUser, UserModal>(
       required: false,
       default: null,
     },
+    // QA-08: every device of the user (newest last). Never returned unless
+    // asked for (+fcmTokens): push worker only.
+    fcmTokens: {
+      type: [String],
+      default: undefined,
+      select: false,
+    },
     isPushNotificationEnabled: {
       type: Boolean,
       required: false,
@@ -254,6 +261,7 @@ userSchema.index({ socialId: 1 }, { sparse: true });
 // assignFcmToken() runs updateMany({ fcmToken }) on every login and every
 // PATCH /user/fcm-token: without this it is a full collection scan.
 userSchema.index({ fcmToken: 1 }, { sparse: true });
+userSchema.index({ fcmTokens: 1 }, { sparse: true });
 //exist user check
 userSchema.statics.isExistUserById = async (id: string) => {
   const isExist = await User.findById(id);

@@ -855,11 +855,18 @@ describe("PATCH /booking/:id — who is told", () => {
     expect(cancelled[0]).toMatchObject({ entityType: "booking", entityId: BOOKING });
   });
 
-  it("a rider cancelling also pushes the assigned driver", async () => {
+  // QA-08: the push goes out from emitBookingStatus (one place, every
+  // status); here it must be called with a driver copy and the rider as actor.
+  const emitted = () => jest.requireMock("../../src/app/modules/booking/booking.events").emitBookingStatus.mock.calls;
+  it("a rider cancelling also tells (and pushes) the assigned driver", async () => {
     bookingDoc = makeDoc({ bookingStatus: "assigned" });
     await update({ bookingStatus: "cancelled" }, rider);
-    const pushedTo = helper.sendPushNotification.mock.calls.map((c: any[]) => String(c[0].userIds));
-    expect(pushedTo).toContain(DRIVER);
+    const call = emitted().slice(-1)[0];
+    expect(String(call[0].driverId)).toBe(DRIVER);
+    expect(call[1].driver).toMatchObject({ title: expect.any(String) });
+    expect(call[2]).toBe(String(rider.id));
+    // No separate push from here any more (it would be a duplicate).
+    expect(helper.sendPushNotification).not.toHaveBeenCalled();
   });
 
   it("staff cancelling does not notify dispatch about itself", async () => {
@@ -869,11 +876,12 @@ describe("PATCH /booking/:id — who is told", () => {
     expect(events).not.toContain("booking.cancelled");
   });
 
-  it("staff changing trip details pushes the assigned driver", async () => {
+  it("staff changing trip details tells (and pushes) the assigned driver", async () => {
     bookingDoc = makeDoc({ bookingStatus: "assigned" });
     await update({ pickupTime: "09:30" }, admin);
-    const pushedTo = helper.sendPushNotification.mock.calls.map((c: any[]) => String(c[0].userIds));
-    expect(pushedTo).toContain(DRIVER);
+    const call = emitted().slice(-1)[0];
+    expect(String(call[0].driverId)).toBe(DRIVER);
+    expect(call[1].driver).toMatchObject({ title: expect.any(String) });
   });
 
   it("a driver's own status update does not push the driver", async () => {

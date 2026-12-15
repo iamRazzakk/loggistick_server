@@ -75,6 +75,10 @@ jest.mock("../../src/app/modules/user", () => ({
     findById: () => ({ select: async () => ({ _id: A }) }),
     updateMany: jest.fn(async () => ({})),
   },
+  deviceTokensOf: (rows: any[]) => [
+    ...new Set(rows.flatMap((u: any) => [u.fcmToken, ...(u.fcmTokens ?? [])].filter(Boolean))),
+  ],
+  removeInvalidFcmTokens: jest.fn(async () => undefined),
 }));
 jest.mock("../../src/app/modules/push_notification/push_notification.model", () => ({
   PushNotification: { create: jest.fn(async (d: any) => d) },

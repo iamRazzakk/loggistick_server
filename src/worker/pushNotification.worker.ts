@@ -1,52 +1,18 @@
 import { Worker } from "bullmq";
 import { connectionBullMQ } from "../config/bullMQ.config";
-import { FirebaseHelperFMC } from "../helpers/firebaseHelperFMC";
+import { processPushJob } from "../helpers/pushDelivery";
 import {
   PushNotificationJobData,
   SEND_PUSH_NOTIFICATION_JOB,
 } from "../queue/pushNotification.queue";
-import { User } from "../app/modules/user";
 
-const removeInvalidTokens = async (tokens: string[]) => {
-  if (!tokens.length) return;
-
-  await User.updateMany(
-    { fcmToken: { $in: tokens } },
-    { $set: { fcmToken: null } },
-  );
-};
-
+// Sending (all devices, invalid-token cleanup, retry of temporary failures):
+// see processPushJob.
 const pushNotificationWorker = new Worker<PushNotificationJobData>(
   "push-notification",
   async (job) => {
     if (job.name !== SEND_PUSH_NOTIFICATION_JOB) return;
-
-    const { userIds, title, body, data } = job.data;
-    const users = await User.find({
-      _id: { $in: userIds },
-      isBanned: false,
-      // Users who turned push off in settings get none (missing = on).
-      isPushNotificationEnabled: { $ne: false },
-      fcmToken: { $exists: true, $nin: [null, ""] },
-    }).select("fcmToken");
-
-    const tokens = [
-      ...new Set(
-        users
-          .map((user) => user.fcmToken)
-          .filter((token): token is string => Boolean(token)),
-      ),
-    ];
-
-    if (!tokens.length) return;
-
-    const delivery = await FirebaseHelperFMC.sendNotificationToUsers({
-      tokens,
-      title,
-      body,
-      data,
-    });
-    await removeInvalidTokens(delivery.invalidTokens);
+    return processPushJob(job.id, job.data);
   },
   {
     connection: connectionBullMQ,

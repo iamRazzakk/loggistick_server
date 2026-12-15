@@ -2,6 +2,7 @@ import { Types } from "mongoose";
 import {
   emitToUsers,
   sendNotifications,
+  sendPushNotification,
 } from "../../../helpers/notificationsHelper";
 import { logger } from "../../../shared/logger";
 import { USER_ROLES } from "../../../enums/user";
@@ -95,10 +96,12 @@ const toObjectId = (id: unknown) => {
 };
 
 /**
- * Tell the rider and the driver that the trip changed: live by socket, and
- * the same text saved in their notification list (so it is still there after
- * the app was closed). The person who made the change gets the socket event
- * (to refresh their screen) but no list entry.
+ * Tell the rider and the driver that the trip changed: live by socket, the
+ * same text saved in their notification list (so it is still there after
+ * the app was closed), and a push (FCM) to their devices so it also arrives
+ * when the app is in the background, locked or closed (QA-08). The person who
+ * made the change gets the socket event (to refresh their screen) but no list
+ * entry and no push.
  *
  * Never throws: the trip is already saved, a failed notice is only logged.
  */
@@ -131,6 +134,8 @@ export const emitBookingStatus = async (
   const actor = toObjectId(actorId);
   const save = async (receiver: Types.ObjectId | undefined, c: Copy, other?: Types.ObjectId) => {
     if (!receiver || !c.title || (actor && receiver.equals(actor))) return;
+    const event =
+      booking.bookingStatus === "cancelled" ? "trip.cancelled" : "trip.status";
     try {
       await sendNotifications({
         text: c.title,
@@ -142,11 +147,27 @@ export const emitBookingStatus = async (
         referenceId: String(booking._id),
         screen: "booking",
         type: "user",
-        event:
-          booking.bookingStatus === "cancelled" ? "trip.cancelled" : "trip.status",
+        event,
       });
     } catch (error) {
       logger.error(`Saving trip notice failed: ${error}`);
+    }
+    try {
+      await sendPushNotification({
+        userIds: String(receiver),
+        title: c.title,
+        body: c.body,
+        data: {
+          screen: "booking",
+          type: event,
+          event,
+          referenceId: String(booking._id),
+          tripId: String(booking._id),
+          bookingStatus: booking.bookingStatus ?? "",
+        },
+      });
+    } catch (error) {
+      logger.error(`Queueing trip push failed: ${error}`);
     }
   };
   await Promise.all([

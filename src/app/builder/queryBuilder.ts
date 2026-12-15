@@ -9,6 +9,7 @@ const BLOCKED_FIELDS = [
   "password",
   "tokenVersion",
   "fcmToken",
+  "fcmTokens",
   "stripeCustomerId",
   "stripeDefaultPaymentMethodId",
   "socialId",

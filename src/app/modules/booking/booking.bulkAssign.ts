@@ -7,12 +7,10 @@ import { USER_ROLES } from "../../../enums/user";
 import { isDriverOnDuty } from "../driverduty";
 import { ASSIGNABLE_DRIVER_FILTER } from "./booking.driverEligibility";
 import { countyIdsFromQuery } from "./booking.query";
-import { sendPushNotification } from "../../../helpers/notificationsHelper";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
 import { emitBookingStatus } from "./booking.events";
 import { buildAuditEntry, pushAudit } from "./booking.audit";
-import { errorLogger } from "../../../shared/logger";
 
 export type BulkAssignPayload = {
   bookingIds?: string[];
@@ -154,11 +152,6 @@ export const bulkAssignDrivers = async (
 
     // Same dynamic text as a single assignment (rider name, date, time, trip #).
     const ctx = await buildTripContext(updated);
-    const pushData = {
-      screen: "booking",
-      referenceId: bookingId,
-      bookingStatus: "assigned",
-    };
     const driverCopy = tripStatusCopy("assigned", "driver", ctx);
     const riderCopy = tripStatusCopy("assigned", "rider", ctx);
     // Live update for the driver's and rider's apps, also saved in both
@@ -168,23 +161,7 @@ export const bulkAssignDrivers = async (
       { rider: riderCopy, driver: driverCopy },
       actorId,
     );
-    // Push to the assigned driver and to the rider ("Driver assigned").
-    const pushes: [unknown, { title: string; body: string }][] = [
-      [driverId, driverCopy],
-      [updated.userId, riderCopy],
-    ];
-    for (const [userId, copy] of pushes) {
-      if (!userId) continue;
-      try {
-        await sendPushNotification({
-          userIds: String(userId),
-          ...copy,
-          data: pushData,
-        });
-      } catch (error) {
-        errorLogger.error(`Bulk assign push failed for ${bookingId}`, error);
-      }
-    }
+    // emitBookingStatus also pushes both (QA-08).
   }
 
   return {

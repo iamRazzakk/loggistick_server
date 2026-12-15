@@ -8,6 +8,10 @@ export type PushNotificationJobData = {
   title: string;
   body: string;
   data?: Record<string, string>;
+  /** Retry of a temporary FCM failure: only these devices. */
+  tokens?: string[];
+  /** How many times this push was already re-sent. */
+  retry?: number;
 };
 
 export const pushNotificationQueue = new Queue<PushNotificationJobData>(

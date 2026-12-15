@@ -7,7 +7,7 @@ import {
   notificationQueue,
 } from "../../../queue/notification.queue";
 import QueryBuilder from "../../builder/queryBuilder";
-import { User } from "../user";
+import { User, deviceTokensOf, removeInvalidFcmTokens } from "../user";
 import { Notification } from "../notification";
 import { BroadcastAudience } from "./broadcast.interface";
 import { BroadcastNotification } from "./broadcast.model";
@@ -48,26 +48,14 @@ const collectRecipients = async (audience: BroadcastAudience[]) => {
     isBanned: false,
     isPushNotificationEnabled: true,
   })
-    .select("_id role fcmToken")
-    .lean<{ _id: unknown; role?: string; fcmToken?: string | null }[]>();
-  const tokens = [
-    ...new Set(
-      users
-        .map((user) => user.fcmToken)
-        .filter((token): token is string => Boolean(token)),
-    ),
-  ];
+    .select("_id role fcmToken +fcmTokens")
+    .lean<{ _id: unknown; role?: string; fcmToken?: string | null; fcmTokens?: string[] }[]>();
+  // Every device of every recipient (QA-08).
+  const tokens = deviceTokensOf(users);
   return { users, tokens };
 };
 
-const removeInvalidTokens = async (tokens: string[]) => {
-  if (!tokens.length) return;
-
-  await User.updateMany(
-    { fcmToken: { $in: tokens } },
-    { $set: { fcmToken: null } },
-  );
-};
+const removeInvalidTokens = (tokens: string[]) => removeInvalidFcmTokens(tokens);
 
 const sendBroadcast = async (payload: SendBroadcastPayload) => {
   const title = payload.title.trim();
