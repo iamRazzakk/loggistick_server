@@ -10,6 +10,7 @@ import ApiError from "../../../errors/ApiErrors";
 import { evaluateContractRules } from "./booking.contractRules";
 import { suggestPickupTime } from "./booking.pickupSuggestion";
 import { parseSelectedRouteMiles } from "./pricing/tripPricing";
+import { getDrivingRouteLine } from "./pricing/routeLine";
 
 const isLngLat = (value: unknown): value is [number, number] =>
   Array.isArray(value) &&
@@ -313,7 +314,31 @@ const suggestPickup = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+/**
+ * Road line for the dashboard maps, from the server's Google key (Routes API).
+ * The browser key may not allow Routes, and the free OSRM fallback is rate
+ * limited; without either the map drew a straight line between the stops.
+ * Body: { points: [[lng, lat], ...] } (2–5 points). Data: [[lng, lat], ...] or null.
+ */
+const getRouteLine = catchAsync(async (req: Request, res: Response) => {
+  const points = req.body?.points;
+  if (!Array.isArray(points) || points.length < 2 || points.length > 5 || !points.every(isLngLat)) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "points must be 2 to 5 [longitude, latitude] pairs.",
+    );
+  }
+  const line = await getDrivingRouteLine(points as [number, number][]);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: line ? "Route line" : "No driving route found",
+    data: line,
+  });
+});
+
 export const BookingController = {
+  getRouteLine,
   checkContractRules,
   suggestPickup,
   createBooking,

@@ -98,6 +98,10 @@ router
     validateRequest(BookingValidations.bulkAssignZodSchema),
     BookingController.bulkAssignDrivers,
   );
+// road line for the dashboard maps (server Google key)
+router
+  .route("/route-line")
+  .post(auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN), BookingController.getRouteLine);
 // live contract-rule check for the booking form (zone from real geofence)
 router
   .route("/check-rules")
