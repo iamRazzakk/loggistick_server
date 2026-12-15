@@ -32,7 +32,10 @@ const HEADER_SYNONYMS: Record<EligibilityField, string[]> = {
   phone: ["phone", "phonenumber", "contact", "contactnumber", "mobile", "cell", "telephone", "tel"],
   email: ["email", "emailaddress", "mail"],
   address: ["address", "homeaddress", "streetaddress", "residentialaddress"],
-  status: ["status", "eligibilitystatus", "authorizationstatus"],
+  status: [
+    "status", "eligibilitystatus", "authorizationstatus", "eligibility", "eligible",
+    "authstatus", "memberstatus", "enrollmentstatus", "referralstatus",
+  ],
   validFrom: [
     "validfrom", "startdate", "effectivedate", "effectivefrom", "authorizationstart",
     "authorizationstartdate", "eligibilitystart", "approvaldate", "approveddate",

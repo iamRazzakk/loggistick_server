@@ -138,6 +138,11 @@ describe("parsing", () => {
     ]);
   });
 
+  it("maps an 'Eligibility' column to status (client sample file)", () => {
+    const map = mapHeaders(["Authorization ID", "Last Name", "Eligibility"]);
+    expect(map.get(2)).toBe("status");
+  });
+
   it("manual mapping wins over guessing", () => {
     const map = mapHeaders(["Case #", "Surname"], { authorizationId: "Case #" });
     expect(map.get(0)).toBe("authorizationId");
