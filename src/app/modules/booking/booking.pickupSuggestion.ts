@@ -1,7 +1,7 @@
 import { StatusCodes } from "http-status-codes";
 import config from "../../../config";
 import ApiError from "../../../errors/ApiErrors";
-import { businessDateTimeToInstant, businessTimeZone } from "../../../util/businessTime";
+import { businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTime";
 import { clockToMinutes } from "../appApi";
 import { loadCounty } from "./booking.contractRules";
 import { resolveLegZone } from "./pricing/tripZone";
@@ -160,8 +160,10 @@ export const suggestPickupTime = async (
       ? program.advanceBookingHoursInside
       : program.advanceBookingHoursOutside) ?? 0;
 
+  // The Funding Source's own time zone (per program, not hard-coded).
+  const timeZone = timeZoneOf(county);
   const at = (minutes: number) =>
-    businessDateTimeToInstant(input.serviceDate, minutes);
+    businessDateTimeToInstant(input.serviceDate, minutes, timeZone);
 
   const firstGuess = Math.max(0, appointmentMinutes - bufferMinutes - 30);
   let route = await estimate(points, at(firstGuess));
@@ -201,7 +203,7 @@ export const suggestPickupTime = async (
     latestBookingAt == null
       ? null
       : new Intl.DateTimeFormat("en-US", {
-          timeZone: businessTimeZone(),
+          timeZone,
           month: "short",
           day: "numeric",
           hour: "numeric",
@@ -210,6 +212,7 @@ export const suggestPickupTime = async (
 
   return {
     countyId: county._id,
+    timeZone,
     zone,
     appointmentTime: minutesToClock12(appointmentMinutes),
     pickupTime: minutesToClock12(pickupMinutes),

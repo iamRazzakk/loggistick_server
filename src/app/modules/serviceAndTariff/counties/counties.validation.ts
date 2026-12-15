@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidTimeZone } from "../../../../util/businessTime";
 import { checkValidID } from "../../../../shared/checkValidID";
 import { bracketError } from "../../booking";
 
@@ -260,6 +261,12 @@ const countyBodyBaseSchema = z.object({
   effectiveTo: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/, "effectiveTo must be YYYY-MM-DD")
+    .nullable()
+    .optional(),
+  timezone: z
+    .string()
+    .trim()
+    .refine((v) => v === "" || isValidTimeZone(v), "Time zone is not valid")
     .nullable()
     .optional(),
   isActive: z.boolean().optional().default(true),

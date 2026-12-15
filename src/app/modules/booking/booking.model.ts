@@ -207,6 +207,26 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
       required: false,
       default: undefined,
     },
+    /**
+     * Audit of every program-rule override on this trip (QA-04 / item 8):
+     * who, role, when, why, and which rules it broke. Server-set only.
+     */
+    ruleOverrides: {
+      type: [
+        new Schema(
+          {
+            at: { type: Date, required: true },
+            by: { type: Schema.Types.ObjectId, ref: "User" },
+            role: { type: String },
+            action: { type: String, enum: ["create", "edit"], required: true },
+            reason: { type: String, maxlength: 1000 },
+            violations: { type: [String], default: [] },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
     cancellationOutcome: {
       type: String,
       enum: ["none", "passenger_only", "funding_source_only", "both"],

@@ -83,6 +83,15 @@ export type IBooking = {
   stripeCheckoutSessionId?: string;
   countyId?: Types.ObjectId;
   cancelledBy?: Types.ObjectId;
+  /** Server-set audit of program-rule overrides. */
+  ruleOverrides?: {
+    at: Date;
+    by?: Types.ObjectId;
+    role?: string;
+    action: "create" | "edit";
+    reason?: string;
+    violations: string[];
+  }[];
   driverArrivedAt?: string;
   driverPicupAt?: string;
   driverDropOffAt?: string;

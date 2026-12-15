@@ -12,6 +12,7 @@ import { emailQueue } from "../../../queue/email.queue";
 import { redisService } from "../../../redis/redis.service";
 import { USER_ROLES } from "../../../enums/user";
 import { isRiderFullyCovered } from "../funding_sources";
+import { claimForUser, verifyForSignup } from "../riderEligibility";
 import { SIGNUP_FIELDS, DRIVER_DATA_FIELDS, PROFILE_UPDATE_FIELDS, pickFields } from "./user.fields";
 
 // Public signup: only riders and drivers can self-register.
@@ -42,9 +43,34 @@ export const createUserToDB = async (payload: Partial<IUser>): Promise<IUser> =>
     delete safePayload.authorizationID;
   }
 
+  // QA-01/02: a rider's Funding Source comes from the approved passenger list,
+  // not from the picker alone. The ID must be on that Funding Source's list,
+  // active, match the rider's last name + date of birth and not be claimed.
+  let eligibility: Awaited<ReturnType<typeof verifyForSignup>> = null;
+  if (payload.role === USER_ROLES.USER) {
+    eligibility = await verifyForSignup({
+      countyId: safePayload.county,
+      authorizationId: safePayload.authorizationID,
+      lastName: safePayload.lastName,
+      dateOfBirth: safePayload.dateOfBirth,
+    });
+    if (eligibility) {
+      safePayload.county = eligibility.countyId;
+      safePayload.authorizationID = eligibility.authorizationId;
+    }
+  }
+
   const createUser = await User.create(safePayload);
   if (!createUser) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to create user");
+  }
+  if (eligibility && !(await claimForUser(eligibility._id, createUser._id))) {
+    // Someone claimed the same ID in the same moment: undo this account.
+    await User.deleteOne({ _id: createUser._id });
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      "This Authorization ID is already linked to another account. Please contact your program office.",
+    );
   }
 
   //send email (6-digit code from a CSPRNG; Math.random is predictable)
@@ -140,6 +166,31 @@ export const updateProfileToDB = async (
     const authId = String(payload.authorizationID ?? "").trim();
     if (!isExistUser.authorizationID?.trim() && authId) {
       safePayload.authorizationID = authId;
+    }
+  }
+
+  // Filling in Funding Source / Authorization ID later runs the same approved
+  // list check as sign-up (QA-01).
+  let eligibility: Awaited<ReturnType<typeof verifyForSignup>> = null;
+  if (
+    isExistUser.role === USER_ROLES.USER &&
+    (safePayload.county !== undefined || safePayload.authorizationID !== undefined)
+  ) {
+    eligibility = await verifyForSignup({
+      countyId: safePayload.county ?? isExistUser.county,
+      authorizationId: safePayload.authorizationID ?? isExistUser.authorizationID,
+      lastName: safePayload.lastName ?? isExistUser.lastName,
+      dateOfBirth: safePayload.dateOfBirth ?? isExistUser.dateOfBirth,
+      forUserId: isExistUser._id,
+    });
+    if (eligibility) {
+      if (!(await claimForUser(eligibility._id, isExistUser._id as Types.ObjectId)))
+        throw new ApiError(
+          StatusCodes.CONFLICT,
+          "This Authorization ID is already linked to another account. Please contact your program office.",
+        );
+      safePayload.county = eligibility.countyId;
+      safePayload.authorizationID = eligibility.authorizationId;
     }
   }
 

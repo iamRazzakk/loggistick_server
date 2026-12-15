@@ -8,6 +8,7 @@ import { generateDateOfBirth } from "../../../util/generateDateOfBirth";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { emailHelper } from "../../../helpers/emailHelper";
 import { errorLogger } from "../../../shared/logger";
+import { claimForUser, verifyForSignup } from "../riderEligibility";
 
 const generateLoggPassword = () => {
   const randomValue = crypto.randomInt(100000, 1000000);
@@ -75,7 +76,31 @@ const createUserManagement = async (input: CreateRiderInput) => {
     payload.authorizationID = input.authorizationID.trim();
   }
 
+  // QA-01/02: same approved-list check as rider sign-up. The Funding Source
+  // and ID come from the matching record; its date of birth is used when
+  // staff left that field empty.
+  const eligibility = await verifyForSignup({
+    countyId: input.county,
+    authorizationId: input.authorizationID,
+    lastName: input.lastName,
+    dateOfBirth: input.dateOfBirth,
+    byStaff: true,
+  });
+  if (eligibility) {
+    payload.county = eligibility.countyId;
+    payload.authorizationID = eligibility.authorizationId;
+    if (!input.dateOfBirth && eligibility.dateOfBirth)
+      payload.dateOfBirth = new Date(`${eligibility.dateOfBirth}T00:00:00.000Z`);
+  }
+
   const result = await User.create(payload);
+  if (eligibility && !(await claimForUser(eligibility._id, result._id))) {
+    await User.deleteOne({ _id: result._id });
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      "This Authorization ID is already linked to another account.",
+    );
+  }
 
   const name =
     `${result.firstName} ${result.middleName ? result.middleName + " " : ""}${result.lastName}`.trim();

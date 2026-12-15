@@ -20,6 +20,17 @@ export const businessTimeZone = (): string => {
   return zone && isValidTimeZone(zone) ? zone : "America/New_York";
 };
 
+export { isValidTimeZone };
+
+/**
+ * Time zone a Funding Source operates in (client 2026-12-14: per program,
+ * not hard-coded Virginia). Falls back to the server's business time zone.
+ */
+export const timeZoneOf = (county?: { timezone?: string | null } | null): string => {
+  const zone = county?.timezone?.trim();
+  return zone && isValidTimeZone(zone) ? zone : businessTimeZone();
+};
+
 type Parts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
 
 const partsIn = (zone: string, instant: number): Parts => {

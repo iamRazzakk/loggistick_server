@@ -6,6 +6,7 @@ import { businessToday } from "../../../../util/businessTime";
 import { User } from "../../user";
 import { isCountyEffective } from "./tripPricing";
 import { LngLat } from "./tripDistance";
+import { approvedFundingSources } from "../../riderEligibility";
 
 export type PricingCounty = { _id: Types.ObjectId } & ICounty;
 
@@ -54,9 +55,35 @@ const loadActiveCounty = (countyId: string) =>
   }).lean<PricingCounty>();
 
 /**
+ * The passenger's own Funding Source (QA-02): User.county, else the only
+ * Funding Source they are approved under. A passenger approved under several
+ * must have one chosen; a passenger with none is never given one by pickup
+ * location (that is how an unrelated Funding Source got billed).
+ * Returns "" when there is no passenger (anonymous quote).
+ */
+export const riderCountyId = async (userId?: string): Promise<string> => {
+  if (!userId || !Types.ObjectId.isValid(userId)) return "";
+  const rider = await User.findById(userId).select("county role").lean();
+  if (!rider) return "";
+  if (rider.county) return String(rider.county);
+  if (rider.role && rider.role !== "USER") return "";
+  const approved = await approvedFundingSources(userId);
+  if (approved.length === 1) return approved[0].countyId;
+  if (approved.length > 1)
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `This passenger is approved under more than one Funding Source (${approved.map((a) => a.name).join(", ")}). Choose the Funding Source for this trip.`,
+    );
+  throw new ApiError(
+    StatusCodes.BAD_REQUEST,
+    "This passenger has no Funding Source. Set the passenger's Funding Source before booking.",
+  );
+};
+
+/**
  * countyId, when sent, selects the tariff.
- * Otherwise the rider id is used to read User.county.
- * Geo lookup stays only when neither id resolves a county.
+ * Otherwise the passenger's own Funding Source (see riderCountyId).
+ * Geo lookup stays only for a quote with no passenger at all.
  */
 export const resolvePickupCounty = async (input: {
   pickup: LngLat;
@@ -66,13 +93,8 @@ export const resolvePickupCounty = async (input: {
 }) => {
   const serviceDay = serviceDayOf(input.serviceDate);
   let countyId = input.countyId;
-  if (
-    (!countyId || !Types.ObjectId.isValid(countyId)) &&
-    input.userId &&
-    Types.ObjectId.isValid(input.userId)
-  ) {
-    const rider = await User.findById(input.userId).select("county").lean();
-    if (rider?.county) countyId = String(rider.county);
+  if (!countyId || !Types.ObjectId.isValid(countyId)) {
+    countyId = await riderCountyId(input.userId);
   }
 
   if (countyId && Types.ObjectId.isValid(countyId)) {

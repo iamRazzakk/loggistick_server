@@ -6,9 +6,10 @@ import { User } from "../user";
 import { Booking } from "./booking.model";
 import { clockToMinutes } from "../appApi";
 import { isCountyEffective, ZoneName } from "./pricing/tripPricing";
-import { effectiveFilter } from "./pricing/pricingCounty";
+import { effectiveFilter, riderCountyId } from "./pricing/pricingCounty";
+import { eligibilityViolation } from "../riderEligibility";
 import { resolveLegZone } from "./pricing/tripZone";
-import { businessDateTimeToInstant, businessToday } from "../../../util/businessTime";
+import { businessDateTimeToInstant, businessToday, timeZoneOf } from "../../../util/businessTime";
 
 type LngLat = [number, number];
 
@@ -44,14 +45,10 @@ const serviceDayOf = (serviceDate?: string) => {
 export const loadCounty = async (input: ContractRuleInput) => {
   const serviceDay = serviceDayOf(input.serviceDate);
   let countyId = input.countyId;
-
-  if (
-    (!countyId || !Types.ObjectId.isValid(countyId)) &&
-    input.userId &&
-    Types.ObjectId.isValid(input.userId)
-  ) {
-    const rider = await User.findById(input.userId).select("county").lean();
-    if (rider?.county) countyId = String(rider.county);
+  // No explicit pick: the passenger's own Funding Source, never one guessed
+  // from the pickup point (QA-02).
+  if (!countyId || !Types.ObjectId.isValid(countyId)) {
+    countyId = await riderCountyId(input.userId);
   }
 
   if (countyId && Types.ObjectId.isValid(countyId)) {
@@ -155,18 +152,16 @@ export const evaluateContractRules = async (
   const eligibility = county.eligibility ?? {};
   const program = county.programRules ?? {};
 
-  if (input.userId) {
-    const rider = await User.findById(input.userId)
-      .select("authorizationID")
-      .lean();
-    if (
-      eligibility.authorizationIdRequired &&
-      (!rider?.authorizationID || !String(rider.authorizationID).trim())
-    ) {
-      violations.push(
-        "Authorization ID is required for this funding source program.",
-      );
-    }
+  // QA-01/02: a Funding Source that requires an Authorization ID only funds
+  // passengers on ITS approved list (active, in date on the service day).
+  // Typing any ID is not enough, and another Funding Source's ID does not count.
+  if (input.userId && eligibility.authorizationIdRequired) {
+    const problem = await eligibilityViolation(
+      input.userId,
+      county,
+      serviceDayOf(input.serviceDate),
+    );
+    if (problem) violations.push(problem);
   }
 
   const monthlyLimit = eligibility.monthlyTripLimit ?? 0;
@@ -233,7 +228,9 @@ export const evaluateContractRules = async (
     const minutes = clockToMinutes(input.pickupTime);
     // Pickup is wall-clock time in the business time zone, not the server's.
     const pickupAt =
-      minutes == null ? null : businessDateTimeToInstant(input.serviceDate, minutes);
+      minutes == null
+        ? null
+        : businessDateTimeToInstant(input.serviceDate, minutes, timeZoneOf(county));
     if (pickupAt != null && pickupAt < Date.now()) {
       // Always, even when the funding source has no minimum notice.
       violations.push(
@@ -279,6 +276,19 @@ export const assertContractRulesBeforePrice = async (
   input: ContractRuleInput,
 ): Promise<ContractRuleContext> => {
   const { county, zone, violations } = await evaluateContractRules(input);
+  // QA-03: a Funding Source with trip reasons only prices / books a trip whose
+  // reason is given (before, no reason = the reason check was skipped, so a
+  // Personal trip outside the county could get through an API call without it).
+  // Not part of the live check above: the booking form runs that before a
+  // reason is picked.
+  if (
+    (county.programRules?.tripReasons ?? []).length &&
+    !String(input.tripReason ?? "").trim()
+  ) {
+    violations.unshift(
+      `Trip reason is required for ${county.name || "this Funding Source"}.`,
+    );
+  }
   const eligibility = county.eligibility ?? {};
   const allowOverride = Boolean(eligibility.allowAdminOverride);
   const wantsOverride = Boolean(input.adminOverride);

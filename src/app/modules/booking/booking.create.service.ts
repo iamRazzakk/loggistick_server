@@ -54,6 +54,7 @@ const SERVER_OWNED_FIELDS = [
   "driverDropOffAt",
   "adminStatus",
   "isApproved",
+  "ruleOverrides",
 ] as const;
 
 /** What a rider may not choose for their own booking (staff may). */
@@ -178,6 +179,19 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     );
   }
   payload.countyId = rules.county._id;
+  // Audit: an override is saved on the trip with who / why / which rules.
+  if (rules.overridden) {
+    payload.ruleOverrides = [
+      {
+        at: new Date(),
+        by: new Types.ObjectId(user.id),
+        role: actor?.role ?? user.role,
+        action: "create",
+        reason: bookingExtras.adminOverrideReason?.trim(),
+        violations: rules.violations,
+      },
+    ];
+  }
   // Store the payer on the booking itself so reads never need County.payersId.
   if (!payload.payerSource && rules.county.payersId) {
     payload.payerSource = new Types.ObjectId(String(rules.county.payersId));

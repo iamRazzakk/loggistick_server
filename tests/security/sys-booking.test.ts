@@ -925,3 +925,79 @@ describe("POST /booking — recent addresses", () => {
     expect(recordAddresses).not.toHaveBeenCalled();
   });
 });
+
+// QA-04 / item 8: an override is kept on the trip as an audit record.
+describe("rule override audit", () => {
+  const Booking = jest.requireMock("../../src/app/modules/booking/booking.model").Booking;
+
+  it("create with an accepted override saves who / role / reason / broken rules", async () => {
+    assertRules.mockResolvedValueOnce({
+      county: { _id: COUNTY, payersId: null },
+      zone: "outside",
+      violations: ["Booking not permitted. Personal trips outside Chesterfield County are not allowed under this Funding Source policy."],
+      overridden: true,
+    } as any);
+    await BookingServices.createBookingIntoDB(admin as any, {
+      pickupLocation: [-77.59, 37.42],
+      dropOffLocation: [-77.0, 38.9],
+      mobilityRequirements: "64b7f0c2a1b2c3d4e5f6d001",
+      tripType: "one-way",
+      passengerSeats: 1,
+      serviceDate: "2099-01-01",
+      appointmentTime: "11:00",
+      pickupTime: "10:00",
+      tripReason: "Personal",
+      userId: OTHER_RIDER,
+      adminOverride: true,
+      adminOverrideReason: " approved by county ",
+    } as any);
+    const saved = bookingCreate.mock.calls[0][0];
+    expect(saved.ruleOverrides).toHaveLength(1);
+    expect(saved.ruleOverrides[0]).toMatchObject({
+      action: "create",
+      reason: "approved by county",
+      violations: [expect.stringMatching(/^Booking not permitted/)],
+    });
+    expect(String(saved.ruleOverrides[0].by)).toBe(String(admin.id));
+    expect(saved.ruleOverrides[0].at).toBeInstanceOf(Date);
+  });
+
+  it("no override → no audit entry; a client cannot send its own", async () => {
+    await BookingServices.createBookingIntoDB(admin as any, {
+      pickupLocation: [-77.59, 37.42],
+      dropOffLocation: [-77.6, 37.43],
+      mobilityRequirements: "64b7f0c2a1b2c3d4e5f6d001",
+      tripType: "one-way",
+      passengerSeats: 1,
+      serviceDate: "2099-01-01",
+      appointmentTime: "11:00",
+      pickupTime: "10:00",
+      tripReason: "Medical",
+      userId: OTHER_RIDER,
+      ruleOverrides: [{ action: "create", reason: "fake" }],
+    } as any);
+    expect(bookingCreate.mock.calls[0][0].ruleOverrides).toBeUndefined();
+  });
+
+  it("edit with an accepted override pushes an 'edit' audit entry", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "approved", tripReason: "Medical", countyId: COUNTY });
+    assertRules.mockResolvedValueOnce({
+      county: { _id: COUNTY, payersId: null },
+      zone: "outside",
+      violations: ["rule broken"],
+      overridden: true,
+    } as any);
+    Booking.updateOne.mockClear();
+    await BookingServices.updateBookingInDB(
+      BOOKING,
+      { tripReason: "Personal", adminOverride: true, adminOverrideReason: "ok by county" } as any,
+      admin,
+    );
+    const push = Booking.updateOne.mock.calls.find((c: any[]) => c[1]?.$push?.ruleOverrides);
+    expect(push?.[1].$push.ruleOverrides).toMatchObject({
+      action: "edit",
+      reason: "ok by county",
+      violations: ["rule broken"],
+    });
+  });
+});

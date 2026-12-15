@@ -244,3 +244,56 @@ describe("county lookup by pickup point uses the same effective-date filter as p
     expect(JSON.stringify(filter.$and)).toContain('"$gte":"2099-01-01"');
   });
 });
+
+describe("QA-03: trip reason must be given when the Funding Source has reasons", () => {
+  it("price / create without a reason → 400, no price (even inside)", async () => {
+    for (const tripReason of [undefined, "", "   "]) {
+      await expect(
+        assertContractRulesBeforePrice({ pickup: HOME_A, dropoff: HOME_B, tripReason, countyId: COUNTY_ID } as any),
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        message: expect.stringMatching(/^Trip reason is required for Chesterfield County\./),
+      });
+    }
+  });
+
+  it("missing reason + outside dropoff: still refused (was: reason check skipped)", async () => {
+    await expect(
+      assertContractRulesBeforePrice({ pickup: HOME_A, dropoff: AWAY, countyId: COUNTY_ID }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  it("live check (booking form, before a reason is picked) does not flag it", async () => {
+    const r = await evaluateContractRules({ pickup: HOME_A, dropoff: HOME_B, countyId: COUNTY_ID });
+    expect(r.violations).toEqual([]);
+  });
+
+  it("a Funding Source with no trip reasons configured does not require one", async () => {
+    county = makeCounty({ tripReasons: undefined });
+    await expect(
+      assertContractRulesBeforePrice({ pickup: HOME_A, dropoff: HOME_B, countyId: COUNTY_ID }),
+    ).resolves.toMatchObject({ violations: [], overridden: false });
+  });
+});
+
+describe("item 1 / QA-04: minimum notice uses the Funding Source's own time zone", () => {
+  // Pickup 10:00 on a fixed day; "now" 1 h before 10:00 New York = 7:00 Los Angeles.
+  const DAY = "2099-06-01";
+  const nyTen = Date.UTC(2099, 5, 1, 14, 0); // 10:00 EDT
+  afterEach(() => jest.useRealTimers());
+
+  it("2 h notice: 10:00 New York is 1 h away → blocked; 10:00 Los Angeles is 4 h away → ok", async () => {
+    jest.useFakeTimers({ now: nyTen - 3_600_000, doNotFake: ["nextTick", "setImmediate"] });
+    county = makeCounty({ advanceBookingHoursInside: 2 }, { timezone: "America/New_York" });
+    let r = await evaluateContractRules({
+      pickup: HOME_A, dropoff: HOME_B, tripReason: "Medical", countyId: COUNTY_ID, serviceDate: DAY, pickupTime: "10:00",
+    });
+    expect(r.violations.join(" ")).toMatch(/at least 2 hours before pickup/);
+
+    county = makeCounty({ advanceBookingHoursInside: 2 }, { timezone: "America/Los_Angeles" });
+    r = await evaluateContractRules({
+      pickup: HOME_A, dropoff: HOME_B, tripReason: "Medical", countyId: COUNTY_ID, serviceDate: DAY, pickupTime: "10:00",
+    });
+    expect(r.violations).toEqual([]);
+  });
+});

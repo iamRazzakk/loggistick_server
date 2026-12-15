@@ -230,6 +230,8 @@ const countySchema = new Schema<ICounty>(
 
     effectiveFrom: { type: String },
     effectiveTo: { type: String },
+    /** IANA time zone the program operates in, e.g. "America/New_York". */
+    timezone: { type: String, trim: true },
 
     isActive: {
       type: Boolean,

@@ -177,6 +177,8 @@ export interface ICounty {
   reporting?: ICountyReporting;
 
   effectiveFrom?: string | null;
+  /** IANA time zone the program operates in; empty = server default. */
+  timezone?: string | null;
   effectiveTo?: string | null;
   isActive: boolean;
 }

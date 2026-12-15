@@ -329,6 +329,7 @@ export const updateBookingInDB = async (
   Object.assign(payload, manualTimes);
 
   // Server-set audit fields; clients may only send noShowReason.
+  delete (payload as Partial<IBooking>).ruleOverrides;
   delete payload.noShowAt;
   delete payload.noShowBy;
   delete (payload as Partial<IBooking>).cancelledBy;
@@ -402,6 +403,7 @@ export const updateBookingInDB = async (
       v instanceof Types.ObjectId ? v.toString() : v;
     return !sameValue(norm(next), norm(before));
   });
+  let ruleOverride: { overridden: boolean; violations: string[] } | null = null;
   if (rulesChanged) {
     const merged = { ...existingRecord, ...payload } as IBooking & {
       countyId?: unknown;
@@ -409,7 +411,8 @@ export const updateBookingInDB = async (
     const stop = merged.stopAddress as unknown as number[] | undefined;
     // Minimum booking notice is a rule for NEW bookings; it is not
     // re-checked on edits (pickupTime left out), dispatch may edit same day.
-    await assertContractRulesBeforePrice({
+    // (Riders can only change the status, never the pickup time.)
+    ruleOverride = await assertContractRulesBeforePrice({
       pickup: merged.pickupLocation as [number, number],
       dropoff: merged.dropOffLocation as [number, number],
       stop: stop?.length ? (stop as [number, number]) : undefined,
@@ -566,6 +569,23 @@ export const updateBookingInDB = async (
     throw new ApiError(
       StatusCodes.CONFLICT,
       "This trip was just changed by someone else. Reload it and try again.",
+    );
+  }
+  if (ruleOverride?.overridden) {
+    await Booking.updateOne(
+      { _id: id },
+      {
+        $push: {
+          ruleOverrides: {
+            at: new Date(),
+            by: new Types.ObjectId(user.id),
+            role: user.role,
+            action: "edit",
+            reason: extras.adminOverrideReason?.trim(),
+            violations: ruleOverride.violations,
+          },
+        },
+      },
     );
   }
   if (isDriverArrival) {
