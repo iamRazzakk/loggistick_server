@@ -90,6 +90,7 @@ jest.mock("../../src/app/modules/booking/booking.model", () => ({
     findOneAndUpdate: (...a: any[]) => findOneAndUpdate(...a),
     findByIdAndUpdate: (...a: any[]) => findByIdAndUpdate(...a),
     updateOne: jest.fn(async () => ({})),
+    updateMany: jest.fn(async () => ({})),
     create: (...a: any[]) => bookingCreate(...(a as [any])),
     countDocuments: (...a: any[]) => countDocuments(...(a as [any])),
     deleteMany: jest.fn(),
@@ -998,6 +999,88 @@ describe("rule override audit", () => {
       action: "edit",
       reason: "ok by county",
       violations: ["rule broken"],
+    });
+  });
+});
+
+describe("approve re-checks the contract", () => {
+  it("approving a pending booking runs the rules (blocked = not approved)", async () => {
+    bookingDoc = makeDoc({ isApproved: "pending", tripReason: "Medical", countyId: COUNTY });
+    assertRules.mockClear();
+    assertRules.mockRejectedValueOnce(new Error("Authorization ID is suspended"));
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { isApproved: "approved", bookingStatus: "confirmed" } as any, admin),
+    ).rejects.toThrow(/suspended/);
+    expect(assertRules).toHaveBeenCalledTimes(1);
+  });
+
+  it("a change on an already approved booking does not re-run them", async () => {
+    bookingDoc = makeDoc({ isApproved: "approved", tripReason: "Medical", countyId: COUNTY });
+    assertRules.mockClear();
+    await BookingServices.updateBookingInDB(BOOKING, { isApproved: "approved" } as any, admin).catch(() => undefined);
+    expect(assertRules).not.toHaveBeenCalled();
+  });
+});
+
+describe("trip audit trail (QA-07)", () => {
+  const Booking = jest.requireMock("../../src/app/modules/booking/booking.model").Booking;
+  const body = {
+    pickupLocation: [-77.59, 37.42],
+    dropOffLocation: [-77.6, 37.43],
+    mobilityRequirements: "64b7f0c2a1b2c3d4e5f6d001",
+    tripType: "one-way",
+    passengerSeats: 1,
+    serviceDate: "2099-01-01",
+    appointmentTime: "11:00",
+    pickupTime: "10:00",
+    tripReason: "Medical",
+  };
+
+  it("a rider's booking is recorded as Customer App, from the server not the body", async () => {
+    bookingCreate.mockClear();
+    await BookingServices.createBookingIntoDB(rider as any, {
+      ...body,
+      bookingChannel: "dispatcher_portal",
+      auditTrail: [{ action: "fake", summary: "fake" }],
+    } as any);
+    const saved = bookingCreate.mock.calls[0][0];
+    expect(saved.bookingChannel).toBe("customer_app");
+    expect(saved.auditTrail).toHaveLength(1);
+    expect(saved.auditTrail[0]).toMatchObject({
+      action: "submitted",
+      channel: "customer_app",
+      role: "USER",
+      summary: "Trip submitted via Customer App",
+    });
+    expect(saved.auditTrail[0].at).toBeInstanceOf(Date);
+  });
+
+  it("an admin's booking is recorded as Admin Dashboard", async () => {
+    bookingCreate.mockClear();
+    await BookingServices.createBookingIntoDB(admin as any, { ...body, userId: OTHER_RIDER } as any);
+    expect(bookingCreate.mock.calls[0][0].bookingChannel).toBe("admin_dashboard");
+  });
+
+  it("approving adds an entry by the dispatcher; the client's trail and channel are dropped", async () => {
+    bookingDoc = makeDoc({ isApproved: "pending", bookingStatus: "pending", tripReason: "Medical", countyId: COUNTY, bookingChannel: "customer_app" });
+    Booking.updateMany.mockClear();
+    findOneAndUpdate.mockClear();
+    findByIdAndUpdate.mockClear();
+    const dispatcher = { id: "64b7f0c2a1b2c3d4e5f6a0d1", role: "DISPATCHER" };
+    await BookingServices.updateBookingInDB(
+      BOOKING,
+      { isApproved: "approved", bookingStatus: "confirmed", auditTrail: [], bookingChannel: "website" } as any,
+      dispatcher as any,
+    ).catch(() => undefined);
+    const write = (findOneAndUpdate.mock.calls[0] ?? findByIdAndUpdate.mock.calls[0])?.[1] ?? {};
+    const flat = JSON.stringify(write);
+    expect(flat).not.toContain("website");
+    expect(flat).not.toContain("auditTrail");
+    const push = Booking.updateMany.mock.calls.find((c: any[]) => c[1]?.$push?.auditTrail);
+    expect(push?.[1].$push.auditTrail).toMatchObject({
+      action: "approved",
+      channel: "dispatcher_portal",
+      role: "DISPATCHER",
     });
   });
 });

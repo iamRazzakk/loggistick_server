@@ -1,5 +1,6 @@
 import { Schema, model } from "mongoose";
 import { BookingModel, IBooking } from "./booking.interface";
+import { BOOKING_CHANNELS } from "./booking.channel";
 
 const bookingSchema = new Schema<IBooking, BookingModel>(
   {
@@ -221,6 +222,32 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
             action: { type: String, enum: ["create", "edit"], required: true },
             reason: { type: String, maxlength: 1000 },
             violations: { type: [String], default: [] },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+    /** Where the booking was first submitted. Set once by the server. */
+    bookingChannel: {
+      type: String,
+      enum: [...BOOKING_CHANNELS],
+      immutable: true,
+    },
+    /** Who did what, when, from which channel (server-set; see booking.audit). */
+    auditTrail: {
+      type: [
+        new Schema(
+          {
+            at: { type: Date, required: true },
+            by: { type: Schema.Types.ObjectId, ref: "User" },
+            role: { type: String },
+            name: { type: String },
+            channel: { type: String, enum: [...BOOKING_CHANNELS] },
+            action: { type: String, required: true },
+            summary: { type: String, required: true },
+            changes: { type: [Schema.Types.Mixed], default: undefined },
+            reason: { type: String, maxlength: 1000 },
           },
           { _id: false },
         ),

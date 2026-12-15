@@ -30,6 +30,9 @@ export const presentBookingForViewer = <T>(booking: T, role?: string): T => {
   // Dispatch's private note was returned to riders and drivers too.
   if (role === USER_ROLES.USER || role === USER_ROLES.DRIVER) {
     delete copy.internalPrivateNote;
+    // Staff audit (who did what, internal note edits, overrides).
+    delete copy.auditTrail;
+    delete copy.ruleOverrides;
   }
   if (role !== USER_ROLES.USER) return copy as T;
   for (const key of FARE_KEYS) delete copy[key];

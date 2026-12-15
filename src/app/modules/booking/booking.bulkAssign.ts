@@ -11,6 +11,7 @@ import { sendPushNotification } from "../../../helpers/notificationsHelper";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
 import { emitBookingStatus } from "./booking.events";
+import { buildAuditEntry, pushAudit } from "./booking.audit";
 import { errorLogger } from "../../../shared/logger";
 
 export type BulkAssignPayload = {
@@ -138,6 +139,16 @@ export const bulkAssignDrivers = async (
         ["driverId", "bookingStatus"],
       ),
     });
+    const driverName = `${driver.firstName ?? ""} ${driver.lastName ?? ""}`.trim();
+    await pushAudit(
+      bookingId,
+      await buildAuditEntry(user, "assigned", `Assigned${driverName ? ` to ${driverName}` : ""} (random assign)`, {
+        changes: [
+          { field: "driverId", from: null, to: driverId },
+          { field: "bookingStatus", from: booking.bookingStatus, to: "assigned" },
+        ],
+      }),
+    );
 
     // Same dynamic text as a single assignment (rider name, date, time, trip #).
     const ctx = await buildTripContext(updated);

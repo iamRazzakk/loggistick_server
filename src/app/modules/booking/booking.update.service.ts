@@ -22,6 +22,7 @@ import {
 } from "../../../helpers/notificationsHelper";
 import { errorLogger } from "../../../shared/logger";
 import { emitBookingStatus } from "./booking.events";
+import { AUDITED_FIELDS, buildAuditEntry, describeUpdate, pushAudit } from "./booking.audit";
 import { notifyDriverRemoved } from "./booking.assignNotify";
 import {
   Audience,
@@ -330,6 +331,8 @@ export const updateBookingInDB = async (
 
   // Server-set audit fields; clients may only send noShowReason.
   delete (payload as Partial<IBooking>).ruleOverrides;
+  delete (payload as Partial<IBooking>).auditTrail;
+  delete (payload as Partial<IBooking>).bookingChannel;
   delete payload.noShowAt;
   delete payload.noShowBy;
   delete (payload as Partial<IBooking>).cancelledBy;
@@ -382,6 +385,18 @@ export const updateBookingInDB = async (
       description: `Updated booking ${id}`,
       changes,
     });
+    {
+      const { action, summary } = describeUpdate(
+        existing.toObject() as unknown as Record<string, unknown>,
+        paymentBooking,
+      );
+      await pushAudit(
+        id,
+        await buildAuditEntry(user, action, summary, {
+          changes: changes.map((c) => ({ field: c.field, from: c.before, to: c.after })),
+        }),
+      );
+    }
     return {
       checkoutUrl: payment.checkoutUrl,
       paymentStatus: payment.booking.paymentStatus,
@@ -403,8 +418,12 @@ export const updateBookingInDB = async (
       v instanceof Types.ObjectId ? v.toString() : v;
     return !sameValue(norm(next), norm(before));
   });
+  // Approving re-checks the contract (e.g. the passenger was suspended
+  // or the source rules changed after the request came in).
+  const approving =
+    payload.isApproved === "approved" && existing.isApproved !== "approved";
   let ruleOverride: { overridden: boolean; violations: string[] } | null = null;
-  if (rulesChanged) {
+  if (rulesChanged || approving) {
     const merged = { ...existingRecord, ...payload } as IBooking & {
       countyId?: unknown;
     };
@@ -606,6 +625,35 @@ export const updateBookingInDB = async (
     description: `Updated booking ${booking._id.toString()}`,
     changes,
   });
+  // Trip audit trail: who did what, from which app, and what changed.
+  {
+    const before = existing.toObject() as unknown as Record<string, unknown>;
+    const after = booking.toObject() as unknown as Record<string, unknown>;
+    const auditChanges = collectSystemLogChanges(before, after, [...AUDITED_FIELDS]).map(
+      (c) => ({ field: c.field, from: c.before, to: c.after }),
+    );
+    const newDriver =
+      after.driverId && String(after.driverId) !== String(before.driverId ?? "")
+        ? ((await User.findById(String(after.driverId)).select("firstName lastName").lean()) as
+            | { firstName?: string; lastName?: string }
+            | null)
+        : null;
+    const { action, summary } = describeUpdate(before, after, {
+      isDriverArrival,
+      driverName: newDriver
+        ? [newDriver.firstName, newDriver.lastName].filter(Boolean).join(" ")
+        : undefined,
+    });
+    const extras = payload as Record<string, unknown>;
+    const reason = [extras.adminOverrideReason, extras.noShowReason, extras.cancellationReason, extras.reason]
+      .find((v) => typeof v === "string" && v.trim()) as string | undefined;
+    if (auditChanges.length || action !== "edited") {
+      await pushAudit(
+        booking._id.toString(),
+        await buildAuditEntry(user, action, summary, { changes: auditChanges, reason }),
+      );
+    }
+  }
   // Dashboard "Recent Activity": on the way / arrived / onboard / dropped off.
   await TripActivityServices.recordTripActivity({
     before: existing,

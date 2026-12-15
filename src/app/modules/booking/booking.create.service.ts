@@ -42,6 +42,7 @@ import { pickupAppointmentError } from "../appApi";
 import { BOOKING_JOB_WAIT_MS } from "./booking.constant";
 import { assertAssignableDriver } from "./booking.driverEligibility";
 import { RecentAddressServices } from "../recentAddress";
+import { buildAuditEntry, channelForRole, CHANNEL_LABELS } from "./booking.audit";
 
 /** Set by the server only (status flow / audit), never taken from the body. */
 const SERVER_OWNED_FIELDS = [
@@ -55,6 +56,8 @@ const SERVER_OWNED_FIELDS = [
   "adminStatus",
   "isApproved",
   "ruleOverrides",
+  "bookingChannel",
+  "auditTrail",
 ] as const;
 
 /** What a rider may not choose for their own booking (staff may). */
@@ -317,6 +320,17 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
       { address: payload.stopAddressText, location: payload.stopAddress },
       { address: payload.dropOffAddress, location: payload.dropOffLocation },
     ]);
+
+  // Where it came from (from the signed-in role, never the body) and the
+  // first audit entry. Kept on every recurring copy too.
+  const actorRole = actor?.role ?? user.role;
+  payload.bookingChannel = channelForRole(actorRole);
+  payload.auditTrail = [
+    await buildAuditEntry(user, "submitted", `Trip submitted via ${CHANNEL_LABELS[payload.bookingChannel]}`, {
+      role: actorRole,
+      reason: rules.overridden ? bookingExtras.adminOverrideReason : undefined,
+    }),
+  ];
 
   if (!payload.recurringBooking) {
     const created = await Booking.create(payload);

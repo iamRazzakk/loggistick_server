@@ -138,6 +138,8 @@ const updateBookingZodSchema = z.object({
       driverArrivedAt: tripTimestamp,
       driverPicupAt: tripTimestamp,
       driverDropOffAt: tripTimestamp,
+      /** Why staff cancelled; goes into the trip audit trail only. */
+      cancellationReason: z.string().trim().max(500).optional(),
     })
     .superRefine((data, ctx) => {
       if (!data.pickupTime || !data.appointmentTime) return;

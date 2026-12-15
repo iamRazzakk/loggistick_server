@@ -1,0 +1,187 @@
+/**
+ * Trip audit trail: the channel a booking came from (set once, at create)
+ * and one entry per action: who, role, channel, when, what changed, why.
+ * Written by the server only; clients can never send these fields.
+ */
+import { Types } from "mongoose";
+import { JwtPayload } from "jsonwebtoken";
+import { USER_ROLES } from "../../../enums/user";
+import { User } from "../user";
+import { logger } from "../../../shared/logger";
+import { Booking } from "./booking.model";
+
+export { BOOKING_CHANNELS, type BookingChannel } from "./booking.channel";
+import type { BookingChannel } from "./booking.channel";
+
+/** How each channel reads in the trail. */
+export const CHANNEL_LABELS: Record<BookingChannel, string> = {
+  customer_app: "Customer App",
+  dispatcher_portal: "Dispatcher Portal",
+  admin_dashboard: "Admin Dashboard",
+  driver_app: "Driver App",
+  facility_portal: "Facility Portal",
+  website: "Website",
+  external_api: "External API",
+  system: "System",
+};
+
+/**
+ * Channel of the person acting. Taken from the signed-in role, never from
+ * the request body: a rider is the Customer App, a dispatcher the Dispatcher
+ * Portal, an admin the Admin Dashboard, a driver the Driver App.
+ * (Facility portal / website / external API get their own value when those
+ * clients exist; nothing sends them today.)
+ */
+export const channelForRole = (role?: string): BookingChannel => {
+  switch (role) {
+    case USER_ROLES.USER:
+      return "customer_app";
+    case USER_ROLES.DISPATCHER:
+      return "dispatcher_portal";
+    case USER_ROLES.SUPER_ADMIN:
+      return "admin_dashboard";
+    case USER_ROLES.DRIVER:
+      return "driver_app";
+    default:
+      return "system";
+  }
+};
+
+export type { AuditChange, BookingAuditEntry } from "./booking.channel";
+import type { AuditChange, BookingAuditEntry } from "./booking.channel";
+
+/** Name snapshot, so the trail still reads right if the user is renamed. */
+const actorName = async (userId?: string) => {
+  if (!userId || !Types.ObjectId.isValid(userId)) return undefined;
+  try {
+    const u = (await User.findById(userId).select("name firstName lastName").lean()) as
+      | { name?: string; firstName?: string; lastName?: string }
+      | null;
+    const full = [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim();
+    return (u?.name || full || undefined)?.slice(0, 120);
+  } catch {
+    return undefined;
+  }
+};
+
+export const buildAuditEntry = async (
+  user: JwtPayload | { id?: unknown; role?: string } | undefined,
+  action: string,
+  summary: string,
+  extra: { changes?: AuditChange[]; reason?: string; role?: string } = {},
+): Promise<BookingAuditEntry> => {
+  const role = extra.role ?? (user?.role as string | undefined);
+  const reason = extra.reason?.trim();
+  return {
+    at: new Date(),
+    by: user?.id && Types.ObjectId.isValid(String(user.id))
+      ? new Types.ObjectId(String(user.id))
+      : undefined,
+    role,
+    name: await actorName(user?.id ? String(user.id) : undefined),
+    channel: channelForRole(role),
+    action,
+    summary,
+    ...(extra.changes?.length ? { changes: extra.changes.slice(0, 40) } : {}),
+    ...(reason ? { reason: reason.slice(0, 1000) } : {}),
+  };
+};
+
+/** Adds entries to bookings' trails. Never fails the caller's request. */
+export const pushAudit = async (
+  bookingIds: string | string[],
+  entry: BookingAuditEntry,
+) => {
+  const ids = (Array.isArray(bookingIds) ? bookingIds : [bookingIds]).filter(Boolean);
+  if (!ids.length) return;
+  try {
+    await Booking.updateMany(
+      { _id: { $in: ids } },
+      { $push: { auditTrail: entry } },
+    );
+  } catch (error) {
+    logger.error(`Audit trail write failed for ${ids.join(",")}: ${String(error)}`);
+  }
+};
+
+const STATUS_WORDS: Record<string, string> = {
+  pending: "Pending Review",
+  confirmed: "Confirmed",
+  assigned: "Assigned",
+  "in-progress": "En route to pickup",
+  "trip-started": "Passenger picked up",
+  "trip-completed": "Dropped off",
+  completed: "Completed",
+  cancelled: "Cancelled",
+  "no-show": "No-show",
+};
+const statusWord = (s?: string) => STATUS_WORDS[s ?? ""] ?? s ?? "unknown";
+
+/**
+ * What one update did, in words. `before`/`after` are the booking before and
+ * after the save; the most important change names the action.
+ */
+export const describeUpdate = (
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  opts: { isDriverArrival?: boolean; driverName?: string } = {},
+): { action: string; summary: string } => {
+  const str = (v: unknown) => (v == null ? "" : String(v));
+  if (str(before.isApproved) !== str(after.isApproved)) {
+    if (after.isApproved === "approved")
+      return { action: "approved", summary: "Trip approved (Ready to Assign)" };
+    if (after.isApproved === "rejected")
+      return { action: "rejected", summary: "Trip rejected" };
+  }
+  const driverBefore = str(before.driverId);
+  const driverAfter = str(after.driverId);
+  if (driverBefore !== driverAfter) {
+    if (!driverAfter) return { action: "unassigned", summary: "Driver removed from the trip" };
+    const who = opts.driverName ? ` to ${opts.driverName}` : "";
+    return driverBefore
+      ? { action: "reassigned", summary: `Reassigned${who}` }
+      : { action: "assigned", summary: `Assigned${who}` };
+  }
+  if (str(before.bookingStatus) !== str(after.bookingStatus)) {
+    const status = str(after.bookingStatus);
+    if (status === "confirmed" && opts.isDriverArrival)
+      return { action: "arrived", summary: "Driver arrived at pickup" };
+    return {
+      action: `status:${status}`,
+      summary: `Status: ${statusWord(str(before.bookingStatus))} → ${statusWord(status)}`,
+    };
+  }
+  if (str(before.paymentStatus) !== str(after.paymentStatus)) {
+    return {
+      action: "payment",
+      summary: `Payment: ${str(before.paymentStatus) || "none"} → ${str(after.paymentStatus)}`,
+    };
+  }
+  return { action: "edited", summary: "Trip details edited" };
+};
+
+/** Fields the trail lists as "what changed" (not every internal field). */
+export const AUDITED_FIELDS = [
+  "serviceDate",
+  "pickupTime",
+  "appointmentTime",
+  "returnTime",
+  "pickupAddress",
+  "dropOffAddress",
+  "stopAddressText",
+  "pickupLocation",
+  "dropOffLocation",
+  "tripReason",
+  "tripType",
+  "passengerSeats",
+  "mobilityRequirements",
+  "countyId",
+  "payerSource",
+  "driverId",
+  "bookingStatus",
+  "isApproved",
+  "paymentStatus",
+  "tripNote",
+  "internalPrivateNote",
+  "noShowReason",
+] as const;

@@ -1,5 +1,6 @@
 import { Model, Types } from "mongoose";
 import { BookingStatus } from "../../../enums/BookingStatus";
+import type { BookingAuditEntry, BookingChannel } from "./booking.channel";
 import {
   ChargeOutcome,
   PricedLeg,
@@ -92,6 +93,8 @@ export type IBooking = {
     reason?: string;
     violations: string[];
   }[];
+  bookingChannel?: BookingChannel;
+  auditTrail?: BookingAuditEntry[];
   driverArrivedAt?: string;
   driverPicupAt?: string;
   driverDropOffAt?: string;
