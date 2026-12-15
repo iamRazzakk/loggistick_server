@@ -7,6 +7,8 @@ import { IVerifyEmail } from "../../../types/auth";
 import { ResetToken } from "../resetToken";
 import { User } from "../user";
 import { jwtHelpers } from "../../../helpers/jwtHelper";
+import { notifyStaff } from "../../../helpers/notificationsHelper";
+import { USER_ROLES } from "../../../enums/user";
 import {
   RESET_TOKEN_TTL_MS,
   consumeOtp,
@@ -32,6 +34,26 @@ export const verifyEmailToDB = async (payload: IVerifyEmail) => {
 
   if (!isExistUser.verified) {
     await User.findOneAndUpdate({ email }, { verified: true });
+    // QA-14: a new driver's application reaches dispatch once their email is
+    // confirmed (a real applicant, not an abandoned sign-up). The notice
+    // opens that application for review.
+    if (
+      isExistUser.role === USER_ROLES.DRIVER &&
+      (isExistUser.applicationStatus ?? "pending") === "pending"
+    ) {
+      const name =
+        [isExistUser.firstName, isExistUser.lastName].filter(Boolean).join(" ").trim() ||
+        email;
+      await notifyStaff({
+        event: "driver_application.submitted",
+        text: `${name} submitted a driver application`,
+        description: "A new driver application is ready for review.",
+        entityType: "driver_application",
+        entityId: String(isExistUser._id),
+        sender: isExistUser._id,
+        dedupeKey: `driver_application.submitted:${String(isExistUser._id)}:signup`,
+      });
+    }
     message = "Email verify successfully";
     data = {
       accessToken: jwtHelpers.createAccessToken({

@@ -26,6 +26,8 @@ jest.mock("../../src/redis/redis.service", () => ({
   },
 }));
 jest.mock("../../src/helpers/emailHelper", () => ({ emailHelper: { sendEmail: jest.fn() } }));
+const notifyStaff = jest.fn(async (_n: any) => 1);
+jest.mock("../../src/helpers/notificationsHelper", () => ({ notifyStaff: (n: any) => notifyStaff(n) }));
 jest.mock("../../src/shared/emailTemplate", () => ({
   emailTemplate: new Proxy({}, { get: () => () => ({ to: "x", subject: "s", html: "h" }) }),
 }));
@@ -405,5 +407,29 @@ describe("DELETE /auth/delete-account", () => {
     const res = await errorOf(AuthService.deleteUserFromDB({ id: USER_ID } as any, undefined as any));
     expect(res?.status).toBe(400);
     expect(findByIdAndDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe("QA-14: new driver application reaches dispatch", () => {
+  beforeEach(() => notifyStaff.mockClear());
+
+  it("a driver confirming their email raises one actionable application notice", async () => {
+    users = [baseUser({ role: "DRIVER", verified: false, applicationStatus: "pending", firstName: "Dan", lastName: "Cole" })];
+    redis.set("otp:rider@x.io", "654321");
+    await AuthService.verifyEmailToDB({ email: "rider@x.io", oneTimeCode: 654321 } as any);
+    expect(notifyStaff).toHaveBeenCalledTimes(1);
+    expect(notifyStaff.mock.calls[0][0]).toMatchObject({
+      event: "driver_application.submitted",
+      entityType: "driver_application",
+      entityId: USER_ID,
+      text: "Dan Cole submitted a driver application",
+    });
+  });
+
+  it("a rider confirming their email does not", async () => {
+    users = [baseUser({ verified: false })];
+    redis.set("otp:rider@x.io", "654321");
+    await AuthService.verifyEmailToDB({ email: "rider@x.io", oneTimeCode: 654321 } as any);
+    expect(notifyStaff).not.toHaveBeenCalled();
   });
 });
