@@ -11,6 +11,12 @@ const TRIP_TYPES = ["one-way", "round-trip"] as const;
 // QA-15: "400, 400 Southlake Blvd" (older apps) is saved as "400 Southlake Blvd".
 const addressText = z.string().trim().max(300).transform(normalizeAddressText).optional();
 
+/** GeoJSON [longitude, latitude] inside the real ranges (not address numbers). */
+const inLngLatRange = (p: number[]) =>
+  p.length !== 2 || (Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90);
+const LNG_LAT_MESSAGE =
+  "Location must be [longitude, latitude] (longitude -180..180, latitude -90..90). Pick the address from the suggestions.";
+
 const bookingBodySchema = z.object({
   userId: checkValidID("Valid userId is required").optional(),
 
@@ -18,13 +24,15 @@ const bookingBodySchema = z.object({
     .array(z.number(), {
       required_error: "Pickup location is required",
     })
-    .length(2, { message: "Pickup location must be an array of 2 numbers" }),
+    .length(2, { message: "Pickup location must be an array of 2 numbers" })
+    .refine(inLngLatRange, { message: LNG_LAT_MESSAGE }),
   dropOffLocation: z
     .array(z.number(), {
       required_error: "Drop off location is required",
     })
-    .length(2, { message: "Drop off location must be an array of 2 numbers" }),
-  stopAddress: z.array(z.number()).optional(),
+    .length(2, { message: "Drop off location must be an array of 2 numbers" })
+    .refine(inLngLatRange, { message: LNG_LAT_MESSAGE }),
+  stopAddress: z.array(z.number()).refine(inLngLatRange, { message: LNG_LAT_MESSAGE }).optional(),
   pickupAddress: addressText,
   dropOffAddress: addressText,
   stopAddressText: addressText,

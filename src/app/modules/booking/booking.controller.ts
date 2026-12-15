@@ -14,7 +14,10 @@ import { parseSelectedRouteMiles } from "./pricing/tripPricing";
 const isLngLat = (value: unknown): value is [number, number] =>
   Array.isArray(value) &&
   value.length === 2 &&
-  value.every((n) => typeof n === "number" && Number.isFinite(n));
+  value.every((n) => typeof n === "number" && Number.isFinite(n)) &&
+  // [longitude, latitude] in range: address numbers ("7201 …, 23234") are not a point.
+  Math.abs(value[0]) <= 180 &&
+  Math.abs(value[1]) <= 90;
 
 const createBooking = catchAsync(async (req: Request, res: Response) => {
   const booking = await BookingServices.createBookingIntoDB(req.user, req.body);

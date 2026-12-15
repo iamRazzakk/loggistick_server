@@ -9,7 +9,9 @@ export const isLngLat = (value: LngLat) =>
   Array.isArray(value) &&
   value.length === 2 &&
   Number.isFinite(value[0]) &&
-  Number.isFinite(value[1]);
+  Number.isFinite(value[1]) &&
+  Math.abs(value[0]) <= 180 &&
+  Math.abs(value[1]) <= 90;
 
 const milesBetween = (from: LngLat, to: LngLat) => {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
