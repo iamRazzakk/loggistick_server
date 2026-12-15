@@ -120,10 +120,18 @@ export const getAllMyBookingsFromDB = async (
 };
 
 // all pending bookings
+/** `?willCall=pending`: only Will Call returns dispatch hasn't scheduled yet. */
+const applyWillCallFilter = (filter: Record<string, unknown>, willCall: unknown) => {
+  if (String(willCall ?? "").toLowerCase() === "pending") {
+    filter.willCallStatus = { $in: ["awaiting", "requested"] };
+  }
+};
+
 export const getAllBookingsFromDB = async (
   _user: JwtPayload,
-  query: Record<string, any>,
+  rawQuery: Record<string, any>,
 ) => {
+  const { willCall, ...query } = rawQuery;
   const safeQuery = {
     ...query,
     limit: Math.min(Math.max(Number(query.limit) || 10, 1), 50),
@@ -131,6 +139,7 @@ export const getAllBookingsFromDB = async (
   };
 
   const bookingFilter = await buildPendingBookingFilter(query.searchTerm);
+  applyWillCallFilter(bookingFilter, willCall);
 
   const qb = new QueryBuilder(Booking.find(bookingFilter), safeQuery)
     .filter()
@@ -165,8 +174,9 @@ export const getAllApprovedBookingsFromDB = async (
   user: JwtPayload,
   query: Record<string, any>,
 ) => {
-  const { searchTerm, unassign, ...restQuery } = query;
+  const { searchTerm, unassign, willCall, ...restQuery } = query;
   const bookingFilter = await buildApprovedBookingFilter(searchTerm);
+  applyWillCallFilter(bookingFilter, willCall);
 
   if (unassign !== undefined && String(unassign).trim() !== "") {
     const isUnassigned = String(unassign).toLowerCase() === "true";
@@ -177,7 +187,7 @@ export const getAllApprovedBookingsFromDB = async (
 
   const qb = new QueryBuilder(Booking.find(bookingFilter), {
     ...restQuery,
-    ...pageParams(query, APPROVED_MAX_LIMIT),
+    ...pageParams(restQuery, APPROVED_MAX_LIMIT),
   })
     .filter()
     .sort()

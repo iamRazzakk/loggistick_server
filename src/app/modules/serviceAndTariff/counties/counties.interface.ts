@@ -102,6 +102,8 @@ export type ICountyProgramRules = {
    * to mark Arrived / Drop off. Default 400.
    */
   gpsArrivalToleranceMeters?: number;
+  /** Least minutes between the appointment and the return pickup. Default 30. */
+  minReturnGapMinutes?: number;
 };
 
 export type ICancellationNoShowCharges = {

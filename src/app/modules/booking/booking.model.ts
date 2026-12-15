@@ -86,6 +86,20 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
       type: String,
       required: false,
     },
+    /** Round trip: the return pickup's date (overnight / next-day returns). */
+    returnDate: { type: String, required: false },
+    /**
+     * Round trip = two bookings. Both carry the same reservationId; legRole
+     * says which leg this is and linkedLegId points to the other one.
+     */
+    reservationId: { type: String, index: true },
+    legRole: { type: String, enum: ["outbound", "return"] },
+    linkedLegId: { type: Schema.Types.ObjectId, ref: "Booking" },
+    /** Return leg with no time yet: dispatch activates it when the rider calls. */
+    willCall: { type: Boolean },
+    willCallStatus: { type: String, enum: ["awaiting", "requested", "activated"] },
+    willCallRequestedAt: { type: Date },
+    willCallActivatedAt: { type: Date },
     recurringBooking: {
       type: Boolean,
       required: true,

@@ -57,6 +57,10 @@ const bookingBodySchema = z.object({
     required_error: "Pickup time is required",
   }),
   returnTime: z.string().optional(),
+  returnDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "Return date must be YYYY-MM-DD")
+    .optional(),
 
   recurringBooking: z.boolean().optional().default(false),
   selectedDate: z.array(z.enum(WEEKDAYS)).optional(),

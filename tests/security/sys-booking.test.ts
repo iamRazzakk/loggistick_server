@@ -139,6 +139,11 @@ const getTripPrice = jest.fn(async (_i: any) => ({
   organizationContribution: 10,
   passengerCoPay: 2,
   totalPrice: 12,
+  // Round trip: two legs (outbound 6 + 1 co-pay, return 4 + 1 co-pay).
+  legs: [
+    { leg: "outbound", zone: "inside", billingMileage: 2, straightLineMileage: 2, calculatedRouteMileage: 2, billingMileageSource: "calculated_route", fundingSourceCharge: 6, passengerCoPay: 1 },
+    { leg: "return", zone: "inside", billingMileage: 1, straightLineMileage: 1, calculatedRouteMileage: 1, billingMileageSource: "calculated_route", fundingSourceCharge: 4, passengerCoPay: 1 },
+  ],
 }));
 jest.mock("../../src/app/modules/booking/pricing/tripQuote", () => ({
   getTripPrice: (i: any) => getTripPrice(i),
@@ -730,16 +735,18 @@ describe("POST /booking — notifications", () => {
   it("a round trip without a return time also raises a will-call notice", async () => {
     await BookingServices.createBookingIntoDB(rider as any, body({ tripType: "round-trip" }));
     expect(staffEvents()).toEqual(["booking.created", "booking.will_call"]);
+    // The will-call notice opens the return leg itself.
+    const returnLeg = bookingCreate.mock.calls.map((c: any[]) => c[0]).find((d: any) => d.legRole === "return");
     expect(helper.notifyStaff.mock.calls[1][0]).toMatchObject({
       entityType: "booking",
-      entityId: BOOKING,
+      entityId: String(returnLeg._id),
     });
   });
 
   it("a round trip with a return time is not a will-call", async () => {
     await BookingServices.createBookingIntoDB(
       rider as any,
-      body({ tripType: "round-trip", returnTime: "14:00" }),
+      body({ tripType: "round-trip", returnTime: "16:00" }),
     );
     expect(staffEvents()).toEqual(["booking.created"]);
   });
@@ -1156,5 +1163,134 @@ describe("driver trip sequence (QA-16)", () => {
     findOneAndUpdate.mockClear();
     await BookingServices.updateBookingInDB(BOOKING, { bookingStatus: "trip-completed" } as any, admin as any);
     expect(findOneAndUpdate).toHaveBeenCalled();
+  });
+});
+
+describe("round trip = two linked trips (QA-09/10/11/12)", () => {
+  const Booking = jest.requireMock("../../src/app/modules/booking/booking.model").Booking;
+  const base = {
+    pickupLocation: [-77.59, 37.42],
+    dropOffLocation: [-77.4, 37.55],
+    pickupAddress: "Johnston Willis Hospital",
+    dropOffAddress: "7201 Stafford Park Dr",
+    mobilityRequirements: "64b7f0c2a1b2c3d4e5f6d001",
+    tripType: "round-trip",
+    passengerSeats: 1,
+    serviceDate: "2099-01-01",
+    appointmentTime: "20:00",
+    pickupTime: "19:30",
+    tripReason: "Medical",
+  };
+  const legs = () => {
+    const docs = bookingCreate.mock.calls.map((c: any[]) => c[0]);
+    return { out: docs.find((d: any) => d.legRole === "outbound"), ret: docs.find((d: any) => d.legRole === "return") };
+  };
+  beforeEach(() => bookingCreate.mockClear());
+
+  it("creates an outbound and a reversed return trip, linked, each with its own fare", async () => {
+    const res: any = await BookingServices.createBookingIntoDB(rider as any, { ...base, returnTime: "21:00" } as any);
+    const { out, ret } = legs();
+    expect(bookingCreate).toHaveBeenCalledTimes(2);
+    expect(String(out._id)).not.toBe(String(ret._id));
+    expect(out.reservationId).toBeTruthy();
+    expect(ret.reservationId).toBe(out.reservationId);
+    expect(String(out.linkedLegId)).toBe(String(ret._id));
+    expect(String(ret.linkedLegId)).toBe(String(out._id));
+    expect(ret.pickupLocation).toEqual(base.dropOffLocation);
+    expect(ret.dropOffLocation).toEqual(base.pickupLocation);
+    expect(ret.pickupAddress).toBe(base.dropOffAddress);
+    expect(ret.pickupTime).toBe("21:00");
+    expect(ret.willCall).toBe(false);
+    expect([out.organizationContribution, out.passengerCoPay]).toEqual([6, 1]);
+    expect([ret.organizationContribution, ret.passengerCoPay]).toEqual([4, 1]);
+    expect(ret.billingMileage).toBe(1);
+    expect(res.returnLeg).toBeDefined();
+  });
+
+  it("no return time = Will Call leg: awaiting, no driver, WILL CALL time", async () => {
+    await BookingServices.createBookingIntoDB(admin as any, { ...base, userId: OTHER_RIDER, driverId: DRIVER } as any);
+    const { out, ret } = legs();
+    expect(ret).toMatchObject({ willCall: true, willCallStatus: "awaiting", pickupTime: "WILL CALL" });
+    expect(ret.driverId).toBeUndefined();
+    expect(ret.bookingStatus).toBe("confirmed");
+    expect(String(out.driverId)).toBe(DRIVER);
+  });
+
+  it("10 PM appointment, 8 AM return the next day is allowed (full date + time)", async () => {
+    await BookingServices.createBookingIntoDB(
+      rider as any,
+      { ...base, appointmentTime: "22:00", pickupTime: "21:30", returnDate: "2099-01-02", returnTime: "08:00" } as any,
+    );
+    expect(legs().ret.serviceDate).toBe("2099-01-02");
+  });
+
+  it("same-day return before appointment + gap is refused with the Funding Source's minutes", async () => {
+    await expect(
+      BookingServices.createBookingIntoDB(rider as any, { ...base, returnTime: "20:15" } as any),
+    ).rejects.toMatchObject({ message: "Return pickup must be at least 30 minutes after the appointment time." });
+    expect(bookingCreate).not.toHaveBeenCalled();
+  });
+
+  it("if the return can't be saved, the outbound is removed too", async () => {
+    bookingCreate.mockImplementationOnce(async (doc: any) => ({ ...doc, toObject: () => doc }));
+    bookingCreate.mockRejectedValueOnce(new Error("db down"));
+    Booking.deleteMany.mockClear();
+    await expect(
+      BookingServices.createBookingIntoDB(rider as any, { ...base, returnTime: "21:00" } as any),
+    ).rejects.toThrow("db down");
+    expect(Booking.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("the round trip counts as two trips in the limits", async () => {
+    assertRules.mockClear();
+    await BookingServices.createBookingIntoDB(rider as any, { ...base, returnDate: "2099-01-03", returnTime: "08:00" } as any);
+    expect(assertRules.mock.calls[0][0].extraTripDates).toEqual(["2099-01-03"]);
+  });
+});
+
+describe("Will Call activation (QA-10)", () => {
+  const willCallLeg = (over: any = {}) =>
+    makeDoc({
+      legRole: "return",
+      willCall: true,
+      willCallStatus: "awaiting",
+      bookingStatus: "confirmed",
+      isApproved: "approved",
+      driverId: undefined,
+      pickupTime: "WILL CALL",
+      appointmentTime: "WILL CALL",
+      ...over,
+    });
+
+  it("can't get a driver before it is activated", async () => {
+    bookingDoc = willCallLeg();
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { driverId: DRIVER } as any, admin as any),
+    ).rejects.toMatchObject({ message: expect.stringMatching(/isn't active yet/) });
+  });
+
+  it("dispatch activates it by setting a pickup time (and may assign in the same step)", async () => {
+    bookingDoc = willCallLeg();
+    findOneAndUpdate.mockClear();
+    findByIdAndUpdate.mockClear();
+    await BookingServices.updateBookingInDB(BOOKING, { pickupTime: "15:30", driverId: DRIVER } as any, admin as any);
+    const w = (findOneAndUpdate.mock.calls[0] ?? findByIdAndUpdate.mock.calls[0])?.[1] ?? {};
+    const flat = { ...w, ...(w.$set ?? {}) };
+    expect(flat.willCallStatus).toBe("activated");
+    expect(flat.appointmentTime).toBe("15:30");
+  });
+
+  it("a client can't flip the Will Call state or the leg link itself", async () => {
+    bookingDoc = willCallLeg();
+    findOneAndUpdate.mockClear();
+    findByIdAndUpdate.mockClear();
+    await BookingServices.updateBookingInDB(
+      BOOKING,
+      { willCallStatus: "activated", legRole: "outbound", tripNote: "x" } as any,
+      admin as any,
+    ).catch(() => undefined);
+    const w = JSON.stringify((findOneAndUpdate.mock.calls[0] ?? findByIdAndUpdate.mock.calls[0])?.[1] ?? {});
+    expect(w).not.toContain("activated");
+    expect(w).not.toContain("outbound");
   });
 });

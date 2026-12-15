@@ -29,6 +29,14 @@ export type IBooking = {
   appointmentTime: string;
   pickupTime: string;
   returnTime?: string;
+  returnDate?: string;
+  reservationId?: string;
+  legRole?: "outbound" | "return";
+  linkedLegId?: Types.ObjectId;
+  willCall?: boolean;
+  willCallStatus?: "awaiting" | "requested" | "activated";
+  willCallRequestedAt?: Date;
+  willCallActivatedAt?: Date;
   recurringBooking: boolean;
   selectedDate?:
     | "saturday"

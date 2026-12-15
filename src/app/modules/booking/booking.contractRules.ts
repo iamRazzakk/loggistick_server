@@ -28,6 +28,12 @@ export type ContractRuleInput = {
   adminOverrideReason?: string;
   /** Editing a booking: leave it out of the daily / monthly trip counts. */
   excludeBookingId?: string;
+  /**
+   * Service dates of the other trips this request creates (a round trip's
+   * return leg, which may be the next day). Each leg is its own trip in the
+   * daily / monthly limits.
+   */
+  extraTripDates?: string[];
 };
 
 export type ContractRuleContext = {
@@ -175,7 +181,10 @@ export const evaluateContractRules = async (
       serviceDate: { $gte: start, $lt: end },
       bookingStatus: { $nin: ["cancelled", "rejected"] },
     });
-    if (used >= monthlyLimit) {
+    const extra = (input.extraTripDates ?? []).filter(
+      (d) => d >= start && d < end,
+    ).length;
+    if (used + extra >= monthlyLimit) {
       violations.push(
         `Monthly trip limit has been reached (${monthlyLimit}).`,
       );
@@ -192,7 +201,8 @@ export const evaluateContractRules = async (
       serviceDate: day,
       bookingStatus: { $nin: ["cancelled", "rejected"] },
     });
-    if (usedToday >= dailyLimit) {
+    const extraToday = (input.extraTripDates ?? []).filter((d) => d === day).length;
+    if (usedToday + extraToday >= dailyLimit) {
       violations.push(`Daily trip limit has been reached (${dailyLimit}).`);
     }
   }
@@ -357,10 +367,14 @@ export const evaluateRecurringDates = async (params: {
 
   const dailyLimit = eligibility.dailyTripLimit ?? 0;
   if (dailyLimit > 0) {
+    // `dates` has one entry per new trip (a round trip's two legs on the
+    // same day count twice).
+    const perDay = new Map<string, number>();
+    for (const day of dates) perDay.set(day, (perDay.get(day) ?? 0) + 1);
     const full: string[] = [];
-    for (const day of new Set(dates)) {
+    for (const [day, added] of perDay) {
       const used = await Booking.countDocuments({ ...base, serviceDate: day });
-      if (used + 1 > dailyLimit) full.push(day);
+      if (used + added > dailyLimit) full.push(day);
     }
     if (full.length) {
       violations.push(

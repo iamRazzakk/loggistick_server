@@ -48,6 +48,8 @@ import {
   farFromPlaceMessage,
   SHORT_TRIP_FLAG_SECONDS,
 } from "./booking.tripSequence";
+import { WILL_CALL } from "./booking.roundTrip";
+import { clockToMinutes } from "../appApi";
 
 
 const PRICING_INPUTS = [
@@ -345,6 +347,48 @@ export const updateBookingInDB = async (
     }
   }
 
+  // Round-trip legs: the link and Will Call state are the server's. A leg is
+  // one trip, so it can't be turned back into a round trip by an edit.
+  for (const key of [
+    "reservationId",
+    "legRole",
+    "linkedLegId",
+    "willCall",
+    "willCallStatus",
+    "willCallRequestedAt",
+    "willCallActivatedAt",
+    "returnDate",
+  ] as const) {
+    delete (payload as Partial<IBooking>)[key];
+  }
+  if (existing.legRole) {
+    delete (payload as Partial<IBooking>).tripType;
+    delete payload.returnTime;
+  }
+  // A return leg has no appointment: the field follows its pickup time.
+  if (existing.legRole === "return") {
+    delete (payload as Partial<IBooking>).appointmentTime;
+    if (payload.pickupTime) payload.appointmentTime = payload.pickupTime;
+  }
+  // Will Call: dispatch activates the return by giving it a pickup time
+  // (rider asked in the app, or called in). Until then no driver.
+  if (existing.willCall && existing.willCallStatus !== "activated") {
+    const activating =
+      STAFF.has(user.role) &&
+      typeof payload.pickupTime === "string" &&
+      payload.pickupTime !== WILL_CALL &&
+      clockToMinutes(payload.pickupTime) != null;
+    if (activating) {
+      (payload as Partial<IBooking>).willCallStatus = "activated";
+      (payload as Partial<IBooking>).willCallActivatedAt = new Date();
+    } else if (payload.driverId) {
+      throw new ApiError(
+        StatusCodes.BAD_REQUEST,
+        "This Will Call return isn't active yet. Set its pickup time to activate it, then assign a driver.",
+      );
+    }
+  }
+
   // Only staff can (re)assign a driver, so only staff reach the duty lookup.
   if (payload.driverId) {
     await assertAssignableDriver(payload.driverId);
@@ -522,7 +566,8 @@ export const updateBookingInDB = async (
         merged as IBooking & { countyId?: string }
       ).countyId?.toString(),
       userId: riderId,
-      tripType: merged.tripType,
+      // A round-trip leg is priced as the one trip it is.
+      tripType: merged.legRole ? "one-way" : merged.tripType,
       mobilityRequirements: merged.mobilityRequirements?.toString(),
       serviceDate: merged.serviceDate,
       actualGpsMileage: merged.actualGpsMileage,

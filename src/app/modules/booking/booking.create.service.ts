@@ -43,6 +43,12 @@ import { BOOKING_JOB_WAIT_MS } from "./booking.constant";
 import { assertAssignableDriver } from "./booking.driverEligibility";
 import { RecentAddressServices } from "../recentAddress";
 import { buildAuditEntry, channelForRole, CHANNEL_LABELS } from "./booking.audit";
+import {
+  addPayerCharge,
+  legQuote,
+  returnLegFields,
+  returnScheduleError,
+} from "./booking.roundTrip";
 
 /** Set by the server only (status flow / audit), never taken from the body. */
 const SERVER_OWNED_FIELDS = [
@@ -58,6 +64,13 @@ const SERVER_OWNED_FIELDS = [
   "ruleOverrides",
   "bookingChannel",
   "auditTrail",
+  "reservationId",
+  "legRole",
+  "linkedLegId",
+  "willCall",
+  "willCallStatus",
+  "willCallRequestedAt",
+  "willCallActivatedAt",
 ] as const;
 
 /** What a rider may not choose for their own booking (staff may). */
@@ -72,6 +85,13 @@ const STAFF_ONLY_CREATE_FIELDS = [
   // Billing miles come from the map route the dispatcher picked.
   "selectedRouteMiles",
 ] as const;
+
+/** Whole days from `a` to `b` ("YYYY-MM-DD"). */
+const daysFrom = (a: string, b: string) =>
+  Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000) || 0;
+/** `day` moved by `n` days ("YYYY-MM-DD"). */
+export const shiftDay = (day: string, n: number) =>
+  n ? new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10) : day;
 
 export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) => {
   // remove locked fare fields from payload
@@ -122,6 +142,14 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     adminOverrideReason?: string;
     actualGpsMileage?: number;
   };
+  // A round trip is two trips (outbound + return), each counted in the
+  // rider's daily / monthly limits on its own date.
+  const isRoundTrip = payload.tripType === "round-trip";
+  if (!isRoundTrip) {
+    delete payload.returnTime;
+    delete payload.returnDate;
+  }
+  const returnDay = payload.returnDate || payload.serviceDate;
   const rules = await assertContractRulesBeforePrice({
     pickup: payload.pickupLocation as [number, number],
     dropoff: payload.dropOffLocation as [number, number],
@@ -136,7 +164,20 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     passengerSeats: payload.passengerSeats,
     adminOverride: bookingExtras.adminOverride,
     adminOverrideReason: bookingExtras.adminOverrideReason,
+    extraTripDates: isRoundTrip ? [returnDay] : undefined,
   });
+  if (isRoundTrip) {
+    // Full date + time: a 10 PM appointment with an 8 AM return the next
+    // morning is valid. Minimum gap comes from the Funding Source.
+    const scheduleError = returnScheduleError({
+      serviceDate: payload.serviceDate,
+      appointmentTime: payload.appointmentTime,
+      returnDate: payload.returnDate,
+      returnTime: payload.returnTime,
+      minGapMinutes: rules.county.programRules?.minReturnGapMinutes,
+    });
+    if (scheduleError) throw new ApiError(StatusCodes.BAD_REQUEST, scheduleError);
+  }
   const quote = await getTripPrice({
     pickup: payload.pickupLocation as [number, number],
     dropoff: payload.dropOffLocation as [number, number],
@@ -162,24 +203,22 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
             : undefined,
       }) ?? null;
   }
-  assertMaxMilesAfterQuote({
-    county: rules.county,
-    zone: quote.zone,
-    tripReason: payload.tripReason,
-    billingMileage: quote.billingMileage,
-    adminOverride: bookingExtras.adminOverride,
-    adminOverrideReason: bookingExtras.adminOverrideReason,
-    priorViolations: rules.violations,
-  });
+  // Each leg is its own trip: its own miles (max-miles rule), fare, co-pay
+  // and per-trip charges.
   const companionFee = companionChargeFor(rules.county, payload.passengerSeats);
-  if (companionFee > 0) {
-    quote.fundingSourceCharge = toMoney(
-      quote.fundingSourceCharge + companionFee,
-    );
-    quote.organizationContribution = quote.fundingSourceCharge;
-    quote.totalPrice = toMoney(
-      quote.organizationContribution + quote.passengerCoPay,
-    );
+  const legQuotes = (isRoundTrip ? [legQuote(quote, 0), legQuote(quote, 1)] : [quote]).map(
+    (q) => addPayerCharge(q, companionFee),
+  );
+  for (const q of legQuotes) {
+    assertMaxMilesAfterQuote({
+      county: rules.county,
+      zone: q.zone,
+      tripReason: payload.tripReason,
+      billingMileage: q.billingMileage,
+      adminOverride: bookingExtras.adminOverride,
+      adminOverrideReason: bookingExtras.adminOverrideReason,
+      priorViolations: rules.violations,
+    });
   }
   payload.countyId = rules.county._id;
   // Audit: an override is saved on the trip with who / why / which rules.
@@ -199,7 +238,7 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
   if (!payload.payerSource && rules.county.payersId) {
     payload.payerSource = new Types.ObjectId(String(rules.county.payersId));
   }
-  applyServerFare(payload, quote);
+  applyServerFare(payload, legQuotes[0]);
 
   /**
    * Every saved booking tells the dispatch dashboard (was: only rider
@@ -209,7 +248,10 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
    * Round trip without a return time = will-call return: its own notice.
    * The rider gets a booking confirmation. Never throws.
    */
-  const notifyBookingCreated = async (bookingIds: string[]) => {
+  const notifyBookingCreated = async (
+    bookingIds: string[],
+    opts: { returnLegId?: string } = {},
+  ) => {
     if (!bookingIds.length) return;
     try {
       const first = bookingIds[0];
@@ -237,7 +279,8 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
           text: `Will-call return for ${name}`,
           description: `Round trip on ${payload.serviceDate} with a will-call return: the rider calls when ready to go back.`,
           entityType: "booking",
-          entityId: first,
+          // Opens the return leg itself (the one dispatch activates).
+          entityId: opts.returnLegId ?? first,
           sender: user.id,
           excludeUserIds: [user.id],
         });
@@ -332,6 +375,66 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     }),
   ];
 
+  const reservationId = isRoundTrip ? randomUUID() : undefined;
+  const returnDayOffset = isRoundTrip ? daysFrom(payload.serviceDate, returnDay) : 0;
+  /**
+   * The return leg of a round trip: addresses reversed, its own date / time
+   * (or Will Call), its own fare and co-pay (leg 2 of the quote).
+   */
+  const buildReturnLeg = () => {
+    const leg = {
+      ...(payload as unknown as Record<string, unknown>),
+      ...returnLegFields(payload as unknown as Record<string, unknown>),
+      legRole: "return",
+      stopAddress: undefined,
+      stopAddressText: undefined,
+      returnTime: undefined,
+      returnDate: undefined,
+      selectedRouteMiles:
+        payload.selectedRouteMiles?.return != null
+          ? { outbound: payload.selectedRouteMiles.return }
+          : null,
+    } as unknown as IBooking & Record<string, unknown>;
+    // A Will Call return is not dispatched until dispatch activates it.
+    if (leg.willCall) {
+      delete leg.driverId;
+      if (leg.bookingStatus === "assigned") leg.bookingStatus = "confirmed";
+    }
+    applyServerFare(leg, legQuotes[1]);
+    return leg;
+  };
+
+  if (!payload.recurringBooking && isRoundTrip) {
+    const outId = new Types.ObjectId();
+    const retId = new Types.ObjectId();
+    const outbound = {
+      ...payload,
+      _id: outId,
+      reservationId,
+      legRole: "outbound" as const,
+      linkedLegId: retId,
+    };
+    const ret = { ...buildReturnLeg(), _id: retId, reservationId, linkedLegId: outId };
+    let createdOut;
+    let createdRet;
+    try {
+      createdOut = await Booking.create(outbound);
+      createdRet = await Booking.create(ret);
+    } catch (error) {
+      // Both legs or neither.
+      await Booking.deleteMany({ _id: { $in: [outId, retId] } });
+      throw error;
+    }
+    await rememberAddresses();
+    await notifyBookingCreated([String(outId)], { returnLegId: String(retId) });
+    await notifyAssignment(createdOut.toObject());
+    if (createdRet.driverId) await notifyAssignment(createdRet.toObject());
+    return {
+      ...presentBookingForViewer(createdOut.toObject(), actor?.role),
+      returnLeg: presentBookingForViewer(createdRet.toObject(), actor?.role),
+    };
+  }
+
   if (!payload.recurringBooking) {
     const created = await Booking.create(payload);
     await rememberAddresses();
@@ -372,28 +475,46 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     const dateViolations = await evaluateRecurringDates({
       county: rules.county,
       userId: riderId,
-      dates: recurringDates,
+      // One entry per trip: a round trip adds its return leg's date.
+      dates: recurringDates.flatMap((day) =>
+        isRoundTrip ? [day, shiftDay(day, returnDayOffset)] : [day],
+      ),
     });
     if (dateViolations.length) {
       throw new ApiError(StatusCodes.BAD_REQUEST, dateViolations.join(" "));
     }
   }
   const recurringBatchId = randomUUID();
+  // Job data is JSON: ids go as strings, the worker turns them back.
+  const forJob = (doc: Record<string, unknown>) => ({
+    ...doc,
+    userId: String(doc.userId),
+    mobilityRequirements: String(doc.mobilityRequirements),
+    payerSource: doc.payerSource ? String(doc.payerSource) : null,
+    driverId: doc.driverId ? String(doc.driverId) : null,
+  });
   let created: unknown;
   try {
     await bookingQueueEvents.waitUntilReady();
     const job = await bookingQueue.add(CREATE_RECURRING_BOOKINGS_JOB, {
       dates: recurringDates,
       payload: {
-        ...payload,
-        userId: payload.userId.toString(),
-        mobilityRequirements: payload.mobilityRequirements.toString(),
-        payerSource: payload.payerSource?.toString() || null,
-        driverId: payload.driverId?.toString() || null,
+        ...forJob(payload as unknown as Record<string, unknown>),
         selectedDate: selectedDays,
         bookingStatus: "pending",
         recurringBatchId,
       },
+      // Round trip: each date also gets its return leg, `returnDayOffset`
+      // days later (1 = next morning).
+      returnLeg: isRoundTrip
+        ? {
+            ...forJob(buildReturnLeg() as unknown as Record<string, unknown>),
+            selectedDate: selectedDays,
+            bookingStatus: "pending",
+            recurringBatchId,
+          }
+        : undefined,
+      returnDayOffset,
     });
 
     created = await job.waitUntilFinished(

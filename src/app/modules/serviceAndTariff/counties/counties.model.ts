@@ -222,6 +222,8 @@ const countySchema = new Schema<ICounty>(
       arrivalBufferMinutes: { type: Number, default: 5, min: 0, max: 240 },
       /** How close (meters) the driver's fresh GPS must be to mark Arrived / Drop off. */
       gpsArrivalToleranceMeters: { type: Number, min: 50, max: 5000 },
+      /** Least time between the appointment and the return pickup. Default 30. */
+      minReturnGapMinutes: { type: Number, min: 0, max: 1440 },
     },
     reporting: {
       templateName: { type: String },

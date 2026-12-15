@@ -1,5 +1,6 @@
 import { Job, UnrecoverableError, Worker } from "bullmq";
 import { Types } from "mongoose";
+import { randomUUID } from "crypto";
 import { connectionBullMQ } from "../config/bullMQ.config";
 import { Booking } from "../app/modules/booking";
 import { bulkAssignDrivers } from "../app/modules/booking/jobs";
@@ -20,9 +21,12 @@ const rollbackBatch = async (recurringBatchId?: string) => {
 };
 
 const createRecurringBookings = async (job: Job) => {
-  const { payload, dates } = job.data as {
+  const { payload, dates, returnLeg, returnDayOffset } = job.data as {
     payload?: Record<string, any>;
     dates?: string[];
+    /** Round trip: the return leg for every date (see createBookingIntoDB). */
+    returnLeg?: Record<string, any>;
+    returnDayOffset?: number;
   };
   const recurringBatchId = payload?.recurringBatchId as string | undefined;
 
@@ -46,23 +50,37 @@ const createRecurringBookings = async (job: Job) => {
      * appointmentTime was copied as-is, which is still correct:
      * each occurrence changes serviceDate only.
      */
-    const bookings = dates.map((date) => ({
-      ...payload,
+    const toDoc = (src: Record<string, any>, date: string) => ({
+      ...src,
       serviceDate: date,
-      bookingStatus: payload.bookingStatus ?? "pending",
+      bookingStatus: src.bookingStatus ?? "pending",
       recurringBatchId,
-      userId: new Types.ObjectId(payload.userId),
-      mobilityRequirements: new Types.ObjectId(payload.mobilityRequirements),
-      payerSource: payload.payerSource
-        ? new Types.ObjectId(payload.payerSource)
-        : undefined,
-      countyId: payload.countyId
-        ? new Types.ObjectId(String(payload.countyId))
-        : undefined,
-      driverId: payload.driverId
-        ? new Types.ObjectId(payload.driverId)
-        : undefined,
-    }));
+      userId: new Types.ObjectId(src.userId),
+      mobilityRequirements: new Types.ObjectId(src.mobilityRequirements),
+      payerSource: src.payerSource ? new Types.ObjectId(src.payerSource) : undefined,
+      countyId: src.countyId ? new Types.ObjectId(String(src.countyId)) : undefined,
+      driverId: src.driverId ? new Types.ObjectId(src.driverId) : undefined,
+    });
+    const shift = (day: string, n = 0) =>
+      n ? new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10) : day;
+    // One trip per date; a round trip is two linked trips per date (the
+    // return `returnDayOffset` days later, e.g. 10 PM out, 8 AM next day back).
+    const bookings = dates.flatMap((date) => {
+      if (!returnLeg) return [toDoc(payload, date)];
+      const outId = new Types.ObjectId();
+      const retId = new Types.ObjectId();
+      const reservationId = randomUUID();
+      return [
+        { ...toDoc(payload, date), _id: outId, reservationId, legRole: "outbound", linkedLegId: retId },
+        {
+          ...toDoc(returnLeg, shift(date, returnDayOffset ?? 0)),
+          _id: retId,
+          reservationId,
+          legRole: "return",
+          linkedLegId: outId,
+        },
+      ];
+    });
 
     const created = [];
     for (let i = 0; i < bookings.length; i += CHUNK_SIZE) {

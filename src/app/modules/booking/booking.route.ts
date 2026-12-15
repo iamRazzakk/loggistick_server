@@ -122,6 +122,14 @@ router
     checkDispatcherRoute("/bookings/fare-payment"),
     BookingController.calculateTotalTripPrice,
   );
+// Will Call: the rider (or staff for them) asks for the return ride.
+router
+  .route("/:id/request-return")
+  .post(
+    auth(USER_ROLES.USER, USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    checkDispatcherRoute("/bookings"),
+    BookingController.requestWillCallReturn,
+  );
 router
   .route("/:id")
   .get(

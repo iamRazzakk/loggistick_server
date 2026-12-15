@@ -19,6 +19,7 @@ import {
   getTripHistoryInExcelFromDB,
 } from "./booking.tripHistory.service";
 import { updateBookingInDB } from "./booking.update.service";
+import { requestWillCallReturn } from "./booking.willCall";
 
 
 export const BookingServices = {
@@ -35,4 +36,5 @@ export const BookingServices = {
   getTripHistoryInExcelFromDB,
   getTripHistoryExportFields,
   bulkAssignDriversInDB,
+  requestWillCallReturn,
 };

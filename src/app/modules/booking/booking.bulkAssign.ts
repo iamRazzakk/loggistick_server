@@ -79,6 +79,8 @@ export const bulkAssignDrivers = async (
     isApproved: "approved",
     bookingStatus: { $in: ["confirmed", "assigned"] },
     driverId: { $in: [null] },
+    // A Will Call return waits for dispatch to activate it.
+    willCallStatus: { $nin: ["awaiting", "requested"] },
   };
   const pickedBookings = toObjectIds(payload.bookingIds);
   if (pickedBookings.length) bookingFilter._id = { $in: pickedBookings };

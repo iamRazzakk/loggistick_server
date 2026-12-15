@@ -109,6 +109,16 @@ const getTripHistoryExportFields = catchAsync(
   },
 );
 
+const requestWillCallReturn = catchAsync(async (req: Request, res: Response) => {
+  const booking = await BookingServices.requestWillCallReturn(req.user, req.params.id);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Return ride requested. Dispatch has been notified.",
+    data: booking,
+  });
+});
+
 const updateBooking = catchAsync(async (req: Request, res: Response) => {
   const booking = await BookingServices.updateBookingInDB(
     req.params.id,
@@ -310,6 +320,7 @@ export const BookingController = {
   getTripHistory,
   getTripHistoryInExcel,
   updateBooking,
+  requestWillCallReturn,
   bulkAssignDrivers,
   getBookingById,
   getScheduledBookings,
