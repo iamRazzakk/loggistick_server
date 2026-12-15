@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 import path from "path";
 import { Job, UnrecoverableError, Worker } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 import { buildTripHistoryFile } from "../app/modules/booking/jobs";
 import { buildPaymentFile } from "../app/modules/payment/jobs";
 import {
@@ -39,7 +39,7 @@ const exportFile = async (job: Job) => {
 };
 
 const exportWorker = new Worker("file-export", exportFile, {
-  connection: connectionBullMQ,
+  ...bullMQOptions,
   concurrency: 2,
 });
 

@@ -1,5 +1,5 @@
 import { UnrecoverableError, Worker } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 import {
   DRIVER_TRACKING_QUEUE,
   DRIVER_TRACKING_SCHEDULER_ID,
@@ -30,7 +30,7 @@ const driverTrackingWorker = new Worker(
     return flushTrackingToDB();
   },
   {
-    connection: connectionBullMQ,
+    ...bullMQOptions,
     concurrency: 1,
   },
 );

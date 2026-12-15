@@ -1,6 +1,6 @@
 import { Worker } from "bullmq";
 import { BroadcastNotificationService } from "../app/modules/broadcast_notification/jobs";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 import { SEND_BROADCAST_JOB } from "../queue/notification.queue";
 
 const notificationWorker = new Worker(
@@ -10,7 +10,7 @@ const notificationWorker = new Worker(
     await BroadcastNotificationService.processBroadcast(job.data.notificationId);
   },
   {
-    connection: connectionBullMQ,
+    ...bullMQOptions,
     concurrency: 1,
   },
 );

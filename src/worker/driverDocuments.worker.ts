@@ -1,5 +1,5 @@
 import { UnrecoverableError, Worker } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 import {
   DOCUMENTS_QUEUE,
   DOCUMENTS_SCHEDULER_ID,
@@ -26,7 +26,7 @@ const driverDocumentsWorker = new Worker(
     if (job.name !== EXPIRY_CHECK_JOB) throw new UnrecoverableError("Unknown driver documents job.");
     return runExpiryCheck();
   },
-  { connection: connectionBullMQ, concurrency: 1 },
+  { ...bullMQOptions, concurrency: 1 },
 );
 
 driverDocumentsWorker.on("ready", () => console.log("✅ Driver documents worker is ready to process jobs"));

@@ -1,5 +1,5 @@
 import { Queue } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 import { DRIVER_DUTY_QUEUE } from "../app/modules/driverduty";
 
 export { DRIVER_DUTY_QUEUE };
@@ -9,7 +9,7 @@ export type DriverDutyJobData = {
 };
 
 export const driverDutyQueue = new Queue<DriverDutyJobData>(DRIVER_DUTY_QUEUE, {
-  connection: connectionBullMQ,
+  ...bullMQOptions,
   defaultJobOptions: {
     attempts: 3,
     backoff: { type: "exponential", delay: 2000 },

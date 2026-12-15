@@ -1,6 +1,6 @@
 import { Worker } from "bullmq";
 import { sendEmail } from "../services/email.service";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 
 const worker = new Worker(
   "send-email",
@@ -18,7 +18,7 @@ const worker = new Worker(
     }
   },
   {
-    connection: connectionBullMQ,
+    ...bullMQOptions,
     concurrency: 5,
   },
 );

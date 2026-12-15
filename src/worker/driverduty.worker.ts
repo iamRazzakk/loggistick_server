@@ -1,5 +1,5 @@
 import { UnrecoverableError, Worker } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 import { DRIVER_DUTY_QUEUE, FLUSH_DRIVER_DUTY_JOB } from "../app/modules/driverduty";
 import { flushDutyToDB } from "../app/modules/driverduty/jobs";
 import { DriverDutyJobData } from "../queue/driverduty.queue";
@@ -19,7 +19,7 @@ const driverDutyWorker = new Worker<DriverDutyJobData>(
     return flushDutyToDB(driverId);
   },
   {
-    connection: connectionBullMQ,
+    ...bullMQOptions,
     concurrency: 6,
   },
 );

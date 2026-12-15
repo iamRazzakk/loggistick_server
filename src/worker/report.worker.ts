@@ -1,6 +1,6 @@
 import { Worker } from "bullmq";
 import { sendEmail } from "../services/email.service";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 
 const reportAssignedWorker = new Worker(
   "report-assigned",
@@ -21,7 +21,7 @@ const reportAssignedWorker = new Worker(
     }
   },
   {
-    connection: connectionBullMQ,
+    ...bullMQOptions,
     concurrency: 5,
   },
 );

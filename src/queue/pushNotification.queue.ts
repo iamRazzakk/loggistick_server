@@ -1,5 +1,5 @@
 import { Queue } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 
 export const SEND_PUSH_NOTIFICATION_JOB = "send-push-notification";
 
@@ -17,7 +17,7 @@ export type PushNotificationJobData = {
 export const pushNotificationQueue = new Queue<PushNotificationJobData>(
   "push-notification",
   {
-    connection: connectionBullMQ,
+    ...bullMQOptions,
     defaultJobOptions: {
       attempts: 3,
       backoff: { type: "exponential", delay: 1000 },

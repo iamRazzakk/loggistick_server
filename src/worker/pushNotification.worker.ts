@@ -1,5 +1,5 @@
 import { Worker } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 import { processPushJob } from "../helpers/pushDelivery";
 import {
   PushNotificationJobData,
@@ -15,7 +15,7 @@ const pushNotificationWorker = new Worker<PushNotificationJobData>(
     return processPushJob(job.id, job.data);
   },
   {
-    connection: connectionBullMQ,
+    ...bullMQOptions,
     concurrency: 5,
   },
 );

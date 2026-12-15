@@ -1,8 +1,8 @@
 import { Queue } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 
 export const emailQueue = new Queue("send-email", {
-    connection: connectionBullMQ,
+    ...bullMQOptions,
     defaultJobOptions: {
       attempts: 3,
       backoff: { type: "exponential", delay: 5000 },
@@ -15,7 +15,7 @@ export const emailQueue = new Queue("send-email", {
   });
 
   export const reportAssignedQueue = new Queue("report-assigned", {
-    connection: connectionBullMQ,
+    ...bullMQOptions,
     defaultJobOptions: {
       attempts: 3,
       backoff: { type: "exponential", delay: 5000 },

@@ -1,7 +1,7 @@
 import { Job, UnrecoverableError, Worker } from "bullmq";
 import { Types } from "mongoose";
 import { randomUUID } from "crypto";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 import { Booking } from "../app/modules/booking";
 import { bulkAssignDrivers } from "../app/modules/booking/jobs";
 import {
@@ -124,7 +124,7 @@ const bookingWorker = new Worker(
     return createRecurringBookings(job);
   },
   {
-    connection: connectionBullMQ,
+    ...bullMQOptions,
     concurrency: 5,
   },
 );

@@ -1,11 +1,11 @@
 import { Queue, QueueEvents } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 
 export const EXPORT_TRIP_HISTORY_JOB = "export-trip-history";
 export const EXPORT_PAYMENTS_JOB = "export-payments";
 
 export const exportQueue = new Queue("file-export", {
-  connection: connectionBullMQ,
+  ...bullMQOptions,
   defaultJobOptions: {
     attempts: 2,
     backoff: { type: "exponential", delay: 3000 },
@@ -15,5 +15,5 @@ export const exportQueue = new Queue("file-export", {
 });
 
 export const exportQueueEvents = new QueueEvents("file-export", {
-  connection: connectionBullMQ,
+  ...bullMQOptions,
 });

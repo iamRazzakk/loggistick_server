@@ -1,10 +1,10 @@
 import { Queue } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 
 export const SEND_BROADCAST_JOB = "send-broadcast";
 
 export const notificationQueue = new Queue("broadcast-notification", {
-  connection: connectionBullMQ,
+  ...bullMQOptions,
   defaultJobOptions: {
     attempts: 3,
     backoff: { type: "exponential", delay: 1000 },

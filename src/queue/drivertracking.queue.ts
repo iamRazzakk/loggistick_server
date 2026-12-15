@@ -1,11 +1,11 @@
 import { Queue } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 import { DRIVER_TRACKING_QUEUE } from "../app/modules/drivertracking";
 
 export { DRIVER_TRACKING_QUEUE };
 
 export const driverTrackingQueue = new Queue(DRIVER_TRACKING_QUEUE, {
-  connection: connectionBullMQ,
+  ...bullMQOptions,
   defaultJobOptions: {
     attempts: 3,
     backoff: { type: "exponential", delay: 5000 },

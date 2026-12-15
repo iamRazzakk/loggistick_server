@@ -1,9 +1,9 @@
 import { Queue } from "bullmq";
-import { connectionBullMQ } from "../config/bullMQ.config";
+import { bullMQOptions } from "../config/bullMQ.config";
 import { DOCUMENTS_QUEUE } from "../app/modules/driverDocuments";
 
 export const driverDocumentsQueue = new Queue(DOCUMENTS_QUEUE, {
-  connection: connectionBullMQ,
+  ...bullMQOptions,
   defaultJobOptions: {
     attempts: 3,
     backoff: { type: "exponential", delay: 60_000 },
