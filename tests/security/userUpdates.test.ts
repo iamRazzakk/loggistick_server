@@ -63,6 +63,7 @@ jest.mock("../../src/helpers/dispatcherRouteCache", () => ({
 }));
 
 import { UserService } from "../../src/app/modules/user/user.service";
+import { SystemLogServices } from "../../src/app/modules/systemLog";
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -160,6 +161,16 @@ describe("#7 dispatcher scope escalation", () => {
 
 describe("QA-19 dashboard invitation", () => {
   const admin = { id: "a1", role: "SUPER_ADMIN" };
+
+  it("logs a resent invitation without the link or token", async () => {
+    existingAccount = { _id: "d9", email: "new@logiss.test", firstName: "Hasib" };
+    await UserService.resendDispatcherInviteIntoDB("d9", admin as any);
+    const log = (SystemLogServices.createSystemLogIntoDB as jest.Mock).mock.calls[0][0];
+    expect(log).toMatchObject({ actor: admin, action: "UPDATE", module: "users", entityId: "d9" });
+    // An UPDATE without changes is not saved.
+    expect(log.changes).toHaveLength(1);
+    expect(JSON.stringify(log)).not.toMatch(/[a-f0-9]{64}/);
+  });
 
   it("ignores a password in the request and emails a single-use link instead", async () => {
     const result: any = await UserService.createDispatcherAsAdminIntoDB(
