@@ -162,7 +162,8 @@ router
 router
   .route("/rider/:id")
   .get(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/riders"),
     BookingController.getSingleRiderBookingHistory,
   );
 

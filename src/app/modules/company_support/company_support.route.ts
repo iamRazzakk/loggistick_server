@@ -11,7 +11,8 @@ const router = express.Router();
 router
   .route("/")
   .post(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/cms"),
     validateRequest(CompanySupportValidations.upsertCompanySupportZodSchema),
     CompanySupportController.upsertCompanySupport,
   )
@@ -22,7 +23,7 @@ router
       USER_ROLES.DISPATCHER,
       USER_ROLES.DRIVER,
     ),
-    checkDispatcherRoute("/support"),
+    checkDispatcherRoute("/cms", "/support"),
     CompanySupportController.getCompanySupport,
   );
 
