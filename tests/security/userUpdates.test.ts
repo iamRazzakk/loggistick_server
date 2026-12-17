@@ -10,10 +10,30 @@ jest.mock("../../src/app/modules/user/user.model", () => ({
     isExistUserById: (...a: any[]) => isExistUserById(...a),
   },
 }));
-jest.mock("../../src/queue/email.queue", () => ({ emailQueue: { add: jest.fn() } }));
+const emailAdd = jest.fn();
+jest.mock("../../src/queue/email.queue", () => ({
+  emailQueue: { add: (...a: any[]) => emailAdd(...a) },
+}));
 jest.mock("../../src/redis/redis.service", () => ({ redisService: { post: jest.fn() } }));
+const templateCalls: Record<string, any[]> = {};
 jest.mock("../../src/shared/emailTemplate", () => ({
-  emailTemplate: new Proxy({}, { get: () => () => ({ to: "x", subject: "s", html: "h" }) }),
+  emailTemplate: new Proxy(
+    {},
+    {
+      get: (_t, name: string) => (values: any) => {
+        (templateCalls[name] ??= []).push(values);
+        return { to: values?.email ?? "x", subject: "s", html: "h" };
+      },
+    },
+  ),
+}));
+const tokenCreate = jest.fn(async (doc: any) => doc);
+const tokenDeleteMany = jest.fn(async () => ({}));
+jest.mock("../../src/app/modules/resetToken/resetToken.model", () => ({
+  ResetToken: {
+    create: (...a: any[]) => (tokenCreate as any)(...a),
+    deleteMany: (...a: any[]) => (tokenDeleteMany as any)(...a),
+  },
 }));
 const allowed = new Set<string>(["/drivers", "/staff"]);
 jest.mock("../../src/helpers/dispatcherRouteCache", () => ({
@@ -23,7 +43,10 @@ jest.mock("../../src/helpers/dispatcherRouteCache", () => ({
 
 import { UserService } from "../../src/app/modules/user/user.service";
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  for (const k of Object.keys(templateCalls)) delete templateCalls[k];
+});
 
 describe("#2 profile update", () => {
   it("ignores role / verified / email / password / ban flags", async () => {
@@ -99,5 +122,48 @@ describe("#7 dispatcher scope escalation", () => {
       dispatcher as any,
     );
     expect(create.mock.calls[0][0].accessScope).toEqual(["/drivers"]);
+  });
+});
+
+describe("QA-19 dashboard invitation", () => {
+  const admin = { id: "a1", role: "SUPER_ADMIN" };
+
+  it("ignores a password in the request and emails a single-use link instead", async () => {
+    const result: any = await UserService.createDispatcherAsAdminIntoDB(
+      {
+        accessScope: ["/drivers"],
+        email: "new@logiss.test",
+        firstName: "Hasib",
+        password: "chosen-by-admin",
+      } as any,
+      admin as any,
+    );
+
+    const doc = create.mock.calls[0][0];
+    expect(doc.password).not.toBe("chosen-by-admin");
+    expect(doc.password.length).toBeGreaterThanOrEqual(32);
+    expect(doc.role).toBe("DISPATCHER");
+
+    // One token, stored as a SHA-256 hash, expiring in about 48 hours.
+    expect(tokenDeleteMany).toHaveBeenCalledWith({ user: "new1" });
+    const token = tokenCreate.mock.calls[0][0];
+    expect(token.user).toBe("new1");
+    expect(token.token).toMatch(/^[a-f0-9]{64}$/);
+    const hours = (token.expireAt.getTime() - Date.now()) / 3_600_000;
+    expect(hours).toBeGreaterThan(47);
+    expect(hours).toBeLessThanOrEqual(48);
+
+    const invite = templateCalls.dispatcherInvited[0];
+    expect(invite.email).toBe("new@logiss.test");
+    expect(invite.inviteUrl).toMatch(/\/reset-password#invite=[a-f0-9]{64}$/);
+    // The raw token in the link is not what is stored.
+    expect(invite.inviteUrl).not.toContain(token.token);
+    expect(invite.loginUrl).toMatch(/\/login$/);
+    expect(JSON.stringify(invite)).not.toContain("chosen-by-admin");
+    expect(emailAdd).toHaveBeenCalledTimes(1);
+
+    // The API response never carries the password (hash).
+    expect(result).not.toHaveProperty("password");
+    expect(result.email).toBe("new@logiss.test");
   });
 });

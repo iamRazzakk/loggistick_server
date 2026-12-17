@@ -17,6 +17,7 @@ import {
   createDispatcherAsAdminIntoDB,
   getAllDispatchersFromDB,
   updateDispatcherRoutesIntoDB,
+  resendDispatcherInviteIntoDB,
 } from "./user.dispatcher.service";
 import {
   bannedUserAndDriverFromDB,
@@ -33,6 +34,7 @@ export const UserService = {
   getAllDriverApplicationsFromDB,
   createDispatcherAsAdminIntoDB,
   updateDispatcherRoutesIntoDB,
+  resendDispatcherInviteIntoDB,
   getAllDispatchersFromDB,
   createDriverAsAdminIntoDB,
   bannedUserAndDriverFromDB,

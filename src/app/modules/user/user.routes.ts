@@ -141,6 +141,13 @@ router
     UserController.getAllDispatchers,
   );
 
+router.post(
+  "/dispatcher/:id/resend-invite",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/staff"),
+  UserController.resendDispatcherInvite,
+);
+
 router.patch(
   "/dispatcher/:id/routes",
   auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),

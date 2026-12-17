@@ -30,7 +30,22 @@ const createDispatcherAsAdmin = catchAsync(
     sendResponse(res, {
       success: true,
       statusCode: StatusCodes.CREATED,
-      message: "Dispatcher created successfully",
+      message: "Dispatcher invited. An invitation link was emailed.",
+      data: result,
+    });
+  },
+);
+
+// new invitation link for a dispatcher (QA-19)
+const resendDispatcherInvite = catchAsync(
+  async (req: Request, res: Response) => {
+    const result = await UserService.resendDispatcherInviteIntoDB(
+      String(req.params.id),
+    );
+    sendResponse(res, {
+      success: true,
+      statusCode: StatusCodes.OK,
+      message: "Invitation sent again",
       data: result,
     });
   },
@@ -203,6 +218,7 @@ export const UserController = {
   getAllRiders,
   getAllDriverApplications,
   createDispatcherAsAdmin,
+  resendDispatcherInvite,
   updateDispatcherRoutes,
   getAllDispatchers,
   createDriverAsAdmin,

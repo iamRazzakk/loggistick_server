@@ -5,7 +5,9 @@ import { User } from "./user.model";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
 import { emailTemplate } from "../../../shared/emailTemplate";
-import { randomUUID } from "crypto";
+import { randomBytes, randomUUID } from "crypto";
+import config from "../../../config";
+import { issueResetToken } from "../resetToken";
 import { emailQueue } from "../../../queue/email.queue";
 import { USER_ROLES } from "../../../enums/user";
 import {
@@ -75,6 +77,51 @@ const assertScopeWithinActor = async (actor: JwtPayload, routes: string[]) => {
   }
 };
 
+/** How long a dashboard invitation link works (QA-19). */
+export const INVITE_TTL_HOURS = 48;
+
+type InviteTarget = Pick<IUser, "email" | "firstName" | "lastName" | "middleName"> & {
+  _id: unknown;
+};
+
+/**
+ * Emails a single-use "set your password" link (QA-19). Only the token's
+ * SHA-256 is stored; the link carries the raw token in the URL fragment, so
+ * it never reaches server or proxy logs. Older links for the user stop working.
+ */
+const sendDispatcherInvite = async (user: InviteTarget) => {
+  const raw = await issueResetToken(user._id, INVITE_TTL_HOURS * 60 * 60 * 1000);
+  const mail = emailTemplate.dispatcherInvited({
+    email: user.email!,
+    firstName: user.firstName ?? "",
+    lastName: user.lastName ?? "",
+    roleLabel: user.middleName || "Dispatcher",
+    inviteUrl: `${config.dashboard.url}/reset-password#invite=${raw}`,
+    loginUrl: `${config.dashboard.url}/login`,
+    expiresInHours: INVITE_TTL_HOURS,
+    supportEmail: config.email.replyTo,
+  });
+  await emailQueue.add("send-email", {
+    jobId: randomUUID(),
+    to: mail.to,
+    subject: mail.subject,
+    html: mail.html,
+    type: "create_account",
+  });
+};
+
+/** What the dashboard gets back: never the password hash. */
+const publicDispatcher = (user: any) => ({
+  _id: user._id,
+  firstName: user.firstName,
+  lastName: user.lastName,
+  middleName: user.middleName,
+  email: user.email,
+  contact: user.contact,
+  role: user.role,
+  accessScope: user.accessScope,
+});
+
 export const createDispatcherAsAdminIntoDB = async (
   payload: Partial<IUser>,
   actor: JwtPayload,
@@ -89,7 +136,9 @@ export const createDispatcherAsAdminIntoDB = async (
     lastName: payload.lastName,
     middleName: payload.middleName,
     email: payload.email,
-    password: payload.password,
+    // QA-19: nobody chooses or sees this password. The user sets their own
+    // from the invitation link; a password sent in the request is ignored.
+    password: randomBytes(32).toString("base64url"),
     accessScope,
     verified: true,
     contact: payload.contact,
@@ -97,24 +146,27 @@ export const createDispatcherAsAdminIntoDB = async (
     role: USER_ROLES.DISPATCHER,
   });
   setDispatcherRoutes(result._id.toString(), accessScope);
-  // send email
-  const createAccountTemplate = emailTemplate.dispatcherCreated({
-    email: result.email!,
-    password: payload.password!,
-    firstName: result.firstName,
-    lastName: result.lastName,
-    middleName: result.middleName ?? "",
-  });
-  const emailData = {
-    jobId: randomUUID(),
-    to: createAccountTemplate.to,
-    subject: createAccountTemplate.subject,
-    html: createAccountTemplate.html,
-    type: "create_account",
-  };
-  await emailQueue.add("send-email", emailData);
+  await sendDispatcherInvite(result);
 
-  return result;
+  return publicDispatcher(result);
+};
+
+/** New invitation link (the old one stops working). */
+export const resendDispatcherInviteIntoDB = async (dispatcherId: string) => {
+  const dispatcher = await User.findOne({
+    _id: dispatcherId,
+    role: USER_ROLES.DISPATCHER,
+  })
+    .select("email firstName lastName middleName isBanned")
+    .lean();
+  if (!dispatcher) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Dispatcher doesn't exist!");
+  }
+  if (dispatcher.isBanned) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "This account is suspended.");
+  }
+  await sendDispatcherInvite(dispatcher as InviteTarget);
+  return { email: dispatcher.email, expiresInHours: INVITE_TTL_HOURS };
 };
 
 export const updateDispatcherRoutesIntoDB = async (

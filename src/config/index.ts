@@ -24,7 +24,11 @@ export default {
     paymentCancel: process.env.PAYMENT_CANCEL_URL,
   },
   email: {
+    // QA-14/19: automated mail goes out as "LOGISS RIDES <EMAIL_FROM>" with
+    // EMAIL_REPLY_TO, never as the SMTP login (a developer's Gmail).
     from: process.env.EMAIL_FROM,
+    fromName: process.env.EMAIL_FROM_NAME || "LOGISS RIDES",
+    replyTo: process.env.EMAIL_REPLY_TO,
     user: process.env.EMAIL_USER,
     port: process.env.EMAIL_PORT,
     host: process.env.EMAIL_HOST,
@@ -33,6 +37,10 @@ export default {
   app: {
     downloadUrl:
       process.env.APP_DOWNLOAD_URL || "https://loggistick.com/download",
+  },
+  dashboard: {
+    // Invitation and login links in staff emails (QA-19).
+    url: (process.env.DASHBOARD_URL || "https://dashboard.logissllc.com").replace(/\/+$/, ""),
   },
   social: {
     google_client_id: process.env.GOOGLE_CLIENT_ID,

@@ -116,35 +116,43 @@ const userCredentials = (values: IUserCredentials) => {
   return data;
 };
 
-// dispatcher created
-const dispatcherCreated = (values: {
+// Dashboard staff invitation (QA-19): a single-use link to set a password.
+// The password is never put in an email.
+const dispatcherInvited = (values: {
   email: string;
-  password: string;
   firstName: string;
   lastName: string;
-  middleName: string;
+  roleLabel: string;
+  inviteUrl: string;
+  loginUrl: string;
+  expiresInHours: number;
+  supportEmail?: string;
 }) => {
+  const support = values.supportEmail
+    ? `If you did not expect this invitation, contact <a href="mailto:${values.supportEmail}" style="color: ${BRAND_COLOR};">${values.supportEmail}</a>.`
+    : "If you did not expect this invitation, you can ignore this email.";
   const data = {
     to: values.email,
-    subject: `Your ${BRAND_NAME} ${values.middleName} account has been created`,
+    subject: `Your ${BRAND_NAME} RIDES dashboard invitation`,
     html: `
             <body style="font-family: Arial, sans-serif; background-color: #f9f9f9; margin: 50px; padding: 20px; color: #555;">
                 <div style="width: 100%; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #fff; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
 
                     ${logoHtml}
 
-                    <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hey, ${values.firstName} ${values.lastName}!</h2>
+                    <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hello ${values.firstName} ${values.lastName},</h2>
 
-                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">Your ${BRAND_NAME} dispatcher account has been created. Your role is ${values.middleName}. Use the credentials below to log in:</p>
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">You have been invited to the ${BRAND_NAME} RIDES dashboard as <strong>${values.roleLabel}</strong>. Accept the invitation to set your password and activate your access.</p>
 
-                    <div style="background-color: #f6f6f6; border-radius: 8px; padding: 16px 20px; margin-bottom: 24px;">
-                        <p style="color: #555; font-size: 16px; line-height: 1.6; margin: 0 0 8px 0;"><strong>Email:</strong> ${values.email}</p>
-                        <p style="color: #555; font-size: 16px; line-height: 1.6; margin: 0;"><strong>Password:</strong> ${values.password}</p>
-                    </div>
+                    <p style="text-align: center; margin: 28px 0;">
+                        <a href="${values.inviteUrl}" style="background-color: ${BRAND_COLOR}; color: #fff; text-decoration: none; padding: 12px 28px; border-radius: 8px; font-size: 16px; display: inline-block;">Accept invitation</a>
+                    </p>
 
-                    <p style="color: #555; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">For your security, please change this password after you log in.</p>
+                    <p style="color: #555; font-size: 14px; line-height: 1.5; margin-bottom: 12px;">This link works once and expires in ${values.expiresInHours} hours. Your sign-in email is <strong>${values.email}</strong>.</p>
 
-                    <p style="color: #999; font-size: 12px; text-align: center; margin-top: 30px;">If you did not expect this email, please contact support.</p>
+                    <p style="color: #555; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">After that, sign in at <a href="${values.loginUrl}" style="color: ${BRAND_COLOR};">${values.loginUrl}</a>.</p>
+
+                    <p style="color: #999; font-size: 12px; text-align: center; margin-top: 30px;">${support}</p>
                     ${footerHtml}
 
             </body>
@@ -518,7 +526,7 @@ export const emailTemplate = {
   createAccount: withEscapedHtml(createAccount),
   resetPassword: withEscapedHtml(resetPassword),
   userCredentials: withEscapedHtml(userCredentials),
-  dispatcherCreated: withEscapedHtml(dispatcherCreated),
+  dispatcherInvited: withEscapedHtml(dispatcherInvited),
   driverCreated: withEscapedHtml(driverCreated),
   driverApproved: withEscapedHtml(driverApproved),
   driverRejected: withEscapedHtml(driverRejected),
