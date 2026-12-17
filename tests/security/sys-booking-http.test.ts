@@ -18,6 +18,13 @@ jest.mock("../../src/app/middlewares/checkDispatcherRoute", () => ({
     mw.dispatcherRoute = path;
     return mw;
   },
+  requireDispatcherAction: (action: string, path: string) => {
+    const mw: any = (_req: any, _res: any, next: any) => next();
+    mw.dispatcherRoute = path;
+    mw.dispatcherAction = action;
+    return mw;
+  },
+  dispatcherCan: async () => true,
 }));
 const calculateTotalTripPrice = jest.fn(async (..._a: any[]) => ({ passengerCoPay: 1, zone: "inside" }));
 const evaluateContractRules = jest.fn(async (_i: any) => ({

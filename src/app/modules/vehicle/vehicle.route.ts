@@ -11,7 +11,8 @@ const router = express.Router();
 router
   .route("/")
   .post(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/fleet", "/fleet/:id"),
     validateRequest(VehicleValidations.createVehicleZodSchema),
     VehicleController.createVehicle,
   )
@@ -29,10 +30,15 @@ router
     VehicleController.getSingleVehicle,
   )
   .patch(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/fleet", "/fleet/:id"),
     validateRequest(VehicleValidations.updateVehicleZodSchema),
     VehicleController.updateVehicle,
   )
-  .delete(auth(USER_ROLES.SUPER_ADMIN), VehicleController.deleteVehicle);
+  .delete(
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/fleet", "/fleet/:id"),
+    VehicleController.deleteVehicle,
+  );
 
 export const VehicleRoutes = router;

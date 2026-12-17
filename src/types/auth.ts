@@ -7,6 +7,8 @@ export type ILoginData = {
     email: string;
     password: string;
     fcmToken?: string;
+    /** QA-18: "dashboard" signs in with the account's dashboard role. */
+    context?: "dashboard" | "app";
 };
 
 export type ISocialLoginData = {

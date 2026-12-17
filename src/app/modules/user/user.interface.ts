@@ -36,6 +36,10 @@ export type IUser = {
   county?: Types.ObjectId;
   authorizationID?: string;
   accessScope?: string[];
+  /** QA-17: staff role; its permissions replace accessScope. */
+  roleId?: Types.ObjectId | null;
+  /** QA-18: roles held besides `role` (e.g. a driver with dashboard access). */
+  extraRoles?: USER_ROLES[];
 
   password: string;
   location: string;

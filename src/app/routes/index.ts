@@ -10,6 +10,7 @@ import { ReportsRoutes } from "../modules/reports/reports.route";
 import { ApplicationsRoutes } from "../modules/applications/applications.route";
 import { RuleRoutes } from "../modules/rule/rule.route";
 import { FaqRoutes } from "../modules/faq/faq.route";
+import { RoleRoutes } from "../modules/role/role.route";
 import { PushNotificationRoutes } from "../modules/push_notification/push_notification.route";
 import { CountiesRoutes } from "../modules/serviceAndTariff/counties/counties.routes";
 import { MobilityRoutes } from "../modules/serviceAndTariff/mobility/mobility.route";
@@ -50,6 +51,7 @@ const apiRoutes = [
   { path: "/applications", route: ApplicationsRoutes },
   { path: "/rule", route: RuleRoutes },
   { path: "/faq", route: FaqRoutes },
+  { path: "/roles", route: RoleRoutes },
   { path: "/push-notification", route: PushNotificationRoutes },
   { path: "/notification", route: NotificationRoutes },
   { path: "/notifications", route: BroadcastNotificationRoutes },

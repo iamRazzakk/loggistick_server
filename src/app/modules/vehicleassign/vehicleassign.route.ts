@@ -9,7 +9,8 @@ const router = express.Router();
 router
   .route("/")
   .post(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/fleet", "/fleet/:id", "/operations"),
     VehicleAssignController.createVehicleAssign,
   )
   .get(
@@ -26,11 +27,13 @@ router
     VehicleAssignController.getSingleVehicleAssign,
   )
   .patch(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/fleet", "/fleet/:id", "/operations"),
     VehicleAssignController.updateVehicleAssign,
   )
   .delete(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/fleet", "/fleet/:id", "/operations"),
     VehicleAssignController.deleteVehicleAssign,
   );
 

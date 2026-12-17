@@ -5,10 +5,21 @@ import { randomUUID } from "crypto";
 import config from "../../../config";
 import ApiError from "../../../errors/ApiErrors";
 import { ILoginData, ISocialLoginData } from "../../../types/auth";
-import { assignFcmToken, AUTH_PROVIDERS, User } from "../user";
+import {
+  assignFcmToken,
+  AUTH_PROVIDERS,
+  dashboardRoleOf,
+  holdsRole,
+  rolesOf,
+  User,
+} from "../user";
 import { jwtHelpers } from "../../../helpers/jwtHelper";
 import { USER_ROLES } from "../../../enums/user";
-import { setDispatcherRoutes } from "../../../helpers/dispatcherRouteCache";
+import {
+  resolveDispatcherPermissions,
+  setDispatcherRoutes,
+} from "../../../helpers/dispatcherRouteCache";
+import { pagesOfPermissions } from "../../../util/permissionRouteList";
 import { getFirebaseAuth } from "../../../firebase";
 
 /**
@@ -40,7 +51,7 @@ const dummyPasswordHash = () =>
 
 //login
 export const loginUserFromDB = async (payload: ILoginData) => {
-  const { email, password, fcmToken } = payload;
+  const { email, password, fcmToken, context } = payload;
 
   const user = await User.findOne({
     email: String(email ?? "").trim().toLowerCase(),
@@ -63,7 +74,17 @@ export const loginUserFromDB = async (payload: ILoginData) => {
       "Please verify your account first!",
     );
   }
-  if (user.role === USER_ROLES.DRIVER) {
+  // QA-18: the role this session acts as. The dashboard asks for the
+  // account's dashboard role (a driver may also be a dispatcher); the apps
+  // get the main role, as before.
+  const sessionRole = context === "dashboard" ? dashboardRoleOf(user) : user.role;
+  if (!sessionRole) {
+    throw new ApiError(
+      StatusCodes.FORBIDDEN,
+      "This account has no dashboard access. Use the LOGISS RIDES app.",
+    );
+  }
+  if (sessionRole === USER_ROLES.DRIVER) {
     if (!driverMaySignIn(user)) {
       throw new ApiError(
         StatusCodes.BAD_REQUEST,
@@ -84,29 +105,34 @@ export const loginUserFromDB = async (payload: ILoginData) => {
   // "test_fcm_token" placeholder is never saved.
   await assignFcmToken(user._id, fcmToken);
 
-  if (user.role === USER_ROLES.DISPATCHER) {
-    setDispatcherRoutes(user._id.toString(), user.accessScope ?? []);
+  // QA-17: a role's permissions, or the old page list.
+  let staffAccess: { permissions: string[]; accessScope: string[] } | null = null;
+  if (sessionRole === USER_ROLES.DISPATCHER) {
+    setDispatcherRoutes(user._id.toString());
+    const permissions = await resolveDispatcherPermissions(user._id.toString());
+    staffAccess = { permissions, accessScope: pagesOfPermissions(permissions) };
   }
 
   // Access Token
   const accessToken = jwtHelpers.createAccessToken({
     id: user._id.toString(),
-    role: user.role,
+    role: sessionRole,
     tokenVersion: user.tokenVersion,
   });
 
   const refreshToken = jwtHelpers.createRefreshToken(
     user._id.toString(),
     user.tokenVersion,
+    sessionRole,
   );
 
   return {
-    role: user.role,
+    role: sessionRole,
+    // Every role this email holds (QA-18), e.g. ["DRIVER", "DISPATCHER"].
+    roles: rolesOf(user),
     accessToken,
     refreshToken,
-    ...(user.role === USER_ROLES.DISPATCHER
-      ? { accessScope: user.accessScope ?? [] }
-      : {}),
+    ...(staffAccess ?? {}),
   };
 };
 
@@ -264,16 +290,27 @@ export const newAccessTokenToUser = async (refreshToken: string) => {
     );
   }
 
+  // QA-18: keep the session's role. Tokens from before have none (main role).
+  // If that role was taken away, the session ends.
+  const role = decoded.r ?? user.role;
+  if (!holdsRole(user, role)) {
+    throw new ApiError(
+      StatusCodes.UNAUTHORIZED,
+      "Your access changed. Please sign in again.",
+    );
+  }
+
   // New Access Token create
   const newAccessToken = jwtHelpers.createAccessToken({
     id: user._id.toString(),
-    role: user.role,
+    role,
     tokenVersion: user.tokenVersion,
   });
 
   const newRefreshToken = jwtHelpers.createRefreshToken(
     user._id.toString(),
     user.tokenVersion,
+    role,
   );
 
   return {

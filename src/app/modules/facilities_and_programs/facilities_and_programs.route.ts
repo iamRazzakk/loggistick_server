@@ -11,7 +11,8 @@ const router = express.Router();
 router
   .route("/")
   .post(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/cms"),
     validateRequest(
       FacilitiesAndProgramsValidations.createFacilitiesAndProgramsZodSchema,
     ),
@@ -41,14 +42,16 @@ router
     FacilitiesAndProgramsController.getSingleFacilitiesAndPrograms,
   )
   .patch(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/cms"),
     validateRequest(
       FacilitiesAndProgramsValidations.updateFacilitiesAndProgramsZodSchema,
     ),
     FacilitiesAndProgramsController.updateFacilitiesAndPrograms,
   )
   .delete(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/cms"),
     FacilitiesAndProgramsController.deleteFacilitiesAndPrograms,
   );
 

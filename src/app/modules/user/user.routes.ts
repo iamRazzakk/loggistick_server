@@ -2,7 +2,9 @@ import express, { NextFunction, Request, Response } from "express";
 import { USER_ROLES } from "../../../enums/user";
 import { UserController } from "./user.controller";
 import auth from "../../middlewares/auth";
-import checkDispatcherRoute from "../../middlewares/checkDispatcherRoute";
+import checkDispatcherRoute, {
+  requireDispatcherAction,
+} from "../../middlewares/checkDispatcherRoute";
 import validateRequest from "../../middlewares/validateRequest";
 import { UserValidation } from "./user.validation";
 import {
@@ -140,6 +142,28 @@ router
     checkDispatcherRoute("/staff"),
     UserController.getAllDispatchers,
   );
+
+router.post(
+  "/dispatcher/:id/resend-invite",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  requireDispatcherAction("edit", "/staff"),
+  UserController.resendDispatcherInvite,
+);
+
+router.patch(
+  "/dispatcher/:id/access",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/staff"),
+  validateRequest(UserValidation.updateDispatcherAccessZodSchema),
+  UserController.updateDispatcherAccess,
+);
+
+router.delete(
+  "/dispatcher/:id/dashboard-access",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/staff"),
+  UserController.removeDashboardAccess,
+);
 
 router.patch(
   "/dispatcher/:id/routes",

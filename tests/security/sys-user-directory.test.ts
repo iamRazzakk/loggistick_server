@@ -118,7 +118,12 @@ describe.each([
     applicationStatus: { $in: ["pending", "info_requested"] },
     isAdminVerifiedDriver: false,
   }],
-  ["dispatchers", () => UserService.getAllDispatchersFromDB, { role: "DISPATCHER" }],
+  // QA-18: main role DISPATCHER, or a rider/driver with it as an extra role.
+  [
+    "dispatchers",
+    () => UserService.getAllDispatchersFromDB,
+    { $and: [{ $or: [{ role: "DISPATCHER" }, { extraRoles: "DISPATCHER" }] }] },
+  ],
   ["riders", () => UserService.getAllRidersFromDB, { role: "USER" }],
   ["drivers (staff)", () => (q: any) => UserService.getAllDriversFromDB(q, { role: "SUPER_ADMIN" } as any), {
     role: "DRIVER",

@@ -271,17 +271,21 @@ describe("email templates", () => {
     expect(mail.to).toBe("o'brien@x.com"); // recipient untouched
   });
 
-  it("escapes report fields and keeps the plain-text subject readable", () => {
-    const mail = emailTemplate.dispatcherCreated({
+  it("escapes invitation fields and never carries a password", () => {
+    const mail = emailTemplate.dispatcherInvited({
       email: "d@x.com",
       firstName: "<img src=x onerror=alert(1)>",
       lastName: "L",
-      middleName: "Ops & Billing",
-      password: "p&ss<word>",
-    } as any);
+      roleLabel: "Ops & Billing",
+      inviteUrl: "https://dashboard.example/reset-password#invite=abc",
+      loginUrl: "https://dashboard.example/login",
+      expiresInHours: 48,
+    });
     expect(mail.html).not.toContain("<img src=x");
-    expect(mail.html).toContain("p&amp;ss&lt;word&gt;");
-    expect(mail.subject).toContain("Ops & Billing");
+    expect(mail.html).toContain("Ops &amp; Billing");
+    expect(mail.html).toContain('href="https://dashboard.example/reset-password#invite=abc"');
+    expect(mail.html).toContain("https://dashboard.example/login");
+    expect(mail.html).not.toMatch(/password:/i);
   });
 });
 

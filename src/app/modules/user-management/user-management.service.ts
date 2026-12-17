@@ -1,19 +1,11 @@
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
-import { IUser, User } from "../user";
+import { IUser, User, sendAccountSetupLink, unusablePassword } from "../user";
 import { USER_ROLES } from "../../../enums/user";
-import crypto from "crypto";
 import { Types } from "mongoose";
 import { generateDateOfBirth } from "../../../util/generateDateOfBirth";
-import { emailTemplate } from "../../../shared/emailTemplate";
-import { emailHelper } from "../../../helpers/emailHelper";
 import { errorLogger } from "../../../shared/logger";
 import { claimForUser, verifyForSignup } from "../riderEligibility";
-
-const generateLoggPassword = () => {
-  const randomValue = crypto.randomInt(100000, 1000000);
-  return `logg${randomValue}`;
-};
 
 type CreateRiderInput = {
   firstName: string;
@@ -32,8 +24,8 @@ type CreateRiderInput = {
 
 /**
  * Admin/dispatcher creates a rider account (role USER).
- * The account is verified immediately and the login credentials are emailed
- * to the rider. Only whitelisted fields are taken from the request so the
+ * The account is verified immediately and the rider is emailed a single-use
+ * link to set their own password (QA-19). Only whitelisted fields are taken from the request so the
  * caller cannot set role, ban state, driver data, etc.
  */
 const createUserManagement = async (input: CreateRiderInput) => {
@@ -46,14 +38,14 @@ const createUserManagement = async (input: CreateRiderInput) => {
     );
   }
 
-  const generatedPassword = generateLoggPassword();
   const payload: Partial<IUser> = {
     firstName: input.firstName.trim(),
     lastName: input.lastName.trim(),
     email,
     contact: input.contact,
     role: USER_ROLES.USER,
-    password: generatedPassword,
+    // QA-19: the rider sets their own password from the emailed link.
+    password: unusablePassword(),
     verified: true,
     dateOfBirth: input.dateOfBirth
       ? new Date(input.dateOfBirth)
@@ -102,22 +94,14 @@ const createUserManagement = async (input: CreateRiderInput) => {
     );
   }
 
-  const name =
-    `${result.firstName} ${result.middleName ? result.middleName + " " : ""}${result.lastName}`.trim();
-
   // The account already exists at this point; a mail-queue failure must not
   // turn a successful creation into an error response.
   let credentialsEmailSent = true;
   try {
-    const credentialsEmail = emailTemplate.userCredentials({
-      name,
-      email: result.email,
-      password: generatedPassword,
-    });
-    await emailHelper.sendEmail(credentialsEmail);
+    await sendAccountSetupLink(result, "rider");
   } catch (error) {
     credentialsEmailSent = false;
-    errorLogger.error("Failed to queue rider credentials email", error);
+    errorLogger.error("Failed to queue rider set-password email", error);
   }
 
   const rider = result.toObject();

@@ -7,3 +7,4 @@
  * they are mounted by src/app/routes/index.ts.
  */
 export { ResetToken } from "./resetToken.model";
+export { issueResetToken } from "./resetToken.service";

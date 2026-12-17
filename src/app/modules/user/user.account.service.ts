@@ -14,6 +14,8 @@ import { USER_ROLES } from "../../../enums/user";
 import { isRiderFullyCovered } from "../funding_sources";
 import { claimForUser, verifyForSignup } from "../riderEligibility";
 import { SIGNUP_FIELDS, DRIVER_DATA_FIELDS, PROFILE_UPDATE_FIELDS, pickFields } from "./user.fields";
+import { getStaffAccessFromDB } from "./user.dispatcher.service";
+import { holdsRole, rolesOf } from "./user.roles";
 
 // Public signup: only riders and drivers can self-register.
 const SIGNUP_ROLES: string[] = [USER_ROLES.USER, USER_ROLES.DRIVER];
@@ -112,15 +114,23 @@ export const getUserProfileFromDB = async (
     throw new ApiError(StatusCodes.BAD_REQUEST, "User doesn't exist!");
   }
   // Riders: the app shows the one-time "add your card" screen while this is false.
-  const profile =
+  const stored =
     typeof isExistUser.toJSON === "function" ? isExistUser.toJSON() : isExistUser;
+  // QA-18: `role` is the role this session acts as (a driver signed in to the
+  // dashboard is DISPATCHER here); `roles` lists every role the email holds.
+  const sessionRole = holdsRole(stored, user.role) ? user.role : stored.role;
+  const profile = { ...stored, role: sessionRole, roles: rolesOf(stored) };
   // Free = admin-exempt rider or a 100% free funding source.
   const fullyCovered =
     profile.role === USER_ROLES.USER
       ? await isRiderFullyCovered(id)
       : Boolean(profile.isCoPayExempt);
+  // QA-17: staff get their effective permissions and pages (role or list).
+  const staffAccess =
+    profile.role === USER_ROLES.DISPATCHER ? await getStaffAccessFromDB(String(id)) : {};
   return {
     ...profile,
+    ...staffAccess,
     isFullyCovered: fullyCovered,
     hasSavedCard:
       Boolean(profile.stripeDefaultPaymentMethodId) || fullyCovered,
@@ -142,7 +152,7 @@ export const updateProfileToDB = async (
   // isAdminVerifiedDriver, accessScope, driverData, stripe ids… are ignored.
   // Dispatchers can't change their middleName (it is their role label in system logs).
   const allowedFields =
-    isExistUser.role === USER_ROLES.DISPATCHER
+    holdsRole(isExistUser, USER_ROLES.DISPATCHER)
       ? PROFILE_UPDATE_FIELDS.filter((field) => field !== "middleName")
       : PROFILE_UPDATE_FIELDS;
   const safePayload: Record<string, unknown> = pickFields(payload, allowedFields);

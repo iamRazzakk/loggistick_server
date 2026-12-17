@@ -29,12 +29,14 @@ const createAccessToken = (user: {
 };
 
 // Refresh Token create
-const createRefreshToken = (userId: string, tokenVersion?: number) => {
+// `role` (QA-18): the role the session acts as, so a refresh keeps it.
+const createRefreshToken = (userId: string, tokenVersion?: number, role?: string) => {
   // @ts-ignore
   return jwt.sign(
     {
       id: userId,
       tv: tokenVersion ?? 0,
+      ...(role ? { r: role } : {}),
       jti: crypto.randomUUID(),
       iss: config.jwt.issuer,
       aud: config.jwt.audience,

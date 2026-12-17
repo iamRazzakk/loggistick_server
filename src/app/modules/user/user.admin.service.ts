@@ -4,10 +4,9 @@ import { JwtPayload } from "jsonwebtoken";
 import { User } from "./user.model";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
-import { emailTemplate } from "../../../shared/emailTemplate";
-import { randomUUID } from "crypto";
-import { emailQueue } from "../../../queue/email.queue";
+import { sendAccountSetupLink, unusablePassword } from "./user.invite";
 import { USER_ROLES } from "../../../enums/user";
+import { holdsRole } from "./user.roles";
 import {
   DRIVER_DATA_FIELDS,
   ADMIN_DRIVER_FIELDS,
@@ -19,18 +18,12 @@ import { USER_HIDDEN_FIELDS, isObjectIdString } from "./user.query";
 import { notifyStaff } from "../../../helpers/notificationsHelper";
 import { errorLogger } from "../../../shared/logger";
 
-const MIN_PASSWORD_LENGTH = 8;
-
 export const createDriverAsAdminIntoDB = async (payload: IUser) => {
-  if (!payload.password || String(payload.password).length < MIN_PASSWORD_LENGTH) {
-    throw new ApiError(
-      StatusCodes.BAD_REQUEST,
-      `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`,
-    );
-  }
-  // role is always DRIVER here — never taken from the body.
+  // role is always DRIVER here — never taken from the body. QA-19: a password
+  // in the body is ignored; the driver sets their own from the emailed link.
   const result = await User.create({
     ...pickFields(payload, ADMIN_DRIVER_FIELDS),
+    password: unusablePassword(),
     driverData: pickFields(payload.driverData, DRIVER_DATA_FIELDS),
     role: USER_ROLES.DRIVER,
     verified: true,
@@ -40,23 +33,10 @@ export const createDriverAsAdminIntoDB = async (payload: IUser) => {
   if (!result) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to create driver");
   }
-  // send email
-  const createAccountTemplate = emailTemplate.driverCreated({
-    email: result.email!,
-    password: payload.password!,
-    firstName: result.firstName,
-    lastName: result.lastName,
-    middleName: result.middleName ?? "",
-  });
-  const emailData = {
-    jobId: randomUUID(),
-    to: createAccountTemplate.to,
-    subject: createAccountTemplate.subject,
-    html: createAccountTemplate.html,
-    type: "create_account",
-  };
-  await emailQueue.add("send-email", emailData);
-  return result;
+  await sendAccountSetupLink(result, "driver");
+  const driver = result.toObject();
+  delete (driver as Partial<IUser>).password;
+  return driver;
 };
 
 export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) => {
@@ -79,7 +59,7 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
   // Dispatchers manage riders and drivers, not other staff.
   if (
     actor?.role !== USER_ROLES.SUPER_ADMIN &&
-    isExistUser.role === USER_ROLES.DISPATCHER
+    holdsRole(isExistUser, USER_ROLES.DISPATCHER)
   ) {
     throw new ApiError(
       StatusCodes.FORBIDDEN,

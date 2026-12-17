@@ -7,12 +7,16 @@ import { documentUpload } from "./driverDocuments.upload";
 
 const router = express.Router();
 const staff = auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER);
-const admin = auth(USER_ROLES.SUPER_ADMIN);
+// Document requirements: Super Admin, or a dispatcher with the Applications page.
+const admin = [
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/applications"),
+];
 const driver = auth(USER_ROLES.DRIVER);
 
 // Driver App builds its upload list from this (no hard-coded list).
 router.get("/categories", auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER, USER_ROLES.DRIVER), C.categories);
-// Admin only: which documents drivers must provide.
+// Admin: which documents drivers must provide.
 router.post("/categories", admin, C.createCategory);
 router.patch("/categories/:id", admin, C.updateCategory);
 router.delete("/categories/:id", admin, C.archiveCategory);

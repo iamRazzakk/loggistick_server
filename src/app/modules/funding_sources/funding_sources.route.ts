@@ -11,7 +11,8 @@ const router = express.Router();
 router
   .route("/")
   .post(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/funding-source-setup"),
     validateRequest(FundingSourcesValidations.createFundingSourcesZodSchema),
     FundingSourcesController.createFundingSources,
   )
@@ -22,7 +23,11 @@ router
       USER_ROLES.DISPATCHER,
       USER_ROLES.DRIVER,
     ),
-    checkDispatcherRoute("/finance"),
+    checkDispatcherRoute(
+      "/finance",
+      "/funding-sources",
+      "/funding-source-setup",
+    ),
     FundingSourcesController.getAllFundingSources,
   );
 
@@ -35,16 +40,22 @@ router
       USER_ROLES.DISPATCHER,
       USER_ROLES.DRIVER,
     ),
-    checkDispatcherRoute("/finance"),
+    checkDispatcherRoute(
+      "/finance",
+      "/funding-sources",
+      "/funding-source-setup",
+    ),
     FundingSourcesController.getSingleFundingSources,
   )
   .patch(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/funding-source-setup"),
     validateRequest(FundingSourcesValidations.updateFundingSourcesZodSchema),
     FundingSourcesController.updateFundingSources,
   )
   .delete(
-    auth(USER_ROLES.SUPER_ADMIN),
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/funding-sources"),
     FundingSourcesController.deleteFundingSources,
   );
 

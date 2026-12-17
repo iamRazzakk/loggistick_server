@@ -27,10 +27,62 @@ const createDispatcherAsAdmin = catchAsync(
       req.body,
       req.user,
     );
+    // QA-18: an existing rider/driver account got dashboard access instead.
+    const linked = Boolean((result as { extraRoles?: string[] }).extraRoles?.length);
     sendResponse(res, {
       success: true,
-      statusCode: StatusCodes.CREATED,
-      message: "Dispatcher created successfully",
+      statusCode: linked ? StatusCodes.OK : StatusCodes.CREATED,
+      message: linked
+        ? "Dashboard access given to the existing account. They sign in with their current password."
+        : "Dispatcher invited. An invitation link was emailed.",
+      data: result,
+    });
+  },
+);
+
+// new invitation link for a dispatcher (QA-19)
+const resendDispatcherInvite = catchAsync(
+  async (req: Request, res: Response) => {
+    const result = await UserService.resendDispatcherInviteIntoDB(
+      String(req.params.id),
+    );
+    sendResponse(res, {
+      success: true,
+      statusCode: StatusCodes.OK,
+      message: "Invitation sent again",
+      data: result,
+    });
+  },
+);
+
+// QA-18: remove dashboard access from a rider/driver (account kept)
+const removeDashboardAccess = catchAsync(
+  async (req: Request, res: Response) => {
+    const result = await UserService.removeDashboardAccessFromDB(
+      String(req.params.id),
+      req.user,
+    );
+    sendResponse(res, {
+      success: true,
+      statusCode: StatusCodes.OK,
+      message: "Dashboard access removed. Their app account is unchanged.",
+      data: result,
+    });
+  },
+);
+
+// QA-17: give a staff user a role, or a page list
+const updateDispatcherAccess = catchAsync(
+  async (req: Request, res: Response) => {
+    const result = await UserService.updateDispatcherAccessIntoDB(
+      String(req.params.id),
+      req.body,
+      req.user,
+    );
+    sendResponse(res, {
+      success: true,
+      statusCode: StatusCodes.OK,
+      message: "Access updated",
       data: result,
     });
   },
@@ -137,7 +189,7 @@ const createDriverAsAdmin = catchAsync(async (req: Request, res: Response) => {
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.CREATED,
-    message: "Driver created successfully",
+    message: "Driver created. A link to set their password was emailed.",
     data: result,
   });
 });
@@ -203,6 +255,9 @@ export const UserController = {
   getAllRiders,
   getAllDriverApplications,
   createDispatcherAsAdmin,
+  resendDispatcherInvite,
+  updateDispatcherAccess,
+  removeDashboardAccess,
   updateDispatcherRoutes,
   getAllDispatchers,
   createDriverAsAdmin,

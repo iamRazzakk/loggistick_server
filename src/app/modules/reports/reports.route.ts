@@ -53,6 +53,10 @@ router
     validateRequest(ReportsValidations.updateReportZodSchema),
     ReportsController.updateReport,
   )
-  .delete(auth(USER_ROLES.SUPER_ADMIN), ReportsController.deleteReport);
+  .delete(
+    auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+    checkDispatcherRoute("/reports"),
+    ReportsController.deleteReport,
+  );
 
 export const ReportsRoutes = router;
