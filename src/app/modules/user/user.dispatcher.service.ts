@@ -1,4 +1,4 @@
-/** Dispatcher accounts and their dashboard access scope. */
+/** Dashboard staff accounts (role DISPATCHER), their role or page list (QA-17). */
 import { IUser } from "./user.interface";
 import { JwtPayload } from "jsonwebtoken";
 import { User } from "./user.model";
@@ -12,10 +12,17 @@ import {
 } from "./user.invite";
 import { USER_ROLES } from "../../../enums/user";
 import {
-  getDispatcherAllowedSet,
+  resolveDispatcherPermissions,
   setDispatcherRoutes,
 } from "../../../helpers/dispatcherRouteCache";
-import { findInvalidDispatcherRoutes } from "../../../util/permissionRouteList";
+import { assertCanGrant } from "../../../helpers/permissionGrant";
+import {
+  findInvalidDispatcherRoutes,
+  pagesOfPermissions,
+} from "../../../util/permissionRouteList";
+import { Types } from "mongoose";
+import { Role } from "../role";
+import { SystemLogServices } from "../systemLog";
 import QueryBuilder from "../../builder/queryBuilder";
 import { DISPATCHER_HIDDEN_FIELDS, safeListQuery } from "./user.query";
 
@@ -49,7 +56,9 @@ export const getAllDispatchersFromDB = async (
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
   const base = { role: USER_ROLES.DISPATCHER };
   const qb = new QueryBuilder(
-    User.find(base).select(DISPATCHER_HIDDEN_FIELDS),
+    User.find(base)
+      .select(DISPATCHER_HIDDEN_FIELDS)
+      .populate("roleId", "name isActive permissions"),
     safeListQuery(query, ["isBanned"]),
   )
     .filter()
@@ -65,17 +74,29 @@ export const getAllDispatchersFromDB = async (
   return { data, meta };
 };
 
-// A dispatcher can only hand out routes they have themselves.
-const assertScopeWithinActor = async (actor: JwtPayload, routes: string[]) => {
-  if (actor?.role === USER_ROLES.SUPER_ADMIN) return;
-  const actorScope = new Set(await getDispatcherAllowedSet(String(actor?.id)));
-  const notAllowed = routes.filter((route) => !actorScope.has(route));
-  if (notAllowed.length) {
-    throw new ApiError(
-      StatusCodes.FORBIDDEN,
-      `You can't grant routes you don't have: ${notAllowed.join(", ")}`,
-    );
+// A dispatcher can only hand out pages they have themselves.
+const assertScopeWithinActor = (actor: JwtPayload, routes: string[]) =>
+  assertCanGrant(actor, routes);
+
+/** An active role the actor may hand out (QA-17). */
+const loadGrantableRole = async (roleId: unknown, actor: JwtPayload) => {
+  if (!Types.ObjectId.isValid(String(roleId))) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid role id");
   }
+  const role = await Role.findById(String(roleId)).lean();
+  if (!role) throw new ApiError(StatusCodes.NOT_FOUND, "Role not found");
+  if (!role.isActive) throw new ApiError(StatusCodes.BAD_REQUEST, "This role is disabled.");
+  await assertCanGrant(actor, role.permissions ?? []);
+  return role;
+};
+
+/**
+ * What a staff user can do, for the dashboard: `permissions` (role or page
+ * list) and `accessScope` = the pages they can open (menu, page guard).
+ */
+export const getStaffAccessFromDB = async (userId: string) => {
+  const permissions = await resolveDispatcherPermissions(userId);
+  return { permissions, accessScope: pagesOfPermissions(permissions) };
 };
 
 /** What the dashboard gets back: never the password hash. */
@@ -87,6 +108,7 @@ const publicDispatcher = (user: any) => ({
   email: user.email,
   contact: user.contact,
   role: user.role,
+  roleId: user.roleId ?? null,
   accessScope: user.accessScope,
 });
 
@@ -94,26 +116,42 @@ export const createDispatcherAsAdminIntoDB = async (
   payload: Partial<IUser>,
   actor: JwtPayload,
 ) => {
-  if (!payload.accessScope) {
-    throw new ApiError(StatusCodes.BAD_REQUEST, "Access scope is required!");
+  // QA-17: a role, or (old way) a list of pages.
+  const role = payload.roleId ? await loadGrantableRole(payload.roleId, actor) : null;
+  if (!role && !payload.accessScope) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Choose a role or the pages this user may open.");
   }
-  const accessScope = normalizeAllowedRoutes(payload.accessScope);
-  await assertScopeWithinActor(actor, accessScope);
+  const accessScope = role ? [] : normalizeAllowedRoutes(payload.accessScope);
+  if (!role) await assertScopeWithinActor(actor, accessScope);
   const result = await User.create({
     firstName: payload.firstName,
     lastName: payload.lastName,
-    middleName: payload.middleName,
+    // The title shown on the dashboard; the role name when none is typed.
+    middleName: payload.middleName?.trim() || role?.name,
     email: payload.email,
     // QA-19: nobody chooses or sees this password. The user sets their own
     // from the invitation link; a password sent in the request is ignored.
     password: unusablePassword(),
     accessScope,
+    roleId: role?._id ?? null,
     verified: true,
     contact: payload.contact,
     dateOfBirth: new Date(),
     role: USER_ROLES.DISPATCHER,
   });
   setDispatcherRoutes(result._id.toString(), accessScope);
+  await SystemLogServices.createSystemLogIntoDB({
+    actor,
+    action: "CREATE",
+    module: "users",
+    entityType: "User",
+    entityId: String(result._id),
+    description: `Dashboard user ${result.email} invited`,
+    changes: [
+      { field: "role", before: null, after: role?.name ?? null },
+      { field: "accessScope", before: [], after: accessScope },
+    ],
+  });
   await sendAccountSetupLink(result, "dashboard");
 
   return publicDispatcher(result);
@@ -137,31 +175,67 @@ export const resendDispatcherInviteIntoDB = async (dispatcherId: string) => {
   return { email: dispatcher.email, expiresInHours: INVITE_TTL_HOURS };
 };
 
-export const updateDispatcherRoutesIntoDB = async (
+/** Old endpoint: set a page list (clears any role). */
+export const updateDispatcherRoutesIntoDB = (
   dispatcherId: string,
   accessScope: string[],
   actor: JwtPayload,
+) => updateDispatcherAccessIntoDB(dispatcherId, { roleId: null, accessScope }, actor);
+
+/**
+ * QA-17: give a staff user a role (roleId) or, the old way, a page list
+ * (roleId null + accessScope). Nobody changes their own access; a dispatcher
+ * can only hand out what they have. Logged in the system log with before /
+ * after; the user's next request uses the new permissions.
+ */
+export const updateDispatcherAccessIntoDB = async (
+  dispatcherId: string,
+  payload: { roleId?: string | null; accessScope?: string[] },
+  actor: JwtPayload,
 ) => {
-  const routes = normalizeAllowedRoutes(accessScope);
-  if (actor?.role !== USER_ROLES.SUPER_ADMIN) {
-    if (String(actor?.id) === String(dispatcherId)) {
-      throw new ApiError(
-        StatusCodes.FORBIDDEN,
-        "You can't change your own access scope",
-      );
+  if (String(actor?.id) === String(dispatcherId)) {
+    throw new ApiError(StatusCodes.FORBIDDEN, "You can't change your own access.");
+  }
+  const existing = await User.findOne({ _id: dispatcherId, role: USER_ROLES.DISPATCHER })
+    .select("email roleId accessScope")
+    .populate("roleId", "name")
+    .lean();
+  if (!existing) throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
+
+  let update: { roleId: Types.ObjectId | null; accessScope: string[] };
+  let roleName: string | null = null;
+  if (payload.roleId) {
+    const role = await loadGrantableRole(payload.roleId, actor);
+    update = { roleId: role._id as Types.ObjectId, accessScope: [] };
+    roleName = role.name;
+  } else {
+    if (!payload.accessScope) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Choose a role or the pages this user may open.");
     }
+    const routes = normalizeAllowedRoutes(payload.accessScope);
     await assertScopeWithinActor(actor, routes);
+    update = { roleId: null, accessScope: routes };
   }
-  const dispatcher = await User.findOneAndUpdate(
+
+  const updated = await User.findOneAndUpdate(
     { _id: dispatcherId, role: USER_ROLES.DISPATCHER },
-    { accessScope: routes },
+    update,
     { new: true },
-  ).select("firstName lastName email role accessScope");
+  ).select("firstName lastName middleName email role roleId accessScope");
+  setDispatcherRoutes(dispatcherId);
 
-  if (!dispatcher) {
-    throw new ApiError(StatusCodes.NOT_FOUND, "Dispatcher doesn't exist!");
-  }
-
-  setDispatcherRoutes(dispatcherId, routes);
-  return dispatcher;
+  const before = existing as { roleId?: { name?: string } | null; accessScope?: string[] };
+  await SystemLogServices.createSystemLogIntoDB({
+    actor,
+    action: "UPDATE",
+    module: "users",
+    entityType: "User",
+    entityId: String(dispatcherId),
+    description: `Access changed for ${existing.email}`,
+    changes: [
+      { field: "role", before: before.roleId?.name ?? null, after: roleName },
+      { field: "accessScope", before: before.accessScope ?? [], after: update.accessScope },
+    ],
+  });
+  return updated;
 };

@@ -40,6 +40,18 @@ const updateDispatcherRoutesZodSchema = z.object({
     .strict(),
 });
 
+const updateDispatcherAccessZodSchema = z.object({
+  body: z
+    .object({
+      roleId: z.string().trim().min(1).nullable().optional(),
+      accessScope: z.array(z.enum(DISPATCHER_FRONTEND_ROUTES)).optional(),
+    })
+    .strict()
+    .refine((b) => Boolean(b.roleId) || Array.isArray(b.accessScope), {
+      message: "Choose a role or the pages this user may open.",
+    }),
+});
+
 const fcmTokenZodSchema = z.object({
   body: z.object({
     fcmToken: z
@@ -55,4 +67,5 @@ export const UserValidation = {
   createAdminZodSchema,
   createUserZodSchema,
   updateDispatcherRoutesZodSchema,
+  updateDispatcherAccessZodSchema,
 };

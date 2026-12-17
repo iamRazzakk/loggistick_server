@@ -8,7 +8,11 @@ import { ILoginData, ISocialLoginData } from "../../../types/auth";
 import { assignFcmToken, AUTH_PROVIDERS, User } from "../user";
 import { jwtHelpers } from "../../../helpers/jwtHelper";
 import { USER_ROLES } from "../../../enums/user";
-import { setDispatcherRoutes } from "../../../helpers/dispatcherRouteCache";
+import {
+  resolveDispatcherPermissions,
+  setDispatcherRoutes,
+} from "../../../helpers/dispatcherRouteCache";
+import { pagesOfPermissions } from "../../../util/permissionRouteList";
 import { getFirebaseAuth } from "../../../firebase";
 
 /**
@@ -84,8 +88,12 @@ export const loginUserFromDB = async (payload: ILoginData) => {
   // "test_fcm_token" placeholder is never saved.
   await assignFcmToken(user._id, fcmToken);
 
+  // QA-17: a role's permissions, or the old page list.
+  let staffAccess: { permissions: string[]; accessScope: string[] } | null = null;
   if (user.role === USER_ROLES.DISPATCHER) {
-    setDispatcherRoutes(user._id.toString(), user.accessScope ?? []);
+    setDispatcherRoutes(user._id.toString());
+    const permissions = await resolveDispatcherPermissions(user._id.toString());
+    staffAccess = { permissions, accessScope: pagesOfPermissions(permissions) };
   }
 
   // Access Token
@@ -104,9 +112,7 @@ export const loginUserFromDB = async (payload: ILoginData) => {
     role: user.role,
     accessToken,
     refreshToken,
-    ...(user.role === USER_ROLES.DISPATCHER
-      ? { accessScope: user.accessScope ?? [] }
-      : {}),
+    ...(staffAccess ?? {}),
   };
 };
 

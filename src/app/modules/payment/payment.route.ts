@@ -1,7 +1,9 @@
 import express from "express";
 import { PaymentController } from "./payment.controller";
 import auth from "../../middlewares/auth";
-import checkDispatcherRoute from "../../middlewares/checkDispatcherRoute";
+import checkDispatcherRoute, {
+  requireDispatcherAction,
+} from "../../middlewares/checkDispatcherRoute";
 import { USER_ROLES } from "../../../enums/user";
 
 const router = express.Router();
@@ -25,7 +27,7 @@ router.get(
 router.get(
   "/export",
   auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
-  checkDispatcherRoute("/transactions", "/finance"),
+  requireDispatcherAction("export", "/transactions", "/finance"),
   PaymentController.exportAllPaymentsDataInExcelFormat,
 );
 export const PaymentRoutes = router;

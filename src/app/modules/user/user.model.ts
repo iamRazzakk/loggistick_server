@@ -98,6 +98,12 @@ const userSchema = new Schema<IUser, UserModal>(
       type: [String],
       default: [],
     },
+    // QA-17: staff role. When set, its permissions replace accessScope.
+    roleId: {
+      type: Schema.Types.ObjectId,
+      ref: "Role",
+      default: null,
+    },
     isBanned: {
       type: Boolean,
       default: false,

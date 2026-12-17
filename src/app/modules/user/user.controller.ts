@@ -51,6 +51,23 @@ const resendDispatcherInvite = catchAsync(
   },
 );
 
+// QA-17: give a staff user a role, or a page list
+const updateDispatcherAccess = catchAsync(
+  async (req: Request, res: Response) => {
+    const result = await UserService.updateDispatcherAccessIntoDB(
+      String(req.params.id),
+      req.body,
+      req.user,
+    );
+    sendResponse(res, {
+      success: true,
+      statusCode: StatusCodes.OK,
+      message: "Access updated",
+      data: result,
+    });
+  },
+);
+
 // dispatcher list
 const getAllDispatchers = catchAsync(async (req: Request, res: Response) => {
   const result = await UserService.getAllDispatchersFromDB(req.query);
@@ -219,6 +236,7 @@ export const UserController = {
   getAllDriverApplications,
   createDispatcherAsAdmin,
   resendDispatcherInvite,
+  updateDispatcherAccess,
   updateDispatcherRoutes,
   getAllDispatchers,
   createDriverAsAdmin,

@@ -36,6 +36,8 @@ export type IUser = {
   county?: Types.ObjectId;
   authorizationID?: string;
   accessScope?: string[];
+  /** QA-17: staff role; its permissions replace accessScope. */
+  roleId?: Types.ObjectId | null;
 
   password: string;
   location: string;

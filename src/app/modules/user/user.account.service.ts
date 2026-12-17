@@ -14,6 +14,7 @@ import { USER_ROLES } from "../../../enums/user";
 import { isRiderFullyCovered } from "../funding_sources";
 import { claimForUser, verifyForSignup } from "../riderEligibility";
 import { SIGNUP_FIELDS, DRIVER_DATA_FIELDS, PROFILE_UPDATE_FIELDS, pickFields } from "./user.fields";
+import { getStaffAccessFromDB } from "./user.dispatcher.service";
 
 // Public signup: only riders and drivers can self-register.
 const SIGNUP_ROLES: string[] = [USER_ROLES.USER, USER_ROLES.DRIVER];
@@ -119,8 +120,12 @@ export const getUserProfileFromDB = async (
     profile.role === USER_ROLES.USER
       ? await isRiderFullyCovered(id)
       : Boolean(profile.isCoPayExempt);
+  // QA-17: staff get their effective permissions and pages (role or list).
+  const staffAccess =
+    profile.role === USER_ROLES.DISPATCHER ? await getStaffAccessFromDB(String(id)) : {};
   return {
     ...profile,
+    ...staffAccess,
     isFullyCovered: fullyCovered,
     hasSavedCard:
       Boolean(profile.stripeDefaultPaymentMethodId) || fullyCovered,

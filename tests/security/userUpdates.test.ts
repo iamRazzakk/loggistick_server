@@ -38,9 +38,17 @@ jest.mock("../../src/app/modules/resetToken/resetToken.model", () => ({
     deleteMany: (...a: any[]) => (tokenDeleteMany as any)(...a),
   },
 }));
+jest.mock("../../src/app/modules/systemLog", () => ({
+  SystemLogServices: { createSystemLogIntoDB: jest.fn(async () => null) },
+}));
+const roleFindById = jest.fn();
+jest.mock("../../src/app/modules/role", () => ({
+  Role: { findById: (...a: any[]) => ({ lean: () => roleFindById(...a) }) },
+}));
 const allowed = new Set<string>(["/drivers", "/staff"]);
 jest.mock("../../src/helpers/dispatcherRouteCache", () => ({
   getDispatcherAllowedSet: jest.fn(async () => allowed),
+  resolveDispatcherPermissions: jest.fn(async () => [...allowed]),
   setDispatcherRoutes: jest.fn(),
 }));
 
@@ -127,7 +135,7 @@ describe("#7 dispatcher scope escalation", () => {
   it("dispatcher can't change their own scope", async () => {
     await expect(
       UserService.updateDispatcherRoutesIntoDB("d1", ["/drivers"], dispatcher as any),
-    ).rejects.toThrow("own access scope");
+    ).rejects.toThrow("own access");
   });
 
   it("dispatcher can grant a subset of their routes", async () => {

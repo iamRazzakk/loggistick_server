@@ -20,6 +20,12 @@ jest.mock("../../src/app/middlewares/checkDispatcherRoute", () => ({
     mw.guard = routes;
     return mw;
   },
+  requireDispatcherAction: (action: string, ...routes: string[]) => {
+    const mw: any = (_req: any, _res: any, next: any) => next();
+    mw.guard = routes;
+    mw.action = action;
+    return mw;
+  },
 }));
 jest.mock("../../src/app/middlewares/validateRequest", () => ({
   __esModule: true,
@@ -141,6 +147,11 @@ describe("dashboard APIs follow the dispatcher's ticked pages", () => {
       expect(roles).not.toContain("DRIVER");
     }
     expect(guardOf(router, path, method)).toEqual(pages);
+  });
+
+  it("downloading payments needs the export permission, not just view", () => {
+    const h = handlers(PaymentRoutes, "/export", "get").find((x) => x.guard);
+    expect(h.action).toBe("export");
   });
 });
 

@@ -1,7 +1,10 @@
 import express from "express";
 import { BookingController } from "./booking.controller";
 import auth from "../../middlewares/auth";
-import checkDispatcherRoute from "../../middlewares/checkDispatcherRoute";
+import checkDispatcherRoute, {
+  requireDispatcherAction,
+} from "../../middlewares/checkDispatcherRoute";
+import { checkBookingCreate, checkBookingUpdate } from "./booking.permissions";
 import { USER_ROLES } from "../../../enums/user";
 import validateRequest from "../../middlewares/validateRequest";
 import { BookingValidations } from "./booking.validation";
@@ -13,6 +16,9 @@ router
   // create booking API
   .post(
     auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN, USER_ROLES.USER),
+    // QA-17: dispatchers need Bookings "create" (+ assign / override when
+    // used). Before validation, so schema defaults don't count as edits.
+    checkBookingCreate,
     validateRequest(BookingValidations.createBookingZodSchema),
     BookingController.createBooking,
   )
@@ -59,6 +65,16 @@ const tripHistoryAuth = [
   ),
   checkDispatcherRoute("/trips"),
 ] as const;
+// Downloading a file needs Trip History "export".
+const tripExportAuth = [
+  auth(
+    USER_ROLES.DISPATCHER,
+    USER_ROLES.DRIVER,
+    USER_ROLES.SUPER_ADMIN,
+    USER_ROLES.USER,
+  ),
+  requireDispatcherAction("export", "/trips"),
+] as const;
 
 // GET /api/v1/booking/history — table + map JSON
 router
@@ -75,12 +91,12 @@ router
 // GET /api/v1/booking/history/excel — same handler (legacy path)
 router
   .route("/history/export")
-  .get(...tripHistoryAuth, BookingController.getTripHistoryInExcel)
-  .post(...tripHistoryAuth, BookingController.getTripHistoryInExcel);
+  .get(...tripExportAuth, BookingController.getTripHistoryInExcel)
+  .post(...tripExportAuth, BookingController.getTripHistoryInExcel);
 router
   .route("/history/excel")
-  .get(...tripHistoryAuth, BookingController.getTripHistoryInExcel)
-  .post(...tripHistoryAuth, BookingController.getTripHistoryInExcel);
+  .get(...tripExportAuth, BookingController.getTripHistoryInExcel)
+  .post(...tripExportAuth, BookingController.getTripHistoryInExcel);
 // scheduled bookings
 router
   .route("/scheduled")
@@ -94,7 +110,7 @@ router
   .route("/bulk-assign")
   .post(
     auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
-    checkDispatcherRoute("/bookings"),
+    requireDispatcherAction("assign", "/bookings"),
     validateRequest(BookingValidations.bulkAssignZodSchema),
     BookingController.bulkAssignDrivers,
   );
@@ -123,7 +139,8 @@ router
     auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN, USER_ROLES.USER),
     // Dispatchers need the "Fare & Payment" route; the fare is still
     // calculated by the server when the booking is created.
-    checkDispatcherRoute("/bookings/fare-payment"),
+    // A price quote only reads: "view" on the Fare & Payment step.
+    requireDispatcherAction("view", "/bookings/fare-payment"),
     BookingController.calculateTotalTripPrice,
   );
 // Will Call: the rider (or staff for them) asks for the return ride.
@@ -131,7 +148,7 @@ router
   .route("/:id/request-return")
   .post(
     auth(USER_ROLES.USER, USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
-    checkDispatcherRoute("/bookings"),
+    requireDispatcherAction("edit", "/bookings"),
     BookingController.requestWillCallReturn,
   );
 router
@@ -153,7 +170,8 @@ router
       USER_ROLES.SUPER_ADMIN,
       USER_ROLES.USER,
     ),
-    checkDispatcherRoute("/bookings"),
+    // QA-17: edit, or only approve / assign / cancel / override.
+    checkBookingUpdate,
     validateRequest(BookingValidations.updateBookingZodSchema),
     BookingController.updateBooking,
   );
