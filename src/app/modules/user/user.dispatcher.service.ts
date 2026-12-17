@@ -4,11 +4,12 @@ import { JwtPayload } from "jsonwebtoken";
 import { User } from "./user.model";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
-import { emailTemplate } from "../../../shared/emailTemplate";
-import { randomBytes, randomUUID } from "crypto";
-import config from "../../../config";
-import { issueResetToken } from "../resetToken";
-import { emailQueue } from "../../../queue/email.queue";
+import {
+  INVITE_TTL_HOURS,
+  SetupLinkTarget,
+  sendAccountSetupLink,
+  unusablePassword,
+} from "./user.invite";
 import { USER_ROLES } from "../../../enums/user";
 import {
   getDispatcherAllowedSet,
@@ -77,39 +78,6 @@ const assertScopeWithinActor = async (actor: JwtPayload, routes: string[]) => {
   }
 };
 
-/** How long a dashboard invitation link works (QA-19). */
-export const INVITE_TTL_HOURS = 48;
-
-type InviteTarget = Pick<IUser, "email" | "firstName" | "lastName" | "middleName"> & {
-  _id: unknown;
-};
-
-/**
- * Emails a single-use "set your password" link (QA-19). Only the token's
- * SHA-256 is stored; the link carries the raw token in the URL fragment, so
- * it never reaches server or proxy logs. Older links for the user stop working.
- */
-const sendDispatcherInvite = async (user: InviteTarget) => {
-  const raw = await issueResetToken(user._id, INVITE_TTL_HOURS * 60 * 60 * 1000);
-  const mail = emailTemplate.dispatcherInvited({
-    email: user.email!,
-    firstName: user.firstName ?? "",
-    lastName: user.lastName ?? "",
-    roleLabel: user.middleName || "Dispatcher",
-    inviteUrl: `${config.dashboard.url}/reset-password#invite=${raw}`,
-    loginUrl: `${config.dashboard.url}/login`,
-    expiresInHours: INVITE_TTL_HOURS,
-    supportEmail: config.email.replyTo,
-  });
-  await emailQueue.add("send-email", {
-    jobId: randomUUID(),
-    to: mail.to,
-    subject: mail.subject,
-    html: mail.html,
-    type: "create_account",
-  });
-};
-
 /** What the dashboard gets back: never the password hash. */
 const publicDispatcher = (user: any) => ({
   _id: user._id,
@@ -138,7 +106,7 @@ export const createDispatcherAsAdminIntoDB = async (
     email: payload.email,
     // QA-19: nobody chooses or sees this password. The user sets their own
     // from the invitation link; a password sent in the request is ignored.
-    password: randomBytes(32).toString("base64url"),
+    password: unusablePassword(),
     accessScope,
     verified: true,
     contact: payload.contact,
@@ -146,7 +114,7 @@ export const createDispatcherAsAdminIntoDB = async (
     role: USER_ROLES.DISPATCHER,
   });
   setDispatcherRoutes(result._id.toString(), accessScope);
-  await sendDispatcherInvite(result);
+  await sendAccountSetupLink(result, "dashboard");
 
   return publicDispatcher(result);
 };
@@ -165,7 +133,7 @@ export const resendDispatcherInviteIntoDB = async (dispatcherId: string) => {
   if (dispatcher.isBanned) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "This account is suspended.");
   }
-  await sendDispatcherInvite(dispatcher as InviteTarget);
+  await sendAccountSetupLink(dispatcher as SetupLinkTarget, "dashboard");
   return { email: dispatcher.email, expiresInHours: INVITE_TTL_HOURS };
 };
 

@@ -1,7 +1,10 @@
 // Security #2, #3, #7: profile update whitelist, driver creation role,
 // dispatcher scope escalation.
 const findOneAndUpdate = jest.fn(async (_q: any, doc: any) => doc);
-const create = jest.fn(async (doc: any) => ({ _id: "new1", ...doc }));
+const create = jest.fn(async (doc: any) => {
+  const user = { _id: "new1", ...doc };
+  return { ...user, toObject: () => ({ ...user }) };
+});
 const isExistUserById = jest.fn();
 jest.mock("../../src/app/modules/user/user.model", () => ({
   User: {
@@ -89,11 +92,22 @@ describe("#3 admin driver creation", () => {
     expect(doc.driverData).toEqual({ licenseNumber: "L" });
   });
 
-  it("rejects a password shorter than 8 characters with a clear message", async () => {
-    await expect(
-      UserService.createDriverAsAdminIntoDB({ firstName: "D", password: "123456" } as any),
-    ).rejects.toThrow("Password must be at least 8 characters long.");
-    expect(create).not.toHaveBeenCalled();
+  it("QA-19: ignores a password from staff and emails the driver a set-password link", async () => {
+    const result: any = await UserService.createDriverAsAdminIntoDB({
+      firstName: "D",
+      lastName: "R",
+      email: "driver@logiss.test",
+      password: "123456",
+    } as any);
+    expect(create.mock.calls[0][0].password).not.toBe("123456");
+    expect(create.mock.calls[0][0].password.length).toBeGreaterThanOrEqual(32);
+    const mail = templateCalls.appAccountSetup[0];
+    expect(mail.email).toBe("driver@logiss.test");
+    expect(mail.accountLabel).toBe("driver");
+    expect(mail.setupUrl).toMatch(/\/reset-password#invite=[a-f0-9]{64}&app=1$/);
+    expect(JSON.stringify(mail)).not.toContain("123456");
+    expect(templateCalls.driverCreated).toBeUndefined();
+    expect(result).not.toHaveProperty("password");
   });
 });
 

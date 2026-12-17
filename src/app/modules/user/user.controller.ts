@@ -152,7 +152,7 @@ const createDriverAsAdmin = catchAsync(async (req: Request, res: Response) => {
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.CREATED,
-    message: "Driver created successfully",
+    message: "Driver created. A link to set their password was emailed.",
     data: result,
   });
 });

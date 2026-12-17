@@ -1,7 +1,6 @@
 import {
   ICreateAccount,
   IResetPassword,
-  IUserCredentials,
 } from "../types/emailTemplate";
 import config from "../config";
 
@@ -79,40 +78,51 @@ const resetPassword = (values: IResetPassword) => {
   return data;
 };
 
-const userCredentials = (values: IUserCredentials) => {
+// Rider / driver account made by staff (QA-19): a single-use link to set the
+// password, then sign in in the mobile app. The password is never emailed.
+const appAccountSetup = (values: {
+  email: string;
+  name: string;
+  accountLabel: string;
+  setupUrl: string;
+  expiresInHours: number;
+  downloadAppUrl?: string;
+  supportEmail?: string;
+}) => {
   const downloadAppUrl = values.downloadAppUrl || config.app.downloadUrl;
+  const support = values.supportEmail
+    ? `If you did not expect this email, contact <a href="mailto:${values.supportEmail}" style="color: ${BRAND_COLOR};">${values.supportEmail}</a>.`
+    : "If you did not expect this email, you can ignore it.";
   const data = {
     to: values.email,
-    subject: `Your ${BRAND_NAME} account credentials`,
+    subject: `Set up your ${BRAND_NAME} RIDES account`,
     html: `
             <body style="font-family: Arial, sans-serif; background-color: #f9f9f9; margin: 50px; padding: 20px; color: #555;">
                 <div style="width: 100%; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #fff; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
 
                     ${logoHtml}
 
-                    <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hey, ${values.name}!</h2>
+                    <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hello ${values.name},</h2>
 
-                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">Your ${BRAND_NAME} account has been created. Use the credentials below to log in:</p>
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">A ${BRAND_NAME} RIDES ${values.accountLabel} account has been created for you. Set your password to start using the app.</p>
 
-                    <div style="background-color: #f6f6f6; border-radius: 8px; padding: 16px 20px; margin-bottom: 24px;">
-                        <p style="color: #555; font-size: 16px; line-height: 1.6; margin: 0 0 8px 0;"><strong>Email:</strong> ${values.email}</p>
-                        <p style="color: #555; font-size: 16px; line-height: 1.6; margin: 0;"><strong>Password:</strong> ${values.password}</p>
+                    <p style="text-align: center; margin: 28px 0;">
+                        <a href="${values.setupUrl}" style="background-color: ${BRAND_COLOR}; color: #fff; text-decoration: none; padding: 12px 28px; border-radius: 8px; font-size: 16px; display: inline-block;">Set your password</a>
+                    </p>
+
+                    <p style="color: #555; font-size: 14px; line-height: 1.5; margin-bottom: 12px;">This link works once and expires in ${values.expiresInHours} hours. Your sign-in email is <strong>${values.email}</strong>. If the link has expired, tap "Forgot password" in the app.</p>
+
+                    <div style="text-align: center; margin: 24px 0;">
+                        <a href="${downloadAppUrl}" target="_blank" rel="noopener noreferrer" style="color: ${BRAND_COLOR}; font-size: 14px;">Download the ${BRAND_NAME} RIDES app</a>
                     </div>
 
-                    <p style="color: #555; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">For your security, please change this password after you log in.</p>
-
-                    <div style="text-align: center; margin: 30px 0;">
-                        <a href="${downloadAppUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: ${BRAND_COLOR}; color: #fff; text-decoration: none; font-size: 16px; font-weight: bold; padding: 12px 28px; border-radius: 8px;">Download App</a>
-                    </div>
-
-                    <p style="color: #999; font-size: 12px; text-align: center; margin-top: 30px;">If you did not expect this email, please contact support.</p>
+                    <p style="color: #999; font-size: 12px; text-align: center; margin-top: 30px;">${support}</p>
                     ${footerHtml}
 
                 </div>
             </body>
         `,
   };
-
   return data;
 };
 
@@ -155,44 +165,6 @@ const dispatcherInvited = (values: {
                     <p style="color: #999; font-size: 12px; text-align: center; margin-top: 30px;">${support}</p>
                     ${footerHtml}
 
-            </body>
-        `,
-  };
-  return data;
-};
-
-// driver created
-const driverCreated = (values: {
-  email: string;
-  password: string;
-  firstName: string;
-  lastName: string;
-  middleName: string;
-}) => {
-  const data = {
-    to: values.email,
-    subject: `Driver created successfully`,
-    html: `
-            <body style="font-family: Arial, sans-serif; background-color: #f9f9f9; margin: 50px; padding: 20px; color: #555;">
-                <div style="width: 100%; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #fff; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
-
-                    ${logoHtml}
-
-                    <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hey, ${values.firstName} ${values.middleName ? values.middleName : ""} ${values.lastName}!</h2>
-
-                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">Your ${BRAND_NAME} driver account has been created. Use the credentials below to log in:</p>
-
-                    <div style="background-color: #f6f6f6; border-radius: 8px; padding: 16px 20px; margin-bottom: 24px;">
-                        <p style="color: #555; font-size: 16px; line-height: 1.6; margin: 0 0 8px 0;"><strong>Email:</strong> ${values.email}</p>
-                        <p style="color: #555; font-size: 16px; line-height: 1.6; margin: 0;"><strong>Password:</strong> ${values.password}</p>
-                    </div>
-
-                    <p style="color: #555; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">For your security, please change this password after you log in.</p>
-
-                    <p style="color: #999; font-size: 12px; text-align: center; margin-top: 30px;">If you did not expect this email, please contact support.</p>
-                    ${footerHtml}
-
-                </div>
             </body>
         `,
   };
@@ -525,9 +497,8 @@ const withEscapedHtml =
 export const emailTemplate = {
   createAccount: withEscapedHtml(createAccount),
   resetPassword: withEscapedHtml(resetPassword),
-  userCredentials: withEscapedHtml(userCredentials),
+  appAccountSetup: withEscapedHtml(appAccountSetup),
   dispatcherInvited: withEscapedHtml(dispatcherInvited),
-  driverCreated: withEscapedHtml(driverCreated),
   driverApproved: withEscapedHtml(driverApproved),
   driverRejected: withEscapedHtml(driverRejected),
   driverInfoRequested: withEscapedHtml(driverInfoRequested),

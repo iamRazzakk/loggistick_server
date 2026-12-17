@@ -10,8 +10,8 @@ const createUserManagement = catchAsync(async (req: Request, res: Response) => {
     success: true,
     statusCode: StatusCodes.CREATED,
     message: result.credentialsEmailSent
-      ? "Rider created and verified. Login details were emailed to the rider."
-      : "Rider created and verified, but the login email could not be sent.",
+      ? "Rider created and verified. A link to set their password was emailed."
+      : "Rider created and verified, but the set-password email could not be sent. The rider can use Forgot password in the app.",
     data: result,
   });
 });
