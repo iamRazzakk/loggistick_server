@@ -6,6 +6,7 @@ import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
 import { sendAccountSetupLink, unusablePassword } from "./user.invite";
 import { USER_ROLES } from "../../../enums/user";
+import { holdsRole } from "./user.roles";
 import {
   DRIVER_DATA_FIELDS,
   ADMIN_DRIVER_FIELDS,
@@ -58,7 +59,7 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
   // Dispatchers manage riders and drivers, not other staff.
   if (
     actor?.role !== USER_ROLES.SUPER_ADMIN &&
-    isExistUser.role === USER_ROLES.DISPATCHER
+    holdsRole(isExistUser, USER_ROLES.DISPATCHER)
   ) {
     throw new ApiError(
       StatusCodes.FORBIDDEN,

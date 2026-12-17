@@ -70,3 +70,22 @@ export const sendAccountSetupLink = async (
     type: "create_account",
   });
 };
+
+/** QA-18: tells an existing rider/driver they now also have dashboard access. */
+export const sendDashboardAccessNotice = async (user: SetupLinkTarget, roleLabel: string) => {
+  const mail = emailTemplate.dashboardAccessGranted({
+    email: user.email!,
+    firstName: user.firstName ?? "",
+    lastName: user.lastName ?? "",
+    roleLabel,
+    loginUrl: `${config.dashboard.url}/login`,
+    supportEmail: config.email.replyTo,
+  });
+  await emailQueue.add("send-email", {
+    jobId: randomUUID(),
+    to: mail.to,
+    subject: mail.subject,
+    html: mail.html,
+    type: "create_account",
+  });
+};

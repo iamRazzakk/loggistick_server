@@ -5,8 +5,9 @@ import {
   NotificationEntityType,
   NotificationEvent,
 } from "../app/modules/notification";
-import { DispatcherFrontendRoute } from "../util/permissionRouteList";
-import { User } from "../app/modules/user";
+import { DispatcherFrontendRoute, hasPermission } from "../util/permissionRouteList";
+import { User, holdsRoleFilter } from "../app/modules/user";
+import { getDispatcherAllowedSet } from "./dispatcherRouteCache";
 import {
   pushNotificationQueue,
   SEND_PUSH_NOTIFICATION_JOB,
@@ -174,15 +175,24 @@ export type StaffNotice = {
 export const notifyStaff = async (notice: StaffNotice) => {
   try {
     const route = STAFF_EVENT_ROUTE[notice.event];
-    const staff = await User.find({
-      isBanned: { $ne: true },
-      $or: [
-        { role: USER_ROLES.SUPER_ADMIN },
-        ...(route ? [{ role: USER_ROLES.DISPATCHER, accessScope: route }] : []),
-      ],
-    })
+    const admins = await User.find({ isBanned: { $ne: true }, role: USER_ROLES.SUPER_ADMIN })
       .select("_id role")
       .lean<{ _id: unknown; role: string }[]>();
+    // Dispatchers who may view the page: page list or role (QA-17), and
+    // riders/drivers with added dashboard access (QA-18).
+    const dispatchers = route
+      ? await User.find({ isBanned: { $ne: true }, ...holdsRoleFilter(USER_ROLES.DISPATCHER) })
+          .select("_id")
+          .lean<{ _id: unknown }[]>()
+      : [];
+    const allowed: { _id: unknown; role: string }[] = [];
+    for (const d of dispatchers) {
+      const set = await getDispatcherAllowedSet(String(d._id));
+      if (hasPermission(set, route!, "view")) {
+        allowed.push({ _id: d._id, role: USER_ROLES.DISPATCHER });
+      }
+    }
+    const staff = [...admins, ...allowed];
     const excluded = new Set(
       (notice.excludeUserIds ?? []).map((id) => String(id ?? "")),
     );

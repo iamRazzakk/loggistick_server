@@ -1,4 +1,7 @@
-/** Dashboard staff accounts (role DISPATCHER), their role or page list (QA-17). */
+/**
+ * Dashboard staff accounts (role DISPATCHER, or a rider/driver who also holds
+ * DISPATCHER as an extra role, QA-18) and their role or page list (QA-17).
+ */
 import { IUser } from "./user.interface";
 import { JwtPayload } from "jsonwebtoken";
 import { User } from "./user.model";
@@ -8,8 +11,10 @@ import {
   INVITE_TTL_HOURS,
   SetupLinkTarget,
   sendAccountSetupLink,
+  sendDashboardAccessNotice,
   unusablePassword,
 } from "./user.invite";
+import { dashboardRoleOf, holdsRoleFilter } from "./user.roles";
 import { USER_ROLES } from "../../../enums/user";
 import {
   resolveDispatcherPermissions,
@@ -54,7 +59,8 @@ const normalizeAllowedRoutes = (routes: string[] | undefined): string[] => {
 export const getAllDispatchersFromDB = async (
   query: Record<string, any>,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
-  const base = { role: USER_ROLES.DISPATCHER };
+  // In $and: search() sets its own $or, which must not replace this one.
+  const base = { $and: [holdsRoleFilter(USER_ROLES.DISPATCHER)] };
   const qb = new QueryBuilder(
     User.find(base)
       .select(DISPATCHER_HIDDEN_FIELDS)
@@ -108,12 +114,56 @@ const publicDispatcher = (user: any) => ({
   email: user.email,
   contact: user.contact,
   role: user.role,
+  extraRoles: user.extraRoles ?? [],
   roleId: user.roleId ?? null,
   accessScope: user.accessScope,
 });
 
+const APP_ACCOUNT_LABEL: Record<string, string> = {
+  [USER_ROLES.DRIVER]: "driver",
+  [USER_ROLES.USER]: "rider",
+};
+
+/**
+ * QA-18: the email already has a rider or driver account. Same account, same
+ * password; DISPATCHER is added as an extra role with the chosen access. The
+ * app account, trips and history are not touched.
+ */
+const grantDashboardAccess = async (
+  account: { _id: unknown; email?: string; role?: string },
+  access: { roleId: Types.ObjectId | null; roleName: string | null; accessScope: string[] },
+  actor: JwtPayload,
+) => {
+  const updated = await User.findByIdAndUpdate(
+    account._id,
+    {
+      $addToSet: { extraRoles: USER_ROLES.DISPATCHER },
+      roleId: access.roleId,
+      accessScope: access.accessScope,
+    },
+    { new: true },
+  ).select("firstName lastName middleName email contact role extraRoles roleId accessScope");
+  if (!updated) throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
+  setDispatcherRoutes(String(account._id));
+  await SystemLogServices.createSystemLogIntoDB({
+    actor,
+    action: "UPDATE",
+    module: "users",
+    entityType: "User",
+    entityId: String(account._id),
+    description: `Dashboard access given to existing ${APP_ACCOUNT_LABEL[account.role ?? ""] ?? "app"} account ${account.email}`,
+    changes: [
+      { field: "extraRoles", before: [], after: [USER_ROLES.DISPATCHER] },
+      { field: "role", before: null, after: access.roleName },
+      { field: "accessScope", before: [], after: access.accessScope },
+    ],
+  });
+  await sendDashboardAccessNotice(updated, access.roleName || "Dispatcher");
+  return publicDispatcher(updated);
+};
+
 export const createDispatcherAsAdminIntoDB = async (
-  payload: Partial<IUser>,
+  payload: Partial<IUser> & { assignExisting?: boolean },
   actor: JwtPayload,
 ) => {
   // QA-17: a role, or (old way) a list of pages.
@@ -123,6 +173,37 @@ export const createDispatcherAsAdminIntoDB = async (
   }
   const accessScope = role ? [] : normalizeAllowedRoutes(payload.accessScope);
   if (!role) await assertScopeWithinActor(actor, accessScope);
+
+  // QA-18: one email = one account. If the email is a rider or driver, offer
+  // (and with assignExisting, do) dashboard access on that same account.
+  const existing = await User.findOne({
+    email: String(payload.email ?? "").trim().toLowerCase(),
+  })
+    .select("email role extraRoles isBanned")
+    .lean();
+  if (existing) {
+    if (dashboardRoleOf(existing)) {
+      throw new ApiError(StatusCodes.CONFLICT, "This email already has dashboard access.");
+    }
+    const label = APP_ACCOUNT_LABEL[existing.role] ?? "app";
+    if (payload.assignExisting !== true) {
+      const err = new ApiError(
+        StatusCodes.CONFLICT,
+        `This email belongs to an existing ${label} account. You can give that account dashboard access instead.`,
+      );
+      err.code = "EMAIL_HAS_APP_ACCOUNT";
+      throw err;
+    }
+    if (existing.isBanned) {
+      throw new ApiError(StatusCodes.BAD_REQUEST, "This account is suspended.");
+    }
+    return grantDashboardAccess(
+      existing,
+      { roleId: (role?._id as Types.ObjectId) ?? null, roleName: role?.name ?? null, accessScope },
+      actor,
+    );
+  }
+
   const result = await User.create({
     firstName: payload.firstName,
     lastName: payload.lastName,
@@ -161,7 +242,7 @@ export const createDispatcherAsAdminIntoDB = async (
 export const resendDispatcherInviteIntoDB = async (dispatcherId: string) => {
   const dispatcher = await User.findOne({
     _id: dispatcherId,
-    role: USER_ROLES.DISPATCHER,
+    ...holdsRoleFilter(USER_ROLES.DISPATCHER),
   })
     .select("email firstName lastName middleName isBanned")
     .lean();
@@ -196,7 +277,10 @@ export const updateDispatcherAccessIntoDB = async (
   if (String(actor?.id) === String(dispatcherId)) {
     throw new ApiError(StatusCodes.FORBIDDEN, "You can't change your own access.");
   }
-  const existing = await User.findOne({ _id: dispatcherId, role: USER_ROLES.DISPATCHER })
+  const existing = await User.findOne({
+    _id: dispatcherId,
+    ...holdsRoleFilter(USER_ROLES.DISPATCHER),
+  })
     .select("email roleId accessScope")
     .populate("roleId", "name")
     .lean();
@@ -218,7 +302,7 @@ export const updateDispatcherAccessIntoDB = async (
   }
 
   const updated = await User.findOneAndUpdate(
-    { _id: dispatcherId, role: USER_ROLES.DISPATCHER },
+    { _id: dispatcherId, ...holdsRoleFilter(USER_ROLES.DISPATCHER) },
     update,
     { new: true },
   ).select("firstName lastName middleName email role roleId accessScope");
@@ -238,4 +322,45 @@ export const updateDispatcherAccessIntoDB = async (
     ],
   });
   return updated;
+};
+
+/**
+ * QA-18: take dashboard access away from a rider/driver who also had it. The
+ * account, its app role, trips and history stay; their dashboard session
+ * stops on its next request. (A dashboard-only account is suspended instead.)
+ */
+export const removeDashboardAccessFromDB = async (userId: string, actor: JwtPayload) => {
+  if (String(actor?.id) === String(userId)) {
+    throw new ApiError(StatusCodes.FORBIDDEN, "You can't change your own access.");
+  }
+  const existing = await User.findOne({ _id: userId, extraRoles: USER_ROLES.DISPATCHER })
+    .select("email role roleId accessScope")
+    .populate("roleId", "name")
+    .lean();
+  if (!existing) {
+    throw new ApiError(
+      StatusCodes.NOT_FOUND,
+      "This user has no added dashboard access to remove.",
+    );
+  }
+  await User.updateOne(
+    { _id: userId },
+    { $pull: { extraRoles: USER_ROLES.DISPATCHER }, roleId: null, accessScope: [] },
+  );
+  setDispatcherRoutes(userId);
+  const before = existing as { roleId?: { name?: string } | null; accessScope?: string[] };
+  await SystemLogServices.createSystemLogIntoDB({
+    actor,
+    action: "UPDATE",
+    module: "users",
+    entityType: "User",
+    entityId: String(userId),
+    description: `Dashboard access removed from ${existing.email} (app account kept)`,
+    changes: [
+      { field: "extraRoles", before: [USER_ROLES.DISPATCHER], after: [] },
+      { field: "role", before: before.roleId?.name ?? null, after: null },
+      { field: "accessScope", before: before.accessScope ?? [], after: [] },
+    ],
+  });
+  return { _id: userId, email: existing.email };
 };

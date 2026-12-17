@@ -494,7 +494,47 @@ const withEscapedHtml =
     return { ...safe, to: raw.to, subject: raw.subject };
   };
 
+/** QA-18: an existing app account was also given dashboard access. */
+const dashboardAccessGranted = (values: {
+  email: string;
+  firstName: string;
+  lastName: string;
+  roleLabel: string;
+  loginUrl: string;
+  supportEmail?: string;
+}) => {
+  const support = values.supportEmail
+    ? `If you did not expect this, contact <a href="mailto:${values.supportEmail}" style="color: ${BRAND_COLOR};">${values.supportEmail}</a>.`
+    : "If you did not expect this, contact your LOGISS administrator.";
+  return {
+    to: values.email,
+    subject: `You now have ${BRAND_NAME} RIDES dashboard access`,
+    html: `
+            <body style="font-family: Arial, sans-serif; background-color: #f9f9f9; margin: 50px; padding: 20px; color: #555;">
+                <div style="width: 100%; max-width: 600px; margin: 0 auto; padding: 20px; background-color: #fff; border-radius: 10px; box-shadow: 0 0 10px rgba(0,0,0,0.1);">
+
+                    ${logoHtml}
+
+                    <h2 style="color: ${BRAND_COLOR}; font-size: 24px; margin-bottom: 20px;">Hello ${values.firstName} ${values.lastName},</h2>
+
+                    <p style="color: #555; font-size: 16px; line-height: 1.5; margin-bottom: 20px;">Your ${BRAND_NAME} RIDES account now also has dashboard access as <strong>${values.roleLabel}</strong>. Your app account, trips and history stay as they are.</p>
+
+                    <p style="text-align: center; margin: 28px 0;">
+                        <a href="${values.loginUrl}" style="background-color: ${BRAND_COLOR}; color: #fff; text-decoration: none; padding: 12px 28px; border-radius: 8px; font-size: 16px; display: inline-block;">Open the dashboard</a>
+                    </p>
+
+                    <p style="color: #555; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">Sign in with <strong>${values.email}</strong> and the password you already use in the app.</p>
+
+                    <p style="color: #999; font-size: 12px; text-align: center; margin-top: 30px;">${support}</p>
+                    ${footerHtml}
+
+            </body>
+        `,
+  };
+};
+
 export const emailTemplate = {
+  dashboardAccessGranted: withEscapedHtml(dashboardAccessGranted),
   createAccount: withEscapedHtml(createAccount),
   resetPassword: withEscapedHtml(resetPassword),
   appAccountSetup: withEscapedHtml(appAccountSetup),

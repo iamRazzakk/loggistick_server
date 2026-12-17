@@ -19,6 +19,7 @@ import {
   updateDispatcherRoutesIntoDB,
   resendDispatcherInviteIntoDB,
   updateDispatcherAccessIntoDB,
+  removeDashboardAccessFromDB,
   getStaffAccessFromDB,
 } from "./user.dispatcher.service";
 import {
@@ -38,6 +39,7 @@ export const UserService = {
   updateDispatcherRoutesIntoDB,
   resendDispatcherInviteIntoDB,
   updateDispatcherAccessIntoDB,
+  removeDashboardAccessFromDB,
   getStaffAccessFromDB,
   getAllDispatchersFromDB,
   createDriverAsAdminIntoDB,

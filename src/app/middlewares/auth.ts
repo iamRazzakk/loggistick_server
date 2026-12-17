@@ -2,7 +2,7 @@ import { NextFunction, Request, Response } from "express";
 import { StatusCodes } from "http-status-codes";
 import { jwtHelpers } from "../../helpers/jwtHelper";
 import ApiError from "../../errors/ApiErrors";
-import { User } from "../modules/user";
+import { User, holdsRole } from "../modules/user";
 import crypto from "crypto";
 import { AUTH_COOKIE_ACCESS, AUTH_COOKIE_CSRF } from "../../util/cookie";
 
@@ -63,7 +63,7 @@ const auth =
       }
 
       const dbUser = await User.findById(verifyUser.id)
-        .select("role isBanned tokenVersion email")
+        .select("role extraRoles isBanned tokenVersion email")
         .lean();
 
       if (!dbUser) {
@@ -80,7 +80,9 @@ const auth =
         );
       }
 
-      if (dbUser.role !== verifyUser.role) {
+      // QA-18: the session's role must still be one the account holds
+      // (main role, or an extra role such as dashboard access).
+      if (!holdsRole(dbUser, verifyUser.role)) {
         throw new ApiError(
           StatusCodes.UNAUTHORIZED,
           "Permission changed. Please login again",
@@ -90,7 +92,7 @@ const auth =
       req.user = {
         id: dbUser._id.toString(),
         email: verifyUser.email ?? dbUser.email,
-        role: dbUser.role,
+        role: verifyUser.role,
       };
 
       if (roles.length && !roles.includes(verifyUser.role)) {

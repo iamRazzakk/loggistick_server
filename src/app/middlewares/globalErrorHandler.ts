@@ -32,6 +32,7 @@ const globalErrorHandler: ErrorRequestHandler = (error, req, res, next) => {
     let statusCode = 500;
     let message = GENERIC_MESSAGE;
     let errorMessages: IErrorMessage[] = [];
+    const code = error instanceof ApiError && error.code ? error.code : undefined;
 
     if (error?.name === 'ZodError') {
         const simplifiedError = handleZodError(error);
@@ -103,6 +104,7 @@ const globalErrorHandler: ErrorRequestHandler = (error, req, res, next) => {
     res.status(statusCode).json({
         success: false,
         message,
+        ...(code ? { code } : {}),
         errorMessages,
         stack: config.node_env === 'development' ? error?.stack : undefined,
     });

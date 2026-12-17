@@ -6,8 +6,18 @@ const create = jest.fn(async (doc: any) => {
   return { ...user, toObject: () => ({ ...user }) };
 });
 const isExistUserById = jest.fn();
+// QA-18: account already using the email (null = new email).
+let existingAccount: any = null;
+const findOne = jest.fn((_q: any) => ({
+  select: () => ({ lean: async () => existingAccount }),
+}));
+const findByIdAndUpdate = jest.fn((_id: any, upd: any) => ({
+  select: async () => ({ _id: _id, ...existingAccount, ...upd, extraRoles: ["DISPATCHER"] }),
+}));
 jest.mock("../../src/app/modules/user/user.model", () => ({
   User: {
+    findOne: (q: any) => findOne(q),
+    findByIdAndUpdate: (...a: any[]) => (findByIdAndUpdate as any)(...a),
     findOneAndUpdate: (...a: any[]) => (findOneAndUpdate as any)(...a),
     create: (...a: any[]) => (create as any)(...a),
     isExistUserById: (...a: any[]) => isExistUserById(...a),
@@ -56,6 +66,7 @@ import { UserService } from "../../src/app/modules/user/user.service";
 
 beforeEach(() => {
   jest.clearAllMocks();
+  existingAccount = null;
   for (const k of Object.keys(templateCalls)) delete templateCalls[k];
 });
 
@@ -187,5 +198,86 @@ describe("QA-19 dashboard invitation", () => {
     // The API response never carries the password (hash).
     expect(result).not.toHaveProperty("password");
     expect(result.email).toBe("new@logiss.test");
+  });
+});
+
+describe("QA-18 one email, more than one role", () => {
+  const admin = { id: "a1", role: "SUPER_ADMIN" };
+  const driver = { _id: "drv1", email: "sam@logiss.test", role: "DRIVER", extraRoles: [] };
+
+  it("a driver's email is not a new account: 409 EMAIL_HAS_APP_ACCOUNT", async () => {
+    existingAccount = driver;
+    await expect(
+      UserService.createDispatcherAsAdminIntoDB(
+        { accessScope: ["/drivers"], email: "Sam@Logiss.test" } as any,
+        admin as any,
+      ),
+    ).rejects.toMatchObject({ statusCode: 409, code: "EMAIL_HAS_APP_ACCOUNT" });
+    expect(findOne.mock.calls[0][0]).toEqual({ email: "sam@logiss.test" });
+    expect(create).not.toHaveBeenCalled();
+    expect(findByIdAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("assignExisting adds DISPATCHER to the same account; no new password or link", async () => {
+    existingAccount = driver;
+    const result: any = await UserService.createDispatcherAsAdminIntoDB(
+      { accessScope: ["/drivers"], email: "sam@logiss.test", assignExisting: true } as any,
+      admin as any,
+    );
+    expect(create).not.toHaveBeenCalled();
+    const [id, update] = findByIdAndUpdate.mock.calls[0];
+    expect(id).toBe("drv1");
+    expect(update).toEqual({
+      $addToSet: { extraRoles: "DISPATCHER" },
+      roleId: null,
+      accessScope: ["/drivers"],
+    });
+    // Main role, password and driver data are not in the update.
+    expect(update).not.toHaveProperty("role");
+    expect(update).not.toHaveProperty("password");
+    expect(tokenCreate).not.toHaveBeenCalled();
+    expect(templateCalls.dashboardAccessGranted[0].email).toBe("sam@logiss.test");
+    expect(result.extraRoles).toEqual(["DISPATCHER"]);
+  });
+
+  it("assignExisting must be literally true", async () => {
+    existingAccount = driver;
+    await expect(
+      UserService.createDispatcherAsAdminIntoDB(
+        { accessScope: ["/drivers"], email: "sam@logiss.test", assignExisting: "true" } as any,
+        admin as any,
+      ),
+    ).rejects.toMatchObject({ code: "EMAIL_HAS_APP_ACCOUNT" });
+  });
+
+  it("an email that already has dashboard access is refused", async () => {
+    existingAccount = { ...driver, extraRoles: ["DISPATCHER"] };
+    await expect(
+      UserService.createDispatcherAsAdminIntoDB(
+        { accessScope: ["/drivers"], email: "sam@logiss.test", assignExisting: true } as any,
+        admin as any,
+      ),
+    ).rejects.toThrow("already has dashboard access");
+  });
+
+  it("a suspended account doesn't get dashboard access", async () => {
+    existingAccount = { ...driver, isBanned: true };
+    await expect(
+      UserService.createDispatcherAsAdminIntoDB(
+        { accessScope: ["/drivers"], email: "sam@logiss.test", assignExisting: true } as any,
+        admin as any,
+      ),
+    ).rejects.toThrow("suspended");
+  });
+
+  it("a dispatcher can't add pages they don't have, even to an existing account", async () => {
+    existingAccount = driver;
+    await expect(
+      UserService.createDispatcherAsAdminIntoDB(
+        { accessScope: ["/finance"], email: "sam@logiss.test", assignExisting: true } as any,
+        { id: "d1", role: "DISPATCHER" } as any,
+      ),
+    ).rejects.toThrow("/finance");
+    expect(findByIdAndUpdate).not.toHaveBeenCalled();
   });
 });

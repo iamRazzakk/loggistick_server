@@ -27,10 +27,14 @@ const createDispatcherAsAdmin = catchAsync(
       req.body,
       req.user,
     );
+    // QA-18: an existing rider/driver account got dashboard access instead.
+    const linked = Boolean((result as { extraRoles?: string[] }).extraRoles?.length);
     sendResponse(res, {
       success: true,
-      statusCode: StatusCodes.CREATED,
-      message: "Dispatcher invited. An invitation link was emailed.",
+      statusCode: linked ? StatusCodes.OK : StatusCodes.CREATED,
+      message: linked
+        ? "Dashboard access given to the existing account. They sign in with their current password."
+        : "Dispatcher invited. An invitation link was emailed.",
       data: result,
     });
   },
@@ -46,6 +50,22 @@ const resendDispatcherInvite = catchAsync(
       success: true,
       statusCode: StatusCodes.OK,
       message: "Invitation sent again",
+      data: result,
+    });
+  },
+);
+
+// QA-18: remove dashboard access from a rider/driver (account kept)
+const removeDashboardAccess = catchAsync(
+  async (req: Request, res: Response) => {
+    const result = await UserService.removeDashboardAccessFromDB(
+      String(req.params.id),
+      req.user,
+    );
+    sendResponse(res, {
+      success: true,
+      statusCode: StatusCodes.OK,
+      message: "Dashboard access removed. Their app account is unchanged.",
       data: result,
     });
   },
@@ -237,6 +257,7 @@ export const UserController = {
   createDispatcherAsAdmin,
   resendDispatcherInvite,
   updateDispatcherAccess,
+  removeDashboardAccess,
   updateDispatcherRoutes,
   getAllDispatchers,
   createDriverAsAdmin,

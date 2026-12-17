@@ -3,7 +3,7 @@ import { Server, Socket } from "socket.io";
 import { logger } from "../shared/logger";
 import { registerBookingLocationSocket } from "../app/modules/booking";
 import { jwtHelpers } from "./jwtHelper";
-import { User } from "../app/modules/user";
+import { User, holdsRole } from "../app/modules/user";
 
 export type SocketUser = { id: string; role: string };
 
@@ -41,16 +41,16 @@ const authenticateSocket = async (
     }
 
     const user = await User.findById(decoded.id)
-      .select("role isBanned tokenVersion")
+      .select("role extraRoles isBanned tokenVersion")
       .lean();
-    if (!user || user.isBanned || user.role !== decoded.role) {
+    if (!user || user.isBanned || !holdsRole(user, decoded.role)) {
       return next(new Error("Unauthorized"));
     }
     if (!jwtHelpers.isTokenVersionValid(decoded, user.tokenVersion)) {
       return next(new Error("Unauthorized: session expired"));
     }
 
-    socket.data.user = { id: String(user._id), role: user.role } as SocketUser;
+    socket.data.user = { id: String(user._id), role: decoded.role } as SocketUser;
     next();
   } catch (error) {
     next(new Error("Unauthorized"));

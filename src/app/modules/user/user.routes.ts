@@ -158,6 +158,13 @@ router.patch(
   UserController.updateDispatcherAccess,
 );
 
+router.delete(
+  "/dispatcher/:id/dashboard-access",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/staff"),
+  UserController.removeDashboardAccess,
+);
+
 router.patch(
   "/dispatcher/:id/routes",
   auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),

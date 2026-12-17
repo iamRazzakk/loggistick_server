@@ -16,6 +16,8 @@ const createLoginZodSchema = z.object({
       .email({ message: "Invalid email address" }),
     password: z.string({ required_error: "Password is required" }),
     fcmToken: z.string().min(1).optional(),
+    // QA-18: the admin dashboard sends "dashboard"; the apps send nothing.
+    context: z.enum(["dashboard", "app"]).optional(),
   }),
 });
 

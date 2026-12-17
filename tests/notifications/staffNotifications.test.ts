@@ -12,11 +12,21 @@ jest.mock("../../src/app/modules/notification", () => ({
 }));
 
 let staffRows: any[] = [];
-const userFind = jest.fn((_f: any) => ({
-  select: () => ({ lean: async () => staffRows }),
+// Admin query → SUPER_ADMIN rows; dispatcher query → everyone else.
+const userFind = jest.fn((f: any) => ({
+  select: () => ({
+    lean: async () =>
+      staffRows.filter((r) => (f.role === "SUPER_ADMIN") === (r.role === "SUPER_ADMIN")),
+  }),
 }));
 jest.mock("../../src/app/modules/user", () => ({
   User: { find: (f: any) => userFind(f) },
+  holdsRoleFilter: (role: string) => ({ $or: [{ role }, { extraRoles: role }] }),
+}));
+// QA-17: what each dispatcher may do (page list or role).
+let allowedSets: Record<string, Set<string>> = {};
+jest.mock("../../src/helpers/dispatcherRouteCache", () => ({
+  getDispatcherAllowedSet: async (id: string) => allowedSets[id] ?? new Set(),
 }));
 const pushAdd = jest.fn(async (..._a: any[]) => undefined);
 jest.mock("../../src/queue/pushNotification.queue", () => ({
@@ -49,6 +59,10 @@ beforeEach(() => {
     { _id: ADMIN, role: "SUPER_ADMIN" },
     { _id: DISPATCHER, role: "DISPATCHER" },
   ];
+  allowedSets = {
+    [DISPATCHER]: new Set(["/bookings", "/applications"]),
+    [CREATOR]: new Set(["/bookings"]),
+  };
   (global as any).io = {
     to: (rooms: string[]) => ({
       emit: (event: string, payload: any) => emits.push({ rooms, event, payload }),
@@ -70,14 +84,36 @@ const bookingNotice = (over: any = {}) => ({
 });
 
 describe("notifyStaff — who gets it", () => {
-  it("asks for active super admins + dispatchers whose access covers the page", async () => {
+  it("asks for active super admins, then active dispatchers (main or extra role)", async () => {
     await notifyStaff(bookingNotice());
     expect(userFind.mock.calls[0][0]).toEqual({
       isBanned: { $ne: true },
-      $or: [
-        { role: "SUPER_ADMIN" },
-        { role: "DISPATCHER", accessScope: "/bookings" },
-      ],
+      role: "SUPER_ADMIN",
+    });
+    expect(userFind.mock.calls[1][0]).toEqual({
+      isBanned: { $ne: true },
+      $or: [{ role: "DISPATCHER" }, { extraRoles: "DISPATCHER" }],
+    });
+  });
+
+  it("a dispatcher without the page gets nothing", async () => {
+    allowedSets[DISPATCHER] = new Set(["/drivers"]);
+    expect(await notifyStaff(bookingNotice())).toBe(1);
+    const receivers = notificationCreate.mock.calls.map((c) => String(c[0].receiver));
+    expect(receivers).toEqual([ADMIN]);
+  });
+
+  it("QA-17: a role with only view on the page counts", async () => {
+    allowedSets[DISPATCHER] = new Set(["/bookings:view"]);
+    expect(await notifyStaff(bookingNotice())).toBe(2);
+  });
+
+  it("QA-18: a driver with added dashboard access gets it as DISPATCHER", async () => {
+    staffRows = [{ _id: DISPATCHER, role: "DRIVER" }];
+    await notifyStaff(bookingNotice());
+    expect(notificationCreate.mock.calls[0][0]).toMatchObject({
+      receiver: DISPATCHER,
+      recipientRole: "DISPATCHER",
     });
   });
 
@@ -92,16 +128,16 @@ describe("notifyStaff — who gets it", () => {
     ["operational.alert", "/operations"],
   ])("%s goes to dispatchers with %s", async (event, route) => {
     expect(STAFF_EVENT_ROUTE[event as keyof typeof STAFF_EVENT_ROUTE]).toBe(route);
-    await notifyStaff(bookingNotice({ event }));
-    expect(userFind.mock.calls[0][0].$or[1]).toEqual({
-      role: "DISPATCHER",
-      accessScope: route,
-    });
+    allowedSets[DISPATCHER] = new Set([route]);
+    expect(await notifyStaff(bookingNotice({ event }))).toBe(2);
+    allowedSets[DISPATCHER] = new Set(["/somewhere-else"]);
+    expect(await notifyStaff(bookingNotice({ event, dedupeKey: `x-${event}` }))).toBe(1);
   });
 
   it("rider / driver events never go to staff (no dispatcher route → admins only)", async () => {
     await notifyStaff(bookingNotice({ event: "trip.assigned" }));
-    expect(userFind.mock.calls[0][0].$or).toEqual([{ role: "SUPER_ADMIN" }]);
+    expect(userFind).toHaveBeenCalledTimes(1);
+    expect(userFind.mock.calls[0][0].role).toBe("SUPER_ADMIN");
   });
 
   it("the creator is excluded (a dispatcher isn't told about their own booking)", async () => {

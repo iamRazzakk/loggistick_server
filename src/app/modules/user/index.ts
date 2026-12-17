@@ -12,3 +12,10 @@ export type { IUser } from "./user.interface";
 export { assignFcmToken, deviceTokensOf, removeInvalidFcmTokens } from "./fcmToken";
 export { USER_HIDDEN_FIELDS, isObjectIdString } from "./user.query";
 export { sendAccountSetupLink, unusablePassword } from "./user.invite";
+export {
+  DASHBOARD_ROLES,
+  dashboardRoleOf,
+  holdsRole,
+  holdsRoleFilter,
+  rolesOf,
+} from "./user.roles";

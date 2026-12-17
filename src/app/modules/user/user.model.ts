@@ -104,6 +104,12 @@ const userSchema = new Schema<IUser, UserModal>(
       ref: "Role",
       default: null,
     },
+    // QA-18: roles held besides `role`. Today only DISPATCHER: a rider or
+    // driver who also works on the dashboard, with the same email.
+    extraRoles: {
+      type: [{ type: String, enum: [USER_ROLES.DISPATCHER] }],
+      default: [],
+    },
     isBanned: {
       type: Boolean,
       default: false,

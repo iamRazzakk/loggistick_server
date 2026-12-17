@@ -1,5 +1,7 @@
 class ApiError extends Error {
   statusCode: number;
+  /** Optional machine-readable reason, sent as `code` in the error body. */
+  code?: string;
   constructor(statusCode: number, message: string | undefined, stack = "") {
     super(message);
     this.statusCode = statusCode;
