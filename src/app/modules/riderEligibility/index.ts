@@ -11,4 +11,7 @@ export {
   approvedFundingSources,
   effectiveStatusOf,
   fundingSourceLabel,
+  eligibilityForUser,
+  mismatchesOf,
+  linkExistingRiders,
 } from "./riderEligibility.service";

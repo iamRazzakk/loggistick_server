@@ -25,4 +25,13 @@ router.patch(
   UserManagementController.updateRiderCoPayExempt,
 );
 
+// Staff edits a rider's profile, Funding Source and Authorization ID.
+router.patch(
+  "/:id",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/riders"),
+  validateRequest(UserManagementValidations.updateRiderZodSchema),
+  UserManagementController.updateRider,
+);
+
 export const UserManagementRoutes = router;

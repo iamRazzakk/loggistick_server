@@ -52,6 +52,15 @@ router.post(
 );
 router.post("/import", staff, setupPage, singleFile, RiderEligibilityController.importFile);
 router.get("/:id/history", staff, setupPage, RiderEligibilityController.history);
+// QA-01 (Rev4): reconcile an approved record with an existing rider account.
+router.get("/:id/candidates", staff, setupPage, RiderEligibilityController.candidates);
+router.post(
+  "/:id/link",
+  staff,
+  setupPage,
+  validateRequest(RiderEligibilityValidation.link),
+  RiderEligibilityController.link,
+);
 router.patch(
   "/:id",
   staff,

@@ -61,7 +61,20 @@ const approvedSources = catchAsync(async (req: Request, res: Response) => {
   ok(res, "Approved Funding Sources retrieved", await RiderEligibilityServices.approvedFundingSources(userId));
 });
 
+/** Rider accounts that may be this approved passenger, with their differences. */
+const candidates = catchAsync(async (req: Request, res: Response) => {
+  const search = typeof req.query.search === "string" ? req.query.search : undefined;
+  ok(res, "Possible rider accounts", await RiderEligibilityServices.reconcileCandidates(String(req.params.id), search));
+});
+
+const link = catchAsync(async (req: Request, res: Response) => {
+  const { userId, reason } = req.body as { userId: string; reason: string };
+  ok(res, "Rider account linked", await RiderEligibilityServices.linkRider(String(req.params.id), userId, reason, req.user));
+});
+
 export const RiderEligibilityController = {
+  candidates,
+  link,
   list,
   create,
   update,

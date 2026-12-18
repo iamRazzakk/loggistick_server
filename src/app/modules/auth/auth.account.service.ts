@@ -5,6 +5,7 @@ import { Types } from "mongoose";
 import ApiError from "../../../errors/ApiErrors";
 import { User, USER_HIDDEN_FIELDS, isObjectIdString } from "../user";
 import { Booking } from "../booking";
+import { eligibilityForUser } from "../riderEligibility";
 
 // delete user
 export const deleteUserFromDB = async (user: JwtPayload, password: string) => {
@@ -32,6 +33,11 @@ export const deleteUserFromDB = async (user: JwtPayload, password: string) => {
 };
 
 // single user details
+// Trips and spend count only finished trips (QA-01/02 Rev4: the profile showed
+// 0 trips next to a spend that summed every booking, cancelled ones included,
+// and the full trip price when a co-pay was missing).
+const FINISHED_TRIP_STATUSES = ["completed", "trip-completed"];
+
 export const getSingleUserDetailsFromDB = async (id: string) => {
   // Strict 24-hex: Types.ObjectId.isValid also accepts any 12-char string.
   if (!isObjectIdString(id)) {
@@ -40,39 +46,77 @@ export const getSingleUserDetailsFromDB = async (id: string) => {
 
   const userId = new Types.ObjectId(id);
 
-  const [user, bookingTotals] = await Promise.all([
+  const user = await User.findById(userId)
     // Dispatchers can read this: no tokens / Stripe ids / FCM token.
-    User.findById(userId).select(USER_HIDDEN_FIELDS).lean(),
-    Booking.aggregate<{
-      totalRiderAmount: number;
-      totalOrganizationAmount: number;
-    }>([
-      { $match: { userId } },
-      {
-        $group: {
-          _id: null,
-          totalRiderAmount: {
-            $sum: { $ifNull: ["$passengerCoPay", { $ifNull: ["$price", 0] }] },
-          },
-          totalOrganizationAmount: {
-            $sum: { $ifNull: ["$organizationContribution", 0] },
-          },
-        },
-      },
-    ]),
-  ]);
+    .select(USER_HIDDEN_FIELDS)
+    // Funding Source name instead of its database id.
+    .populate({
+      path: "county",
+      select: "name programName payersId",
+      populate: { path: "payersId", select: "name" },
+    })
+    .lean();
 
   if (!user) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "User doesn't exist!");
   }
 
-  const totalRiderAmount = bookingTotals[0]?.totalRiderAmount ?? 0;
-  const totalOrganizationAmount = bookingTotals[0]?.totalOrganizationAmount ?? 0;
+  const by = user.role === "DRIVER" ? "driverId" : "userId";
+  const [totals, eligibility] = await Promise.all([
+    Booking.aggregate<{
+      trips: number;
+      totalRiderAmount: number;
+      totalOrganizationAmount: number;
+      paidRiderAmount: number;
+    }>([
+      { $match: { [by]: userId } },
+      {
+        $group: {
+          _id: null,
+          trips: {
+            $sum: { $cond: [{ $in: ["$bookingStatus", FINISHED_TRIP_STATUSES] }, 1, 0] },
+          },
+          totalRiderAmount: {
+            $sum: {
+              $cond: [
+                { $in: ["$bookingStatus", FINISHED_TRIP_STATUSES] },
+                { $ifNull: ["$passengerCoPay", 0] },
+                0,
+              ],
+            },
+          },
+          totalOrganizationAmount: {
+            $sum: {
+              $cond: [
+                { $in: ["$bookingStatus", FINISHED_TRIP_STATUSES] },
+                { $ifNull: ["$organizationContribution", 0] },
+                0,
+              ],
+            },
+          },
+          // Co-pay actually collected (any status), for reconciling with payments.
+          paidRiderAmount: {
+            $sum: {
+              $cond: [{ $eq: ["$paymentStatus", "paid"] }, { $ifNull: ["$passengerCoPay", 0] }, 0],
+            },
+          },
+        },
+      },
+    ]),
+    user.role === "USER" ? eligibilityForUser(id) : Promise.resolve([]),
+  ]);
+
+  const t = totals[0];
+  const totalRiderAmount = t?.totalRiderAmount ?? 0;
+  const totalOrganizationAmount = t?.totalOrganizationAmount ?? 0;
 
   return {
     ...user,
+    trip: t?.trips ?? 0,
     totalRiderAmount,
     totalOrganizationAmount,
     totalAmount: totalRiderAmount + totalOrganizationAmount,
+    paidRiderAmount: t?.paidRiderAmount ?? 0,
+    eligibility,
   };
 };

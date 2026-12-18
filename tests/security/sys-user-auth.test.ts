@@ -38,6 +38,10 @@ jest.mock("../../src/helpers/dispatcherRouteCache", () => ({
 const verifyIdToken = jest.fn();
 jest.mock("../../src/firebase", () => ({ getFirebaseAuth: () => ({ verifyIdToken }) }));
 jest.mock("../../src/app/modules/booking", () => ({ Booking: { aggregate: async () => [] } }));
+jest.mock("../../src/app/modules/riderEligibility", () => ({
+  ...jest.requireActual("../../src/app/modules/riderEligibility"),
+  eligibilityForUser: async () => [],
+}));
 
 /** Minimal Mongo-like store for reset tokens (supports old and new access patterns). */
 let tokens: any[] = [];
@@ -79,6 +83,7 @@ const byFilter = (f: any) =>
 const docQuery = (doc: any) => {
   const q: any = {
     select: (s: string) => (findByIdCalls.select.push(String(s)), q),
+    populate: () => q,
     lean: () => q,
     then: (res: any, rej: any) => Promise.resolve(doc).then(res, rej),
   };

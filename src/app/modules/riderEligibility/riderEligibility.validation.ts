@@ -61,4 +61,14 @@ const status = z.object({
     .strict(),
 });
 
-export const RiderEligibilityValidation = { create, update, status };
+const link = z.object({
+  params: z.object({ id: z.string().regex(/^[a-f0-9]{24}$/i, "Record is not valid") }),
+  body: z
+    .object({
+      userId: z.string().regex(/^[a-f0-9]{24}$/i, "Choose a rider"),
+      reason: z.string().trim().min(3, "Give a reason for linking").max(500),
+    })
+    .strict(),
+});
+
+export const RiderEligibilityValidation = { create, update, status, link };
