@@ -165,6 +165,7 @@ import { buildTripHistoryFile } from "../../src/app/modules/booking/booking.trip
 import { bulkAssignDrivers } from "../../src/app/modules/booking/booking.bulkAssign";
 import { DashboardServices } from "../../src/app/modules/dashboard/dashboard.service";
 import { ScheduledServices } from "../../src/app/modules/scheduled/scheduled.service";
+import { BookingController } from "../../src/app/modules/booking/booking.controller";
 
 const CHESTERFIELD_SCOPE = {
   countyIds: [new Types.ObjectId(CHESTERFIELD)],
@@ -295,5 +296,46 @@ describe("dashboard numbers and today's schedule", () => {
     expect(hasScopeAnd(aggregate.mock.calls[1][0][0].$match)).toBe(true);
     await ScheduledServices.getAllBookingScheduledTodayFromDB({}, dispatcher as any);
     expect(hasScopeAnd(callsOf("Booking.find").pop()!.args[0])).toBe(true);
+  });
+});
+
+describe("fare quote and contract pre-check", () => {
+  const run = (handler: any, body: any) =>
+    new Promise<{ body?: any; error?: any }>((resolve) => {
+      const res: any = { status: () => res, json: (b: any) => resolve({ body: b }) };
+      handler({ body, user: dispatcher, query: {}, params: {} }, res, (error: any) =>
+        resolve({ error }),
+      );
+    });
+  const trip = { pickup: [-77.4, 37.5], dropoff: [-77.5, 37.6], tripType: "one-way" };
+  const evaluate = jest.requireMock("../../src/app/modules/booking/booking.contractRules")
+    .evaluateContractRules as jest.Mock;
+
+  it("another Funding Source can't be priced (asked for or resolved)", async () => {
+    const asked = await run(BookingController.calculateTotalTripPrice, { ...trip, countyId: FULTON });
+    expect(asked.error).toMatchObject({ statusCode: 403 });
+    const resolved = await run(BookingController.calculateTotalTripPrice, trip);
+    expect(resolved.error).toMatchObject({ statusCode: 403 });
+    expect(getTripPrice).not.toHaveBeenCalled();
+  });
+
+  it("a rider outside the scope can't be priced", async () => {
+    assertRiderInScope.mockRejectedValueOnce(Object.assign(new Error("nf"), { statusCode: 404 }));
+    const { error } = await run(BookingController.calculateTotalTripPrice, {
+      ...trip,
+      countyId: CHESTERFIELD,
+      userId: RIDER,
+    });
+    expect(error).toMatchObject({ statusCode: 404 });
+  });
+
+  it("contract pre-check refuses another Funding Source, also when resolved from the pickup", async () => {
+    evaluate.mockResolvedValue({ county: { _id: FULTON }, zone: "inside", violations: [] });
+    const { error } = await run(BookingController.checkContractRules, trip);
+    expect(error).toMatchObject({ statusCode: 403 });
+
+    evaluate.mockResolvedValue({ county: { _id: CHESTERFIELD }, zone: "inside", violations: [] });
+    const ok = await run(BookingController.checkContractRules, trip);
+    expect(ok.body.data.countyId).toBe(CHESTERFIELD);
   });
 });

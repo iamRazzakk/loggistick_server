@@ -24,6 +24,8 @@ export const calculateTotalTripPrice = async (
   selectedRouteMiles?: SelectedRouteMiles,
   /** Enables the advance-booking-hours check (serviceDate + pickupTime). */
   pickupTime?: string,
+  /** QA-17: throws when the resolved Funding Source is outside the caller's data. */
+  assertCountyAllowed?: (countyId: unknown) => void,
 ) => {
   const rules = await assertContractRulesBeforePrice({
     pickup: pickupLocation,
@@ -38,6 +40,7 @@ export const calculateTotalTripPrice = async (
     adminOverride,
     adminOverrideReason,
   });
+  assertCountyAllowed?.(rules.county._id);
   const quote = await getTripPrice({
     pickup: pickupLocation,
     dropoff: dropoffLocation,
