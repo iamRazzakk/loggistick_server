@@ -239,7 +239,7 @@ export const createDispatcherAsAdminIntoDB = async (
 };
 
 /** New invitation link (the old one stops working). */
-export const resendDispatcherInviteIntoDB = async (dispatcherId: string) => {
+export const resendDispatcherInviteIntoDB = async (dispatcherId: string, actor: JwtPayload) => {
   const dispatcher = await User.findOne({
     _id: dispatcherId,
     ...holdsRoleFilter(USER_ROLES.DISPATCHER),
@@ -253,6 +253,16 @@ export const resendDispatcherInviteIntoDB = async (dispatcherId: string) => {
     throw new ApiError(StatusCodes.BAD_REQUEST, "This account is suspended.");
   }
   await sendAccountSetupLink(dispatcher as SetupLinkTarget, "dashboard");
+  await SystemLogServices.createSystemLogIntoDB({
+    actor,
+    action: "UPDATE",
+    module: "users",
+    entityType: "User",
+    entityId: String(dispatcherId),
+    description: `Invitation sent again to ${dispatcher.email}`,
+    // Never the link or its token.
+    changes: [{ field: "invitation", before: null, after: "sent again" }],
+  });
   return { email: dispatcher.email, expiresInHours: INVITE_TTL_HOURS };
 };
 

@@ -34,7 +34,7 @@ const createDispatcherAsAdmin = catchAsync(
       statusCode: linked ? StatusCodes.OK : StatusCodes.CREATED,
       message: linked
         ? "Dashboard access given to the existing account. They sign in with their current password."
-        : "Dispatcher invited. An invitation link was emailed.",
+        : "User invited. An invitation link was emailed.",
       data: result,
     });
   },
@@ -45,6 +45,7 @@ const resendDispatcherInvite = catchAsync(
   async (req: Request, res: Response) => {
     const result = await UserService.resendDispatcherInviteIntoDB(
       String(req.params.id),
+      req.user,
     );
     sendResponse(res, {
       success: true,

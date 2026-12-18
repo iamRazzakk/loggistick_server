@@ -62,7 +62,30 @@ const updateCoPayExemptZodSchema = z.object({
   }),
 });
 
+// Staff edits a rider (QA-01/02 Rev4). Email stays the sign-in identity and
+// is not changed here.
+const updateRiderZodSchema = z.object({
+  params: z.object({ id: objectId }),
+  body: z
+    .object({
+      firstName: z.string().trim().min(1, "First name is required").max(60).optional(),
+      middleName: z.string().trim().max(60).optional(),
+      lastName: z.string().trim().min(1, "Last name is required").max(60).optional(),
+      contact: z.string().trim().min(1, "Phone is required").max(40).optional(),
+      dateOfBirth: z
+        .string()
+        .trim()
+        .refine((v) => /^\d{4}-\d{2}-\d{2}/.test(v) && !Number.isNaN(Date.parse(v)), "Invalid date of birth")
+        .refine((v) => new Date(v) < new Date(), "Date of birth must be in the past")
+        .optional(),
+      county: z.union([objectId, z.literal("")]).optional(),
+      authorizationID: z.string().trim().max(100).optional(),
+    })
+    .strict(),
+});
+
 export const UserManagementValidations = {
   createRiderZodSchema,
+  updateRiderZodSchema,
   updateCoPayExemptZodSchema,
 };

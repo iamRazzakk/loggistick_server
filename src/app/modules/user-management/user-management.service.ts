@@ -3,9 +3,15 @@ import ApiError from "../../../errors/ApiErrors";
 import { IUser, User, sendAccountSetupLink, unusablePassword } from "../user";
 import { USER_ROLES } from "../../../enums/user";
 import { Types } from "mongoose";
-import { generateDateOfBirth } from "../../../util/generateDateOfBirth";
 import { errorLogger } from "../../../shared/logger";
-import { claimForUser, verifyForSignup } from "../riderEligibility";
+import { JwtPayload } from "jsonwebtoken";
+import {
+  RiderEligibility,
+  claimForUser,
+  verifyForSignup,
+} from "../riderEligibility";
+import { County } from "../serviceAndTariff";
+import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 
 type CreateRiderInput = {
   firstName: string;
@@ -47,10 +53,10 @@ const createUserManagement = async (input: CreateRiderInput) => {
     // QA-19: the rider sets their own password from the emailed link.
     password: unusablePassword(),
     verified: true,
-    dateOfBirth: input.dateOfBirth
-      ? new Date(input.dateOfBirth)
-      : generateDateOfBirth(),
   };
+  // A made-up date of birth used to go in here when staff left it empty; it
+  // then never matched the approved passenger record (QA-01 Rev4).
+  if (input.dateOfBirth) payload.dateOfBirth = new Date(input.dateOfBirth);
   if (input.middleName?.trim()) payload.middleName = input.middleName.trim();
   if (input.location?.trim()) payload.location = input.location.trim();
   if (input.homeAddress?.address?.trim()) {
@@ -83,6 +89,9 @@ const createUserManagement = async (input: CreateRiderInput) => {
     payload.authorizationID = eligibility.authorizationId;
     if (!input.dateOfBirth && eligibility.dateOfBirth)
       payload.dateOfBirth = new Date(`${eligibility.dateOfBirth}T00:00:00.000Z`);
+  }
+  if (!payload.dateOfBirth) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Date of birth is required.");
   }
 
   const result = await User.create(payload);
@@ -127,7 +136,167 @@ const updateRiderCoPayExempt = async (id: string, isCoPayExempt: boolean) => {
   return rider;
 };
 
+type UpdateRiderInput = {
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  contact?: string;
+  dateOfBirth?: string;
+  /** Funding Source id; "" clears it (private pay). */
+  county?: string;
+  authorizationID?: string;
+};
+
+const RIDER_EDIT_FIELDS = [
+  "firstName",
+  "middleName",
+  "lastName",
+  "contact",
+  "dateOfBirth",
+  "county",
+  "authorizationID",
+] as const;
+
+const ymd = (value: unknown) => {
+  if (!value) return "";
+  const d = value instanceof Date ? value : new Date(String(value));
+  return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
+};
+
+/**
+ * Admin/dispatcher edits a rider's profile and Funding Source (QA-01/02 Rev4:
+ * the Edit Rider screen used to save nothing). Changing the Funding Source,
+ * Authorization ID, last name or date of birth runs the approved-list check
+ * and links the matching record; a record of the same Funding Source that no
+ * longer matches is unlinked, with history. Trips and payments stay.
+ */
+const updateRider = async (id: string, input: UpdateRiderInput, actor?: JwtPayload) => {
+  const user = await User.findOne({ _id: id, role: USER_ROLES.USER });
+  if (!user) throw new ApiError(StatusCodes.NOT_FOUND, "Rider not found");
+  const before: Record<string, unknown> = {
+    firstName: user.firstName,
+    middleName: user.middleName ?? "",
+    lastName: user.lastName,
+    contact: user.contact,
+    dateOfBirth: ymd(user.dateOfBirth),
+    county: user.county ? String(user.county) : "",
+    authorizationID: user.authorizationID ?? "",
+  };
+
+  const set: Record<string, unknown> = {};
+  const unset: Record<string, ""> = {};
+  for (const key of ["firstName", "middleName", "lastName", "contact"] as const) {
+    if (input[key] === undefined) continue;
+    const value = input[key]!.trim();
+    if (value !== before[key]) set[key] = value;
+  }
+  if (input.dateOfBirth !== undefined && input.dateOfBirth.trim() !== before.dateOfBirth) {
+    if (!input.dateOfBirth.trim())
+      throw new ApiError(StatusCodes.BAD_REQUEST, "Date of birth is required.");
+    set.dateOfBirth = new Date(`${input.dateOfBirth.trim().slice(0, 10)}T00:00:00.000Z`);
+  }
+  if (input.county !== undefined && input.county.trim() !== before.county) {
+    const countyId = input.county.trim();
+    if (countyId) {
+      if (!(await County.exists({ _id: countyId })))
+        throw new ApiError(StatusCodes.BAD_REQUEST, "Funding Source not found.");
+      set.county = new Types.ObjectId(countyId);
+    } else unset.county = "";
+  }
+  if (input.authorizationID !== undefined && input.authorizationID.trim() !== before.authorizationID) {
+    const authId = input.authorizationID.trim();
+    if (authId) set.authorizationID = authId;
+    else unset.authorizationID = "";
+  }
+
+  const identityChanged = ["county", "authorizationID", "lastName", "dateOfBirth"].some(
+    (k) => k in set || k in unset,
+  );
+  const countyId = "county" in unset ? "" : String(set.county ?? before.county);
+  let linkedRecordId: Types.ObjectId | null = null;
+  if (identityChanged && countyId) {
+    const eligibility = await verifyForSignup({
+      countyId,
+      authorizationId: "authorizationID" in unset ? "" : (set.authorizationID ?? before.authorizationID),
+      lastName: set.lastName ?? before.lastName,
+      dateOfBirth: set.dateOfBirth ?? user.dateOfBirth,
+      forUserId: user._id,
+      byStaff: true,
+    });
+    if (eligibility) {
+      linkedRecordId = eligibility._id;
+      set.county = eligibility.countyId;
+      set.authorizationID = eligibility.authorizationId;
+      delete unset.authorizationID;
+    }
+  }
+
+  if (!Object.keys(set).length && !Object.keys(unset).length) {
+    return User.findById(user._id).select("-password").lean();
+  }
+
+  if (linkedRecordId && !(await claimForUser(linkedRecordId, user._id as Types.ObjectId))) {
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      "This Authorization ID is already linked to another account.",
+    );
+  }
+
+  // Another record of this Funding Source still linked to the rider no
+  // longer applies (e.g. Authorization ID 1212 replaced by 1211).
+  if (identityChanged && countyId) {
+    const stale = await RiderEligibility.find({
+      countyId: new Types.ObjectId(countyId),
+      linkedUserId: user._id,
+      ...(linkedRecordId ? { _id: { $ne: linkedRecordId } } : {}),
+    }).select("_id");
+    const by = actor?.id && Types.ObjectId.isValid(String(actor.id)) ? new Types.ObjectId(String(actor.id)) : null;
+    for (const rec of stale) {
+      await RiderEligibility.updateOne(
+        { _id: rec._id, linkedUserId: user._id },
+        {
+          $set: { linkedUserId: null, linkedAt: null },
+          $push: {
+            history: { at: new Date(), by, action: "unlinked", from: String(user._id), reason: "Rider profile edited by staff" },
+          },
+        },
+      );
+    }
+  }
+
+  const updated = await User.findOneAndUpdate(
+    { _id: user._id },
+    { ...(Object.keys(set).length ? { $set: set } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) },
+    { new: true, runValidators: true },
+  )
+    .select("-password")
+    .lean();
+
+  if (actor && updated) {
+    const after: Record<string, unknown> = {
+      firstName: updated.firstName,
+      middleName: updated.middleName ?? "",
+      lastName: updated.lastName,
+      contact: updated.contact,
+      dateOfBirth: ymd(updated.dateOfBirth),
+      county: updated.county ? String(updated.county) : "",
+      authorizationID: updated.authorizationID ?? "",
+    };
+    await SystemLogServices.createSystemLogIntoDB({
+      actor,
+      action: "UPDATE",
+      module: "riders",
+      entityType: "User",
+      entityId: String(user._id),
+      description: `Edited rider profile of ${updated.firstName ?? ""} ${updated.lastName ?? ""}`.trim(),
+      changes: collectSystemLogChanges(before, after, [...RIDER_EDIT_FIELDS]),
+    });
+  }
+  return updated;
+};
+
 export const UserManagementServices = {
   createUserManagement,
+  updateRider,
   updateRiderCoPayExempt,
 };

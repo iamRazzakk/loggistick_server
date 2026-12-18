@@ -5,6 +5,7 @@ import ApiError from "../../../errors/ApiErrors";
 import { businessToday } from "../../../util/businessTime";
 import { County } from "../serviceAndTariff";
 import { User } from "../user";
+import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 import {
   EligibilityStatus,
   IRiderEligibility,
@@ -14,7 +15,9 @@ import {
   authorizationKeyOf,
   EligibilityField,
   nameKeyOf,
+  normalizePhone,
   ParsedRow,
+  phoneKeyOf,
   readSheet,
   toParsedRows,
 } from "./riderEligibility.parse";
@@ -160,6 +163,7 @@ const create = async (countyId: string, input: EligibilityInput, actor: Actor) =
   const by = actorId(actor);
   const doc = await RiderEligibility.create({
     ...input,
+    ...(input.phone !== undefined ? { phone: normalizePhone(input.phone) } : {}),
     countyId: new Types.ObjectId(countyId),
     authorizationId,
     authorizationKey: key,
@@ -193,7 +197,8 @@ const update = async (id: string, input: EligibilityInput, actor: Actor) => {
   const changed: string[] = [];
   for (const key of EDITABLE) {
     if (input[key] === undefined) continue;
-    const value = String(input[key] ?? "").trim();
+    const typed = String(input[key] ?? "").trim();
+    const value = key === "phone" ? normalizePhone(typed) : typed;
     if (String(rec.get(key) ?? "") !== value) {
       next[key] = value as never;
       changed.push(key);
@@ -225,6 +230,12 @@ const update = async (id: string, input: EligibilityInput, actor: Actor) => {
   await rec.save();
   if (rec.linkedUserId && next.authorizationId !== undefined) {
     await User.updateOne({ _id: rec.linkedUserId }, { $set: { authorizationID: rec.authorizationId } });
+  }
+  // QA-01 (Rev4): correcting the ID, name or date of birth must try the
+  // existing-rider match again, as adding or importing the record does.
+  if (!rec.linkedUserId) {
+    const linked = await linkExistingRiders(String(rec.countyId), [rec._id]);
+    if (linked) return RiderEligibility.findById(rec._id).lean();
   }
   return rec.toObject();
 };
@@ -438,12 +449,14 @@ export const linkExistingRiders = async (countyId: string, ids: Types.ObjectId[]
   const recs = await RiderEligibility.find({ _id: { $in: ids }, linkedUserId: null }).lean();
   let linked = 0;
   for (const rec of recs) {
+    // A rider whose Funding Source was never filled in also counts (the
+    // record says which one it is); a rider of another Funding Source does not.
     const candidates = await User.find({
       role: "USER",
-      county: new Types.ObjectId(countyId),
+      $or: [{ county: new Types.ObjectId(countyId) }, { county: null }],
       authorizationID: new RegExp(`^\\s*${escapeRegex(rec.authorizationId.trim())}\\s*$`, "i"),
     })
-      .select("_id lastName dateOfBirth")
+      .select("_id lastName dateOfBirth county")
       .lean();
     const match = candidates.filter(
       (u) =>
@@ -460,9 +473,229 @@ export const linkExistingRiders = async (countyId: string, ids: Types.ObjectId[]
         $push: { history: { at: new Date(), action: "linked", to: String(match[0]._id), reason: "Existing rider account matched" } },
       },
     );
-    if (res.modifiedCount) linked++;
+    if (res.modifiedCount) {
+      linked++;
+      if (!match[0].county)
+        await User.updateOne({ _id: match[0]._id, county: null }, { $set: { county: rec.countyId } });
+    }
   }
   return linked;
+};
+
+// ── Reconcile: link an existing rider by hand (QA-01 Rev4) ──────────────────
+
+type RiderForMatch = {
+  _id: Types.ObjectId;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  email?: string;
+  contact?: string;
+  dateOfBirth?: Date | string | null;
+  authorizationID?: string;
+  county?: Types.ObjectId | null;
+};
+
+export type EligibilityMismatch = {
+  field: "authorizationId" | "lastName" | "firstName" | "dateOfBirth" | "phone" | "email" | "fundingSource";
+  record: string;
+  rider: string;
+};
+
+const RIDER_MATCH_FIELDS = "firstName middleName lastName email contact dateOfBirth authorizationID county";
+
+/** Where the approved record and the rider account disagree. Blank on either side is not a difference. */
+export const mismatchesOf = (
+  rec: Pick<IRiderEligibility, "countyId" | "authorizationId" | "firstName" | "lastName" | "dateOfBirth" | "phone" | "email">,
+  user: RiderForMatch,
+): EligibilityMismatch[] => {
+  const out: EligibilityMismatch[] = [];
+  const add = (field: EligibilityMismatch["field"], record: unknown, rider: unknown) =>
+    out.push({ field, record: String(record ?? ""), rider: String(rider ?? "") });
+  if (authorizationKeyOf(user.authorizationID) !== authorizationKeyOf(rec.authorizationId))
+    add("authorizationId", rec.authorizationId, user.authorizationID);
+  if (nameKeyOf(user.lastName) !== nameKeyOf(rec.lastName)) add("lastName", rec.lastName, user.lastName);
+  if (rec.firstName && user.firstName && nameKeyOf(user.firstName) !== nameKeyOf(rec.firstName))
+    add("firstName", rec.firstName, user.firstName);
+  const dob = ymdOfDate(user.dateOfBirth);
+  if (rec.dateOfBirth && dob && dob !== rec.dateOfBirth) add("dateOfBirth", rec.dateOfBirth, dob);
+  if (rec.phone && user.contact && phoneKeyOf(rec.phone) !== phoneKeyOf(user.contact))
+    add("phone", rec.phone, user.contact);
+  if (rec.email && user.email && rec.email.trim().toLowerCase() !== user.email.trim().toLowerCase())
+    add("email", rec.email, user.email);
+  if (user.county && String(user.county) !== String(rec.countyId))
+    add("fundingSource", String(rec.countyId), String(user.county));
+  return out;
+};
+
+/**
+ * Rider accounts that may be this approved passenger: same Authorization ID,
+ * email, phone or last name, or the staff's own search. Each comes with the
+ * differences staff must review before linking.
+ */
+const reconcileCandidates = async (id: string, search?: string) => {
+  if (!Types.ObjectId.isValid(id))
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Eligibility record is not valid.");
+  const rec = await RiderEligibility.findById(id).lean();
+  if (!rec) throw new ApiError(StatusCodes.NOT_FOUND, "Eligibility record not found.");
+
+  const or: Record<string, unknown>[] = [
+    { authorizationID: new RegExp(`^\\s*${escapeRegex(rec.authorizationId.trim())}\\s*$`, "i") },
+    { lastName: new RegExp(`^\\s*${escapeRegex(rec.lastName.trim())}\\s*$`, "i") },
+  ];
+  if (rec.email) or.push({ email: rec.email.trim().toLowerCase() });
+  const phoneKey = phoneKeyOf(rec.phone);
+  if (phoneKey.length === 10) or.push({ contact: new RegExp(`${phoneKey}$`) });
+  const filter: Record<string, unknown> = { role: "USER", $or: or };
+
+  const words = String(search ?? "").trim().slice(0, 100).split(/\s+/).filter(Boolean).slice(0, 5);
+  if (words.length) {
+    delete filter.$or;
+    filter.$and = words.map((w) => {
+      const rx = new RegExp(escapeRegex(w), "i");
+      const digits = w.replace(/\D/g, "");
+      return {
+        $or: [
+          { firstName: rx },
+          { lastName: rx },
+          { email: rx },
+          { authorizationID: rx },
+          ...(digits.length >= 4 ? [{ contact: new RegExp(digits) }] : []),
+        ],
+      };
+    });
+  }
+
+  const users = await User.find(filter).select(RIDER_MATCH_FIELDS).limit(20).lean<RiderForMatch[]>();
+  const linkedHere = await RiderEligibility.find({
+    countyId: rec.countyId,
+    linkedUserId: { $in: users.map((u) => u._id) },
+  })
+    .select("linkedUserId authorizationId")
+    .lean();
+  const linkedBy = new Map(linkedHere.map((l) => [String(l.linkedUserId), l.authorizationId]));
+  return {
+    record: {
+      _id: rec._id,
+      authorizationId: rec.authorizationId,
+      firstName: rec.firstName,
+      lastName: rec.lastName,
+      dateOfBirth: rec.dateOfBirth,
+      phone: rec.phone,
+      email: rec.email,
+      linkedUserId: rec.linkedUserId ?? null,
+    },
+    candidates: users.map((u) => ({
+      _id: u._id,
+      firstName: u.firstName,
+      middleName: u.middleName,
+      lastName: u.lastName,
+      email: u.email,
+      contact: u.contact,
+      dateOfBirth: ymdOfDate(u.dateOfBirth) || null,
+      authorizationID: u.authorizationID,
+      mismatches: mismatchesOf(rec, u),
+      /** Already linked to another record of this Funding Source. */
+      linkedToAuthorizationId: linkedBy.get(String(u._id)) ?? null,
+    })),
+  };
+};
+
+/**
+ * Staff links an approved record to an existing rider after checking it.
+ * Differences are allowed only with a reason; they and the reason stay in
+ * the record history and the system log. Nothing is merged or deleted: the
+ * rider keeps the account, trips and payments, and takes this Funding Source
+ * and Authorization ID.
+ */
+const linkRider = async (id: string, userId: string, reason: string | undefined, actor: Actor) => {
+  if (!Types.ObjectId.isValid(id) || !Types.ObjectId.isValid(userId))
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Record or rider is not valid.");
+  const why = String(reason ?? "").trim().slice(0, 500);
+  if (why.length < 3)
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Give a reason for linking (how eligibility was verified).");
+  const rec = await RiderEligibility.findById(id).lean();
+  if (!rec) throw new ApiError(StatusCodes.NOT_FOUND, "Eligibility record not found.");
+  if (rec.linkedUserId) {
+    if (String(rec.linkedUserId) === userId) return { record: rec, mismatches: [] as EligibilityMismatch[] };
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      "This record is already linked to another rider. Unlink it first.",
+    );
+  }
+  const user = await User.findOne({ _id: new Types.ObjectId(userId), role: "USER" })
+    .select(RIDER_MATCH_FIELDS)
+    .lean<RiderForMatch>();
+  if (!user) throw new ApiError(StatusCodes.NOT_FOUND, "Rider not found.");
+  const other = await RiderEligibility.findOne({ countyId: rec.countyId, linkedUserId: user._id })
+    .select("authorizationId")
+    .lean();
+  if (other)
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      `This rider is already linked to Authorization ID ${other.authorizationId} of this Funding Source. Unlink that record first.`,
+    );
+
+  const mismatches = mismatchesOf(rec, user);
+  const by = actorId(actor);
+  const noted = mismatches.length
+    ? `${why} (reviewed differences: ${mismatches.map((m) => m.field).join(", ")})`
+    : why;
+  const res = await RiderEligibility.updateOne(
+    { _id: rec._id, linkedUserId: null },
+    {
+      $set: { linkedUserId: user._id, linkedAt: new Date(), updatedBy: by },
+      $push: { history: { at: new Date(), by, action: "linked", to: String(user._id), reason: noted.slice(0, 500) } },
+    },
+  );
+  if (!res.modifiedCount)
+    throw new ApiError(StatusCodes.CONFLICT, "This record was linked by someone else. Refresh and check.");
+
+  const before = { county: user.county ? String(user.county) : null, authorizationID: user.authorizationID ?? null };
+  const after = { county: String(rec.countyId), authorizationID: rec.authorizationId };
+  if (before.county !== after.county || before.authorizationID !== after.authorizationID)
+    await User.updateOne({ _id: user._id }, { $set: { county: rec.countyId, authorizationID: rec.authorizationId } });
+
+  if (actor) {
+    await SystemLogServices.createSystemLogIntoDB({
+      actor,
+      action: "UPDATE",
+      module: "riders",
+      entityType: "User",
+      entityId: String(user._id),
+      description: `Linked rider to approved passenger record ${rec.authorizationId}: ${noted}`.slice(0, 1000),
+      changes: [
+        ...collectSystemLogChanges(before, after, ["county", "authorizationID"]),
+        { field: "eligibilityRecord", before: null, after: String(rec._id) },
+      ],
+      metadata: { eligibilityId: String(rec._id), mismatches },
+    });
+  }
+  return { record: await RiderEligibility.findById(rec._id).lean(), mismatches };
+};
+
+/** Every approved record linked to a rider, for the rider profile (any status). */
+export const eligibilityForUser = async (userId: string) => {
+  if (!Types.ObjectId.isValid(userId)) return [];
+  const recs = await RiderEligibility.find({ linkedUserId: new Types.ObjectId(userId) })
+    .select("countyId authorizationId status validFrom validTo linkedAt")
+    .populate({ path: "countyId", select: "name payersId", populate: { path: "payersId", select: "name" } })
+    .lean();
+  const today = businessToday();
+  return recs
+    .filter((r) => r.countyId)
+    .map((r) => {
+      const c = r.countyId as unknown as { _id: Types.ObjectId; name?: string; payersId?: unknown };
+      return {
+        _id: r._id,
+        countyId: String(c._id),
+        fundingSource: fundingSourceLabel(c),
+        authorizationId: r.authorizationId,
+        status: effectiveStatusOf(r, today),
+        validTo: r.validTo || null,
+        linkedAt: r.linkedAt ?? null,
+      };
+    });
 };
 
 // ── Registration ────────────────────────────────────────────────────────────
@@ -612,4 +845,6 @@ export const RiderEligibilityServices = {
   history,
   importFile,
   approvedFundingSources,
+  reconcileCandidates,
+  linkRider,
 };

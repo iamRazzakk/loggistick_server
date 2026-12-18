@@ -103,21 +103,50 @@ export const getAllDriversFromDB = async (
 };
 
 // rider list
+const escapeText = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Every word must match one of name, email, phone or Authorization ID, so
+ * "Kabir Nazari" finds first + last name and "1211" finds the ID (QA-01/02
+ * Rev4: the whole text had to match one field). Phone matches on digits, so
+ * "(804) 555-0101" finds +18045550101.
+ */
+export const riderSearchFilter = (term: string) => {
+  const words = term.trim().slice(0, 100).split(/\s+/).filter(Boolean).slice(0, 5);
+  if (!words.length) return null;
+  return {
+    $and: words.map((word) => {
+      const rx = { $regex: escapeText(word), $options: "i" };
+      const digits = word.replace(/\D/g, "");
+      return {
+        $or: [
+          ...SEARCH_FIELDS.map((field) => ({ [field]: rx })),
+          { authorizationID: rx },
+          ...(digits.length >= 3 && digits !== word ? [{ contact: { $regex: digits } }] : []),
+        ],
+      };
+    }),
+  };
+};
+
 export const getAllRidersFromDB = async (
   query: Record<string, any>,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
   const base = { role: USER_ROLES.USER };
+  const safe = safeListQuery(query, STAFF_FILTER_FIELDS);
+  const { searchTerm, ...rest } = safe;
+  const search = riderSearchFilter(String(searchTerm ?? ""));
   const qb = new QueryBuilder(
-    User.find(base).select(USER_HIDDEN_FIELDS),
-    safeListQuery(query, STAFF_FILTER_FIELDS),
+    User.find(search ? { ...base, ...search } : base).select(USER_HIDDEN_FIELDS),
+    rest,
   )
     .filter()
-    .sort()
-    .search(SEARCH_FIELDS);
+    .sort();
   // Query-string filters must not replace the role (?role=SUPER_ADMIN).
   qb.modelQuery = qb.modelQuery.where(base).populate({
     path: "county",
-    select: "name programName",
+    select: "name programName payersId",
+    populate: { path: "payersId", select: "name" },
   });
   qb.paginate();
 

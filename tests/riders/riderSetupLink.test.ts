@@ -37,6 +37,7 @@ describe("staff-created rider", () => {
       lastName: "Doe",
       email: "Jane@Example.com",
       contact: "+18045551234",
+      dateOfBirth: "1960-05-06",
     });
 
     const doc = create.mock.calls[0][0];
@@ -62,7 +63,21 @@ describe("staff-created rider", () => {
       lastName: "Doe",
       email: "jane2@example.com",
       contact: "+18045551234",
+      dateOfBirth: "1960-05-06",
     });
     expect(result.credentialsEmailSent).toBe(false);
+  });
+
+  // QA-01 Rev4: no made-up date of birth (it never matched the approved list).
+  it("needs a date of birth when staff and the approved record give none", async () => {
+    await expect(
+      UserManagementServices.createUserManagement({
+        firstName: "Jane",
+        lastName: "Doe",
+        email: "jane3@example.com",
+        contact: "+18045551234",
+      }),
+    ).rejects.toThrow("Date of birth is required.");
+    expect(create).not.toHaveBeenCalled();
   });
 });

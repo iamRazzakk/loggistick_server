@@ -56,6 +56,25 @@ export const authorizationKeyOf = (id: unknown) =>
 export const nameKeyOf = (name: unknown) =>
   String(name ?? "").trim().toLowerCase().replace(/[^a-z]/g, "");
 
+/**
+ * Same phone format as rider accounts (E.164): a 10-digit US number gets +1,
+ * "1 202 555 0123" becomes +12025550123. Anything else is left as typed.
+ */
+export const normalizePhone = (value: unknown) => {
+  const raw = String(value ?? "").trim();
+  if (!raw || !/^\+?[\d\s\-().]+$/.test(raw)) return raw;
+  const digits = raw.replace(/\D/g, "");
+  if (raw.startsWith("+")) return `+${digits}`;
+  if (digits.startsWith("00")) return `+${digits.slice(2)}`;
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`;
+  return digits;
+};
+
+/** Last 10 digits: compares "+1 202-555-0123" with "2025550123". */
+export const phoneKeyOf = (value: unknown) =>
+  String(value ?? "").replace(/\D/g, "").slice(-10);
+
 /** Column index → field, from the header row (+ optional manual mapping). */
 export const mapHeaders = (
   headers: string[],
@@ -285,7 +304,7 @@ export const toParsedRows = (
       firstName,
       lastName,
       dateOfBirth: dob || "",
-      phone: str(get("phone"), 40),
+      phone: normalizePhone(str(get("phone"), 40)),
       email,
       address: str(get("address"), 300),
       status: status || "",

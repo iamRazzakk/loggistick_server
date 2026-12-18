@@ -33,7 +33,22 @@ const updateRiderCoPayExempt = catchAsync(
   },
 );
 
+const updateRider = catchAsync(async (req: Request, res: Response) => {
+  const result = await UserManagementServices.updateRider(
+    String(req.params.id),
+    req.body,
+    req.user,
+  );
+  sendResponse(res, {
+    success: true,
+    statusCode: StatusCodes.OK,
+    message: "Rider profile updated",
+    data: result,
+  });
+});
+
 export const UserManagementController = {
   createUserManagement,
+  updateRider,
   updateRiderCoPayExempt,
 };
