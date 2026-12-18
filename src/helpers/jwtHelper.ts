@@ -67,6 +67,48 @@ const verifyRefreshToken = (token: string) => {
   }) as jwt.JwtPayload;
 };
 
+/**
+ * Phase 3 MFA: short-lived token between the password step and the code step
+ * ("login") or for setting up MFA at login ("setup"). Its audience differs, so
+ * it is never accepted as an access token.
+ */
+export type MfaTokenPurpose = "login" | "setup";
+const MFA_TOKEN_TTL = "5m";
+const mfaAudience = () => `${config.jwt.audience}:mfa`;
+
+const createMfaToken = (payload: {
+  id: string;
+  role: string;
+  tokenVersion?: number;
+  purpose: MfaTokenPurpose;
+}) =>
+  jwt.sign(
+    {
+      id: payload.id,
+      role: payload.role,
+      tv: payload.tokenVersion ?? 0,
+      purpose: payload.purpose,
+      jti: crypto.randomUUID(),
+    },
+    config.jwt.secret,
+    {
+      expiresIn: MFA_TOKEN_TTL,
+      algorithm: "HS256",
+      issuer: config.jwt.issuer,
+      audience: mfaAudience(),
+    },
+  );
+
+const verifyMfaToken = (token: string, purpose: MfaTokenPurpose) => {
+  const decoded = jwt.verify(token, config.jwt.secret, {
+    algorithms: ["HS256"],
+    issuer: config.jwt.issuer,
+    audience: mfaAudience(),
+  }) as jwt.JwtPayload;
+  if (decoded.purpose !== purpose) throw new Error("Wrong MFA token purpose");
+  return decoded;
+};
+
 // Tokens issued before this change have no `tv` → treated as version 0.
 const isTokenVersionValid = (
   decoded: jwt.JwtPayload,
@@ -79,4 +121,6 @@ export const jwtHelpers = {
   createRefreshToken,
   verifyAccessToken,
   verifyRefreshToken,
+  createMfaToken,
+  verifyMfaToken,
 };

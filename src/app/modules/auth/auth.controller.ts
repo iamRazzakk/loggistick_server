@@ -6,6 +6,22 @@ import { setAuthCookies, AUTH_COOKIE_REFRESH } from "../../../util/cookie";
 import { AuthService } from "./auth.service";
 import ApiError from "../../../errors/ApiErrors";
 import validEmail from "../../../util/validEmail";
+import {
+  confirmMfaSetup,
+  disableMfa,
+  getMfaStatus,
+  renewRecoveryCodes,
+  resetUserMfa,
+  startMfaSetup,
+  verifyMfaLogin,
+} from "./auth.mfa.service";
+
+/** Session cookies only when the answer is a session (not an MFA step). */
+const setCookiesIfSession = (res: Response, result: { accessToken?: unknown; refreshToken?: unknown }) => {
+  if (typeof result.accessToken === "string" && typeof result.refreshToken === "string") {
+    setAuthCookies(res, result.accessToken, result.refreshToken);
+  }
+};
 
 const verifyEmail = catchAsync(async (req: Request, res: Response) => {
   const { ...verifyData } = req.body;
@@ -23,11 +39,16 @@ const loginUser = catchAsync(async (req: Request, res: Response) => {
   const { ...loginData } = req.body;
   const result = await AuthService.loginUserFromDB(loginData);
 
-  setAuthCookies(res, result.accessToken, result.refreshToken);
+  setCookiesIfSession(res, result as { accessToken?: unknown; refreshToken?: unknown });
+  const needsMfa = "mfaToken" in result;
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.OK,
-    message: "User login successfully",
+    message: needsMfa
+      ? "mfaRequired" in result
+        ? "Enter the code from your authenticator app"
+        : "Set up MFA to continue"
+      : "User login successfully",
     data: result,
   });
 });
@@ -143,7 +164,65 @@ const deleteUser = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// Phase 3: MFA
+// ---------------------------------------------------------------------------
+
+const mfaVerify = catchAsync(async (req: Request, res: Response) => {
+  const result = await verifyMfaLogin(req.body.mfaToken, req.body.code);
+  setCookiesIfSession(res, result);
+  sendResponse(res, { success: true, statusCode: StatusCodes.OK, message: "User login successfully", data: result });
+});
+
+const mfaStatus = catchAsync(async (req: Request, res: Response) => {
+  const data = await getMfaStatus(req.user);
+  sendResponse(res, { success: true, statusCode: StatusCodes.OK, message: "MFA status", data });
+});
+
+const mfaSetup = catchAsync(async (req: Request, res: Response) => {
+  const data = await startMfaSetup(req.user, req.body?.mfaToken);
+  sendResponse(res, {
+    success: true,
+    statusCode: StatusCodes.OK,
+    message: "Scan the code with your authenticator app",
+    data,
+  });
+});
+
+const mfaEnable = catchAsync(async (req: Request, res: Response) => {
+  const result = await confirmMfaSetup(req.user, req.body.code, req.body?.mfaToken);
+  setCookiesIfSession(res, result);
+  sendResponse(res, {
+    success: true,
+    statusCode: StatusCodes.OK,
+    message: "MFA is on. Keep your recovery codes somewhere safe.",
+    data: result,
+  });
+});
+
+const mfaDisable = catchAsync(async (req: Request, res: Response) => {
+  const data = await disableMfa(req.user, req.body.code);
+  sendResponse(res, { success: true, statusCode: StatusCodes.OK, message: "MFA is off", data });
+});
+
+const mfaRecoveryCodes = catchAsync(async (req: Request, res: Response) => {
+  const data = await renewRecoveryCodes(req.user, req.body.code);
+  sendResponse(res, { success: true, statusCode: StatusCodes.OK, message: "New recovery codes", data });
+});
+
+const mfaReset = catchAsync(async (req: Request, res: Response) => {
+  const data = await resetUserMfa(req.user, String(req.params.userId));
+  sendResponse(res, { success: true, statusCode: StatusCodes.OK, message: "MFA reset", data });
+});
+
 export const AuthController = {
+  mfaVerify,
+  mfaStatus,
+  mfaSetup,
+  mfaEnable,
+  mfaDisable,
+  mfaRecoveryCodes,
+  mfaReset,
   verifyEmail,
   loginUser,
   socialLogin,

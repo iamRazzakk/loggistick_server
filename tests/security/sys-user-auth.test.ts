@@ -11,6 +11,13 @@ process.env.JWT_REFRESH_EXPIRES_IN = "7d";
 
 // ---------- in-memory fakes ----------
 const redis = new Map<string, string>();
+// Phase 3 invite audit rows (covered in tests/security/inviteAudit.test.ts).
+jest.mock("../../src/app/modules/user/user.inviteLog", () => ({
+  ...jest.requireActual("../../src/app/modules/user/user.inviteLog"),
+  recordInviteQueued: jest.fn(async () => ({ _id: "invite-log-1", updateOne: jest.fn(async () => ({})) })),
+  markInvitesAccepted: jest.fn(async () => ({})),
+  markInvitesRevoked: jest.fn(async () => 0),
+}));
 jest.mock("../../src/redis/redis.service", () => ({
   redisService: {
     post: async ({ key, value }: any) => void redis.set(key, String(value)),

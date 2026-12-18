@@ -112,7 +112,7 @@ const createUserManagement = async (input: CreateRiderInput, actor?: JwtPayload)
   // turn a successful creation into an error response.
   let credentialsEmailSent = true;
   try {
-    await sendAccountSetupLink(result, "rider");
+    await sendAccountSetupLink(result, "rider", { sentBy: actor ?? null, roleLabel: "Rider" });
   } catch (error) {
     credentialsEmailSent = false;
     errorLogger.error("Failed to queue rider set-password email", error);

@@ -118,6 +118,25 @@ const userSchema = new Schema<IUser, UserModal>(
       ),
       required: false,
     },
+    // Phase 3: dashboard MFA (authenticator app). Secrets are encrypted
+    // (helpers/totp.ts); recovery codes are SHA-256. Never sent to clients.
+    mfa: {
+      type: new Schema(
+        {
+          enabled: { type: Boolean, default: false },
+          enabledAt: { type: Date },
+          secret: { type: String, select: false },
+          pendingSecret: { type: String, select: false },
+          recoveryCodes: { type: [String], select: false, default: undefined },
+          lastUsedStep: { type: Number, select: false },
+        },
+        { _id: false },
+      ),
+      required: false,
+    },
+    // When the person last set their own password (reset link, invite or
+    // change). Lets scripts tell an emailed password from a chosen one.
+    passwordChangedAt: { type: Date },
     // QA-18: roles held besides `role`. Today only DISPATCHER: a rider or
     // driver who also works on the dashboard, with the same email.
     extraRoles: {
@@ -263,7 +282,19 @@ const userSchema = new Schema<IUser, UserModal>(
   {
     timestamps: true,
     versionKey: false,
-    toJSON: { virtuals: true },
+    toJSON: {
+      virtuals: true,
+      // Never send MFA secrets or recovery-code hashes, even when selected.
+      transform: (_doc, ret: Record<string, any>) => {
+        if (ret.mfa) {
+          delete ret.mfa.secret;
+          delete ret.mfa.pendingSecret;
+          delete ret.mfa.recoveryCodes;
+          delete ret.mfa.lastUsedStep;
+        }
+        return ret;
+      },
+    },
     toObject: { virtuals: true },
   },
 );

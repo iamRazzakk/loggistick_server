@@ -20,7 +20,7 @@ import { USER_HIDDEN_FIELDS, isObjectIdString } from "./user.query";
 import { notifyStaff } from "../../../helpers/notificationsHelper";
 import { errorLogger } from "../../../shared/logger";
 
-export const createDriverAsAdminIntoDB = async (payload: IUser) => {
+export const createDriverAsAdminIntoDB = async (payload: IUser, actor?: JwtPayload) => {
   // role is always DRIVER here — never taken from the body. QA-19: a password
   // in the body is ignored; the driver sets their own from the emailed link.
   const result = await User.create({
@@ -35,7 +35,7 @@ export const createDriverAsAdminIntoDB = async (payload: IUser) => {
   if (!result) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to create driver");
   }
-  await sendAccountSetupLink(result, "driver");
+  await sendAccountSetupLink(result, "driver", { sentBy: actor ?? null, roleLabel: "Driver" });
   const driver = result.toObject();
   delete (driver as Partial<IUser>).password;
   return driver;

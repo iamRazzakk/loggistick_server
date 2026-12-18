@@ -41,6 +41,14 @@ import { Role } from "../role";
 import { SystemLogServices } from "../systemLog";
 import QueryBuilder from "../../builder/queryBuilder";
 import { DISPATCHER_HIDDEN_FIELDS, safeListQuery } from "./user.query";
+import { ResetToken } from "../resetToken";
+import {
+  INVITE_STATUSES,
+  InviteLog,
+  OPEN_INVITE_STATUSES,
+  displayInviteStatus,
+  markInvitesRevoked,
+} from "./user.inviteLog";
 
 const normalizeAllowedRoutes = (routes: string[] | undefined): string[] => {
   if (!routes) {
@@ -141,6 +149,25 @@ const describeDataScope = (setting?: IDataScopeSetting | null) =>
         fundingSources: (setting.countyIds ?? []).map(String),
         privatePay: Boolean(setting.includePrivatePay),
       };
+
+/** Invite audit text: "All data" or the organization / Funding Source names. */
+export const dataScopeLabel = async (setting?: IDataScopeSetting | null): Promise<string> => {
+  if (!setting || setting.all !== false) return "All data";
+  const [payers, counties] = await Promise.all([
+    setting.payerIds?.length
+      ? Payers.find({ _id: { $in: setting.payerIds } }).select("name").lean<{ name?: string }[]>()
+      : [],
+    setting.countyIds?.length
+      ? County.find({ _id: { $in: setting.countyIds } }).select("name").lean<{ name?: string }[]>()
+      : [],
+  ]);
+  const parts = [
+    payers.length ? `Organizations: ${payers.map((p) => p.name).join(", ")}` : "",
+    counties.length ? `Funding Sources: ${counties.map((c) => c.name).join(", ")}` : "",
+    setting.includePrivatePay ? "Private pay" : "",
+  ].filter(Boolean);
+  return parts.join("; ") || "No data";
+};
 
 // A dispatcher can only hand out pages they have themselves.
 const assertScopeWithinActor = (actor: JwtPayload, routes: string[]) =>
@@ -323,7 +350,11 @@ export const createDispatcherAsAdminIntoDB = async (
       { field: "dataScope", before: null, after: describeDataScope(dataScope) },
     ],
   });
-  await sendAccountSetupLink(result, "dashboard");
+  await sendAccountSetupLink(result, "dashboard", {
+    sentBy: actor,
+    roleLabel: role?.name ?? result.middleName ?? "Dispatcher",
+    dataScopeLabel: await dataScopeLabel(dataScope),
+  });
 
   return publicDispatcher(result);
 };
@@ -334,7 +365,7 @@ export const resendDispatcherInviteIntoDB = async (dispatcherId: string, actor: 
     $and: [{ _id: dispatcherId }, await staffVisibilityFilter(actor)],
     ...holdsRoleFilter(USER_ROLES.DISPATCHER),
   })
-    .select("email firstName lastName middleName isBanned")
+    .select("email firstName lastName middleName isBanned dataScope")
     .lean();
   if (!dispatcher) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Dispatcher doesn't exist!");
@@ -342,7 +373,10 @@ export const resendDispatcherInviteIntoDB = async (dispatcherId: string, actor: 
   if (dispatcher.isBanned) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "This account is suspended.");
   }
-  await sendAccountSetupLink(dispatcher as SetupLinkTarget, "dashboard");
+  await sendAccountSetupLink(dispatcher as SetupLinkTarget, "dashboard", {
+    sentBy: actor,
+    dataScopeLabel: await dataScopeLabel(dispatcher.dataScope as IDataScopeSetting | undefined),
+  });
   await SystemLogServices.createSystemLogIntoDB({
     actor,
     action: "UPDATE",
@@ -354,6 +388,89 @@ export const resendDispatcherInviteIntoDB = async (dispatcherId: string, actor: 
     changes: [{ field: "invitation", before: null, after: "sent again" }],
   });
   return { email: dispatcher.email, expiresInHours: INVITE_TTL_HOURS };
+};
+
+/**
+ * Phase 3: take an invitation back. The set-password link stops working at
+ * once; the account stays (send a new invite later, or remove its access).
+ */
+export const revokeDispatcherInviteIntoDB = async (dispatcherId: string, actor: JwtPayload) => {
+  const dispatcher = await User.findOne({
+    $and: [{ _id: dispatcherId }, await staffVisibilityFilter(actor)],
+    ...holdsRoleFilter(USER_ROLES.DISPATCHER),
+  })
+    .select("email")
+    .lean();
+  if (!dispatcher) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Dispatcher doesn't exist!");
+  }
+  const open = await InviteLog.countDocuments({
+    user: dispatcher._id,
+    status: { $in: OPEN_INVITE_STATUSES },
+    expiresAt: { $gt: new Date() },
+  });
+  if (!open) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "This user has no open invitation.");
+  }
+  await ResetToken.deleteMany({ user: dispatcher._id });
+  const revoked = await markInvitesRevoked(dispatcher._id, actor);
+  await SystemLogServices.createSystemLogIntoDB({
+    actor,
+    action: "UPDATE",
+    module: "users",
+    entityType: "User",
+    entityId: String(dispatcher._id),
+    description: `Invitation to ${dispatcher.email} revoked`,
+    changes: [{ field: "invitation", before: "open", after: "revoked" }],
+  });
+  return { email: dispatcher.email, revoked };
+};
+
+/**
+ * Phase 3 invite audit: newest first. Query: userId, status (incl. "expired"),
+ * kind, page, limit (≤ 100). Staff limited to some data see invitations of the
+ * staff they can see, and the ones they sent.
+ */
+export const getInviteLogsFromDB = async (query: Record<string, unknown>, actor: JwtPayload) => {
+  const page = Math.max(1, Math.floor(Number(query.page)) || 1);
+  const limit = Math.min(100, Math.max(1, Math.floor(Number(query.limit)) || 20));
+  const and: Record<string, unknown>[] = [];
+
+  if (typeof query.userId === "string" && Types.ObjectId.isValid(query.userId)) {
+    and.push({ user: new Types.ObjectId(query.userId) });
+  }
+  if (typeof query.kind === "string" && ["dashboard", "rider", "driver"].includes(query.kind)) {
+    and.push({ kind: query.kind });
+  }
+  const status = typeof query.status === "string" ? query.status : "";
+  if (status === "expired") {
+    and.push({ status: { $in: OPEN_INVITE_STATUSES }, expiresAt: { $lte: new Date() } });
+  } else if ((INVITE_STATUSES as readonly string[]).includes(status)) {
+    and.push({ status });
+    if (OPEN_INVITE_STATUSES.includes(status as never)) and.push({ expiresAt: { $gt: new Date() } });
+  }
+
+  const visible = await staffVisibilityFilter(actor);
+  if (Object.keys(visible).length) {
+    const staffIds = await User.distinct("_id", { $and: [visible, holdsRoleFilter(USER_ROLES.DISPATCHER)] });
+    and.push({ $or: [{ user: { $in: staffIds }, kind: "dashboard" }, { sentBy: new Types.ObjectId(String(actor.id)) }] });
+  }
+
+  const filter = and.length ? { $and: and } : {};
+  const [rows, total] = await Promise.all([
+    InviteLog.find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .select("-emailJobId")
+      .lean(),
+    InviteLog.countDocuments(filter),
+  ]);
+  const now = new Date();
+  return {
+    meta: { page, limit, total, totalPage: Math.max(1, Math.ceil(total / limit)) },
+    data: rows.map((row) => ({ ...row, status: displayInviteStatus(row, now) })),
+  };
 };
 
 /** Old endpoint: set a page list (clears any role). */

@@ -55,6 +55,15 @@ export type IUser = {
   verified: boolean;
   authProvider?: AUTH_PROVIDERS;
   tokenVersion?: number;
+  mfa?: {
+    enabled?: boolean;
+    enabledAt?: Date;
+    secret?: string;
+    pendingSecret?: string;
+    recoveryCodes?: string[];
+    lastUsedStep?: number;
+  };
+  passwordChangedAt?: Date;
   /** Firebase UID for social accounts. */
   socialId?: string;
   isBanned: boolean;

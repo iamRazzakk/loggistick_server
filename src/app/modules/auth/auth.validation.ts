@@ -21,6 +21,23 @@ const createLoginZodSchema = z.object({
   }),
 });
 
+// Phase 3 MFA. A code is 6 digits from the app, or a recovery code.
+const mfaCode = z.string({ required_error: "Code is required" }).trim().min(6).max(32);
+const mfaToken = z.string().min(1).max(2000);
+
+const mfaVerifyZodSchema = z.object({
+  body: z.object({ mfaToken, code: mfaCode }),
+});
+const mfaSetupZodSchema = z.object({
+  body: z.object({ mfaToken: mfaToken.optional() }),
+});
+const mfaEnableZodSchema = z.object({
+  body: z.object({ mfaToken: mfaToken.optional(), code: mfaCode }),
+});
+const mfaCodeZodSchema = z.object({
+  body: z.object({ code: mfaCode }),
+});
+
 const createSocialLoginZodSchema = z.object({
   body: z.object({
     // Firebase ID token from the app (FirebaseAuth.currentUser.getIdToken())
@@ -89,6 +106,10 @@ const createChangePasswordZodSchema = z.object({
 });
 
 export const AuthValidation = {
+  mfaVerifyZodSchema,
+  mfaSetupZodSchema,
+  mfaEnableZodSchema,
+  mfaCodeZodSchema,
   createVerifyEmailZodSchema,
   createForgetPasswordZodSchema,
   createLoginZodSchema,

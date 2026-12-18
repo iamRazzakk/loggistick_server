@@ -21,6 +21,7 @@ import {
 } from "../../../helpers/dispatcherRouteCache";
 import { pagesOfPermissions } from "../../../util/permissionRouteList";
 import { getFirebaseAuth } from "../../../firebase";
+import { mfaChallengeFor } from "./auth.mfa.service";
 
 /**
  * Drivers may sign in once approved, or while the admin has asked them for
@@ -105,6 +106,19 @@ export const loginUserFromDB = async (payload: ILoginData) => {
   // "test_fcm_token" placeholder is never saved.
   await assignFcmToken(user._id, fcmToken);
 
+  // Phase 3: Super Admins and dispatchers with MFA give a code first (or set
+  // MFA up when it is required). No session tokens until then.
+  const challenge = mfaChallengeFor(user, sessionRole);
+  if (challenge) return challenge;
+
+  return issueSession(user, sessionRole);
+};
+
+/** Access + refresh token (and dashboard permissions) for a signed-in user. */
+export const issueSession = async (
+  user: { _id: { toString(): string }; tokenVersion?: number; role?: string; extraRoles?: string[] },
+  sessionRole: string,
+) => {
   // QA-17: a role's permissions, or the old page list.
   let staffAccess: { permissions: string[]; accessScope: string[] } | null = null;
   if (sessionRole === USER_ROLES.DISPATCHER) {
@@ -129,7 +143,7 @@ export const loginUserFromDB = async (payload: ILoginData) => {
   return {
     role: sessionRole,
     // Every role this email holds (QA-18), e.g. ["DRIVER", "DISPATCHER"].
-    roles: rolesOf(user),
+    roles: rolesOf(user as Parameters<typeof rolesOf>[0]),
     accessToken,
     refreshToken,
     ...(staffAccess ?? {}),

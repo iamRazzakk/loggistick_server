@@ -8,7 +8,7 @@ import { emailHelper } from "../../../helpers/emailHelper";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { IAuthResetPassword, IChangePassword } from "../../../types/auth";
 import { ResetToken } from "../resetToken";
-import { User } from "../user";
+import { User, markInvitesAccepted } from "../user";
 import { hashResetToken, newOtp, readResetToken, saveOtp } from "./auth.otp";
 
 //forget password
@@ -83,6 +83,7 @@ export const resetPasswordToDB = async (
     authentication: {
       isResetPassword: false,
     },
+    passwordChangedAt: new Date(),
     // log out every existing session
     $inc: { tokenVersion: 1 },
   };
@@ -90,6 +91,8 @@ export const resetPasswordToDB = async (
   await User.findOneAndUpdate({ _id: isExistToken.user }, updateData, {
     new: true,
   });
+  // Phase 3: an open invitation link of this account was used.
+  await markInvitesAccepted(isExistToken.user);
 };
 
 export const changePasswordToDB = async (
@@ -140,6 +143,7 @@ export const changePasswordToDB = async (
 
   const updateData = {
     password: hashPassword,
+    passwordChangedAt: new Date(),
     // log out every other session; the client must login again
     $inc: { tokenVersion: 1 },
   };

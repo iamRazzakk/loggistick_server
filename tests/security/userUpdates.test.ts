@@ -14,6 +14,13 @@ const findOne = jest.fn((_q: any) => ({
 const findByIdAndUpdate = jest.fn((_id: any, upd: any) => ({
   select: async () => ({ _id: _id, ...existingAccount, ...upd, extraRoles: ["DISPATCHER"] }),
 }));
+// Phase 3 invite audit rows (covered in tests/security/inviteAudit.test.ts).
+jest.mock("../../src/app/modules/user/user.inviteLog", () => ({
+  ...jest.requireActual("../../src/app/modules/user/user.inviteLog"),
+  recordInviteQueued: jest.fn(async () => ({ _id: "invite-log-1", updateOne: jest.fn(async () => ({})) })),
+  markInvitesAccepted: jest.fn(async () => ({})),
+  markInvitesRevoked: jest.fn(async () => 0),
+}));
 jest.mock("../../src/app/modules/user/user.model", () => ({
   User: {
     findOne: (q: any) => findOne(q),
