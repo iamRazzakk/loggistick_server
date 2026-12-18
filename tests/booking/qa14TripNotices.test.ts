@@ -186,6 +186,31 @@ describe("updated", () => {
     expect(events()).toContain("trip.approved");
   });
 
+  // QA 2026-12-18: the dashboard cancels with { isApproved: "rejected",
+  // bookingStatus: "cancelled" }, which also sent "Trip rejected".
+  it("staff cancel of an approved trip sends the cancel notice only", async () => {
+    await noticeTripUpdated({
+      before: trip({ isApproved: "approved", bookingStatus: "confirmed" }),
+      after: trip({ isApproved: "rejected", bookingStatus: "cancelled" }),
+      actor: staff,
+      payload: { cancellationReason: "Weather" },
+    });
+    expect(events()).toContain("trip.cancelled_by_staff");
+    expect(events()).not.toContain("trip.rejected");
+  });
+
+  it("declining a pending trip sends the rejection only", async () => {
+    await noticeTripUpdated({
+      before: trip({ isApproved: "pending", bookingStatus: "pending" }),
+      after: trip({ isApproved: "rejected", bookingStatus: "cancelled" }),
+      actor: staff,
+      payload: { cancellationReason: "Not eligible" },
+    });
+    expect(events()).toContain("trip.rejected");
+    expect(events()).not.toContain("trip.cancelled_by_staff");
+    expect(events()).not.toContain("trip.cancelled_by_rider");
+  });
+
   it("rider cancel keeps the rider; staff cancel excludes staff", async () => {
     await noticeTripUpdated({ before: trip(), after: trip({ bookingStatus: "cancelled" }), actor: rider });
     expect(callOf("trip.cancelled_by_rider")).toMatchObject({ excludeUserIds: [] });

@@ -130,7 +130,9 @@ export const describeUpdate = (
   if (str(before.isApproved) !== str(after.isApproved)) {
     if (after.isApproved === "approved")
       return { action: "approved", summary: "Trip approved (Ready to Assign)" };
-    if (after.isApproved === "rejected")
+    // Only a pending trip is rejected; an approved one is being cancelled
+    // (the status check below names it).
+    if (after.isApproved === "rejected" && before.isApproved === "pending")
       return { action: "rejected", summary: "Trip rejected" };
   }
   const driverBefore = str(before.driverId);

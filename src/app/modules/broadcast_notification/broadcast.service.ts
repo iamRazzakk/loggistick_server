@@ -11,7 +11,8 @@ import { User, deviceTokensOf, removeInvalidFcmTokens } from "../user";
 import { Notification } from "../notification";
 import { BroadcastAudience, BroadcastChannel } from "./broadcast.interface";
 import { Types } from "mongoose";
-import { notify } from "../notify";
+import { effectiveEvent, getNotifySettings, notify, renderTemplate } from "../notify";
+import { smsText } from "../../../services/sms.service";
 import { logger } from "../../../shared/logger";
 import { BroadcastNotification } from "./broadcast.model";
 import { JwtPayload } from "jsonwebtoken";
@@ -278,7 +279,11 @@ const previewBroadcast = async (payload: SendBroadcastPayload) => {
   }
   const title = payload.title.trim();
   const body = payload.description.trim();
-  return { recipients, byRole, sample: { title, body, sms: body } };
+  // The text message exactly as notify("announcement") sends it: the
+  // announcement template body (admin-editable), no title, with the prefix.
+  const template = effectiveEvent("announcement", await getNotifySettings())?.templates.user;
+  const smsBody = template ? renderTemplate(template.body, { name: title, details: body }) : body;
+  return { recipients, byRole, sample: { title, body, sms: smsText(smsBody), smsIncludesTitle: false } };
 };
 
 const markBroadcastFailed = async (notificationId: string) => {

@@ -74,8 +74,11 @@ export const fundingSourceLabel = (county: {
   name?: string;
   payersId?: unknown;
 }) => {
+  // The Funding Source's own name, as the dashboard lists it. The linked
+  // payer is a billing record (several Funding Sources can share one, e.g. a
+  // demo payer), so its name is only a fallback (QA 2026-12-18).
   const payer = county.payersId as { name?: string } | null | undefined;
-  return (payer && typeof payer === "object" && payer.name) || county.name || "this Funding Source";
+  return county.name?.trim() || (payer && typeof payer === "object" && payer.name) || "this Funding Source";
 };
 
 // ── QA-14 notices ───────────────────────────────────────────────────────────

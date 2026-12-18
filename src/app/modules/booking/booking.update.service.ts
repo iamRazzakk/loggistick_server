@@ -51,6 +51,7 @@ import {
 } from "./booking.tripSequence";
 import { WILL_CALL } from "./booking.roundTrip";
 import { clockToMinutes } from "../appApi";
+import { businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTime";
 import { noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
 
 
@@ -634,7 +635,7 @@ export const updateBookingInDB = async (
       .countyId;
     if (countyId) {
       const county = await County.findById(countyId)
-        .select("cancellationNoShow")
+        .select("cancellationNoShow timezone")
         .lean();
       const fees = county?.cancellationNoShow;
       if (fees) {
@@ -647,11 +648,20 @@ export const updateBookingInDB = async (
           }
         } else {
           const windowHrs = fees.freeCancellationWindowHours ?? 2;
-          const pickupMs = Date.parse(
-            `${existing.serviceDate}T${existing.pickupTime || "00:00"}`,
-          );
+          // PREVIOUS IMPLEMENTATION: Date.parse(`${serviceDate}T${pickupTime}`)
+          // was NaN for stored "10:30 AM" times (and server-zone for "HH:mm"),
+          // so every cancel counted as late and got the late-cancel fee.
+          const pickupMinutes = clockToMinutes(existing.pickupTime || "00:00");
+          const pickupMs =
+            pickupMinutes == null
+              ? null
+              : businessDateTimeToInstant(
+                  String(existing.serviceDate ?? ""),
+                  pickupMinutes,
+                  timeZoneOf(county),
+                );
           const hoursBefore =
-            Number.isFinite(pickupMs) && !Number.isNaN(pickupMs)
+            pickupMs != null && Number.isFinite(pickupMs)
               ? (pickupMs - Date.now()) / (1000 * 60 * 60)
               : null;
           const freeCancel = hoursBefore != null && hoursBefore >= windowHrs;
@@ -675,7 +685,13 @@ export const updateBookingInDB = async (
       passengerCopay,
       outcome,
     );
-    if (passengerCopay > 0 && existing.paymentStatus === "paid") {
+    // Stay "paid" only if the rider already paid at least this much; a $0
+    // trip is "paid" with nothing collected, so a new fee is still owed.
+    if (
+      adjusted.passengerCoPay > 0 &&
+      existing.paymentStatus === "paid" &&
+      (existing.passengerCoPay ?? 0) >= adjusted.passengerCoPay
+    ) {
       adjusted.paymentStatus = "paid";
     }
     Object.assign(payload, adjusted);
@@ -804,7 +820,7 @@ export const updateBookingInDB = async (
     ? "no-show"
     : approvalChanged && booking.isApproved === "approved"
       ? "approved"
-      : approvalChanged && booking.isApproved === "rejected"
+      : approvalChanged && booking.isApproved === "rejected" && existing.isApproved === "pending"
         ? "rejected"
         : booking.bookingStatus === "confirmed" && !isDriverArrival
           ? "approved"

@@ -55,6 +55,7 @@ jest.mock("../src/app/modules/notify", () => {
     NotificationDelivery: lazy("notify.model", "NotificationDelivery"),
     NotifySettings: lazy("notify.model", "NotifySettings"),
     pickupInstant: lazy("notify.scheduler", "pickupInstant"),
+    effectiveEvent: lazy("notify.settings", "effectiveEvent"),
     describeTripChanges: lazy("notify.changes", "describeTripChanges"),
   });
 });

@@ -34,6 +34,26 @@ const defaults = (): INotifySettings => ({
   testMode: { enabled: false, emails: [], phones: [] },
 });
 
+/**
+ * Event keys contain dots ("trip.pending_review"), so `$set` on
+ * `events.<key>` stores them nested: { trip: { pending_review: {...} } }.
+ * Turn that back into { "trip.pending_review": {...} }. A path is an event
+ * when the catalog knows it; anything else is walked deeper or dropped.
+ */
+export const flattenEventOverrides = (raw: unknown, prefix = ""): Record<string, EventOverride> => {
+  const out: Record<string, EventOverride> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const path = prefix ? `${prefix}.${k}` : k;
+    if (NOTIFY_EVENTS[path]) {
+      if (v && typeof v === "object") out[path] = v as EventOverride;
+    } else {
+      Object.assign(out, flattenEventOverrides(v, path));
+    }
+  }
+  return out;
+};
+
 export const invalidateNotifySettings = () => {
   cache = null;
 };
@@ -48,7 +68,7 @@ export const getNotifySettings = async (): Promise<INotifySettings> => {
       ? {
           ...base,
           ...doc,
-          events: doc.events ?? {},
+          events: flattenEventOverrides(doc.events),
           timing: { ...base.timing, ...(doc.timing ?? {}) },
           routing: { ...base.routing, ...(doc.routing ?? {}) },
           testMode: { ...base.testMode, ...(doc.testMode ?? {}) },

@@ -10,7 +10,7 @@ export type { NotifyContext, NotifyResult } from "./notify.service";
 export { NOTIFY_EVENTS, NOTIFY_EVENT_KEYS, renderTemplate } from "./notify.catalog";
 export type { Audience, Channel, EventDef } from "./notify.catalog";
 export { NotificationDelivery, NotifySettings } from "./notify.model";
-export { getNotifySettings, invalidateNotifySettings } from "./notify.settings";
+export { effectiveEvent, getNotifySettings, invalidateNotifySettings } from "./notify.settings";
 export {
   NOTIFY_SCHEDULE_QUEUE,
   scheduleTripTimers,

@@ -1008,8 +1008,8 @@ export const NOT_APPLICABLE: Record<string, string> = {
   "N-66": "Covered by N-68 (payment declined).",
   "N-75": "No county / agency invoicing in the product.",
   "N-89": "No vehicle inspection workflow.",
-  "N-70": "Decision pending: cancellation fees are calculated into the fare but not charged automatically (billed offline).",
-  "N-71": "Decision pending: no-show fees are calculated into the fare but not charged automatically (billed offline).",
+  "N-70": "Cancellation fee actually charged. Decision pending: late-cancellation fees are calculated into the fare but not charged automatically (billed offline).",
+  "N-71": "No-show fee actually charged. Decision pending: no-show fees are calculated into the fare but not charged automatically (billed offline).",
 };
 
 /** Replaces {{var}}; unknown / empty values become "" and spaces are tidied. */

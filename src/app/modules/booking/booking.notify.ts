@@ -264,6 +264,16 @@ export const noticeWillCallRequested = (leg: unknown, actor: Actor, requestedAt:
  * steps, completed, Will Call, date/time/address changes, driver changes,
  * GPS review flags, rule override, and the trip timers.
  */
+/**
+ * A trip is rejected (declined) only when it was still pending approval.
+ * Setting isApproved "rejected" on an approved trip is how the dashboard
+ * cancels it, so that is a cancellation.
+ */
+export const isRejection = (
+  before: { isApproved?: unknown } | null | undefined,
+  after: { isApproved?: unknown } | null | undefined,
+) => after?.isApproved === "rejected" && before?.isApproved === "pending";
+
 export const noticeTripUpdated = (params: {
   before: unknown;
   after: unknown;
@@ -289,18 +299,24 @@ export const noticeTripUpdated = (params: {
         .map(text)
         .find(Boolean) ?? "";
 
+    // The dashboard sends { isApproved: "rejected", bookingStatus: "cancelled" }
+    // for both a decline and a cancel. It is a rejection (N-18) only when the
+    // trip was still waiting for approval; an approved trip being closed is a
+    // cancellation (N-23/N-24), never both.
+    const rejection = isRejection(before, after);
+
     // N-17 / N-18
     if (after.isApproved !== before.isApproved) {
       if (after.isApproved === "approved") {
         await notify("trip.approved", { booking: after, actorId });
-      } else if (after.isApproved === "rejected") {
+      } else if (rejection) {
         await notify("trip.rejected", { booking: after, actorId, vars: { reason } });
       }
     }
 
     const statusNow = (s: string) => after.bookingStatus === s && before.bookingStatus !== s;
     // N-23 / N-24 / N-63: the rider who cancels gets the confirmation.
-    if (statusNow("cancelled")) {
+    if (statusNow("cancelled") && !rejection) {
       if (actor?.role === USER_ROLES.USER) {
         await notify("trip.cancelled_by_rider", { booking: after, excludeUserIds: [] });
       } else {
