@@ -58,23 +58,29 @@ export const invalidateNotifySettings = () => {
   cache = null;
 };
 
+/** A stored settings document (or none) with defaults filled in and event keys flattened. */
+export const withSettingsDefaults = (doc: Partial<INotifySettings> | null | undefined): INotifySettings => {
+  const base = defaults();
+  return doc
+    ? {
+        ...base,
+        ...doc,
+        events: flattenEventOverrides(doc.events),
+        timing: { ...base.timing, ...(doc.timing ?? {}) },
+        routing: { ...base.routing, ...(doc.routing ?? {}) },
+        testMode: { ...base.testMode, ...(doc.testMode ?? {}) },
+        willCallLimits: doc.willCallLimits ?? [],
+      }
+    : base;
+};
+
 /** Saved settings with defaults filled in (cached 30 s). Never throws. */
 export const getNotifySettings = async (): Promise<INotifySettings> => {
   if (cache && Date.now() - cache.at < CACHE_MS) return cache.value;
   const base = defaults();
   try {
     const doc = await NotifySettings.findOne({ key: "default" }).lean<INotifySettings>();
-    const value: INotifySettings = doc
-      ? {
-          ...base,
-          ...doc,
-          events: flattenEventOverrides(doc.events),
-          timing: { ...base.timing, ...(doc.timing ?? {}) },
-          routing: { ...base.routing, ...(doc.routing ?? {}) },
-          testMode: { ...base.testMode, ...(doc.testMode ?? {}) },
-          willCallLimits: doc.willCallLimits ?? [],
-        }
-      : base;
+    const value = withSettingsDefaults(doc);
     cache = { at: Date.now(), value };
     return value;
   } catch {
@@ -152,7 +158,13 @@ export const sanitizeSettingsUpdate = (input: Record<string, any>) => {
           };
         }
       }
-      update[`events.${key}`] = o;
+      // Field by field, so a save only changes what was sent: a page opened
+      // earlier can't put back old values of fields it didn't touch.
+      const base = `events.${key}`;
+      if (o.enabled !== undefined) update[`${base}.enabled`] = o.enabled;
+      if (o.urgency !== undefined) update[`${base}.urgency`] = o.urgency;
+      for (const [audience, list] of Object.entries(o.channels ?? {})) update[`${base}.channels.${audience}`] = list;
+      for (const [who, t] of Object.entries(o.templates ?? {})) update[`${base}.templates.${who}`] = t;
     }
   }
   if (input.timing && typeof input.timing === "object") {
@@ -186,13 +198,22 @@ export const sanitizeSettingsUpdate = (input: Record<string, any>) => {
 export const updateNotifySettings = async (input: Record<string, any>, actorId?: unknown) => {
   const update = sanitizeSettingsUpdate(input);
   if (actorId && Types.ObjectId.isValid(String(actorId))) update.updatedBy = new Types.ObjectId(String(actorId));
-  const doc = await NotifySettings.findOneAndUpdate(
+  // The document as it was just before this write (atomic), so the audit log
+  // can show before -> after values. Only `key` is set on insert; schema
+  // defaults fill the rest of a brand-new document.
+  const previous = await NotifySettings.findOneAndUpdate(
     { key: "default" },
     { $set: update, $setOnInsert: { key: "default" } },
-    { upsert: true, returnDocument: "after" },
-  ).lean();
+    { upsert: true, returnDocument: "before" },
+  ).lean<INotifySettings>();
+  const doc = await NotifySettings.findOne({ key: "default" }).lean<INotifySettings>();
   invalidateNotifySettings();
-  return { doc, changedKeys: Object.keys(update).filter((k) => k !== "updatedBy") };
+  return {
+    doc,
+    before: withSettingsDefaults(previous),
+    after: withSettingsDefaults(doc),
+    changedKeys: Object.keys(update).filter((k) => k !== "updatedBy"),
+  };
 };
 
 /** N-61: the Will Call limit for a Funding Source (or the default). */

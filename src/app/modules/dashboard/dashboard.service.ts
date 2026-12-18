@@ -1,7 +1,7 @@
 import { endOfMonth, format } from "date-fns";
 import { USER_ROLES } from "../../../enums/user";
 import QueryBuilder from "../../builder/queryBuilder";
-import { Booking } from "../booking";
+import { Booking, pendingReviewFilter } from "../booking";
 import { User } from "../user";
 import { DASHBOARD_SEARCHABLE_FIELDS } from "./dashboard.constants";
 import { Vehicle } from "../vehicle";
@@ -33,7 +33,8 @@ const dashboardOverviewFromDB = async (user?: JwtPayload) => {
       Booking.countDocuments(
         scoped({ serviceDate: today, bookingStatus: "completed" }, scope),
       ),
-      Booking.countDocuments(scoped({ bookingStatus: "pending" }, scope)),
+      // Same Pending Review rule as the Bookings queue, so the counts agree.
+      Booking.countDocuments(scoped(pendingReviewFilter(), scope)),
     ]);
 
   const successRate =
@@ -104,7 +105,7 @@ const pendingTripsFromDB = async (query: Record<string, any>, user?: JwtPayload)
   const [result] = await Booking.aggregate([
     {
       $match: {
-        bookingStatus: "pending",
+        ...pendingReviewFilter(),
         $or: [{ userId: { $ne: null } }, { driverId: { $ne: null } }],
         ...fundingSourceFilter(await getDataScope(user)),
       },
@@ -267,7 +268,7 @@ const getRiderAndUserTripHistoryFromDB = async (
 // get recent 5 pending bookings
 const getRecent5PendingBookingsFromDB = async (user?: JwtPayload) => {
   const bookings = await Booking.find(
-    scoped({ bookingStatus: "pending" }, await getDataScope(user)),
+    scoped(pendingReviewFilter(), await getDataScope(user)),
   )
     .sort({ createdAt: -1 })
     .limit(5);

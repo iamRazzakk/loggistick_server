@@ -44,6 +44,23 @@ const previewBroadcast = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+/** QA-14 retest: per-audience recipient counts for the dialog's cards. */
+const getAudienceCounts = catchAsync(async (req: Request, res: Response) => {
+  const { countyIds, channels } = req.body;
+  const result = await BroadcastNotificationService.getAudienceCounts({
+    countyIds,
+    channels,
+    sentBy: req.user.id,
+  });
+
+  sendResponse(res, {
+    success: true,
+    statusCode: StatusCodes.OK,
+    message: "Audience counts",
+    data: result,
+  });
+});
+
 const getBroadcasts = catchAsync(async (req: Request, res: Response) => {
   const result = await BroadcastNotificationService.getBroadcasts(req.query, req.user);
 
@@ -59,5 +76,6 @@ const getBroadcasts = catchAsync(async (req: Request, res: Response) => {
 export const BroadcastNotificationController = {
   sendBroadcast,
   previewBroadcast,
+  getAudienceCounts,
   getBroadcasts,
 };

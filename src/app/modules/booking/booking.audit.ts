@@ -118,6 +118,17 @@ const STATUS_WORDS: Record<string, string> = {
 const statusWord = (s?: string) => STATUS_WORDS[s ?? ""] ?? s ?? "unknown";
 
 /**
+ * Still waiting for approval (Pending Review): only such a trip can be
+ * declined ("rejected"). Closing any other trip is a cancel. A trip set back
+ * to Pending Review may still carry isApproved "approved" (older records).
+ */
+export const awaitingApproval = (
+  b: { isApproved?: unknown; bookingStatus?: unknown } | null | undefined,
+) =>
+  b?.isApproved === "pending" ||
+  (b?.bookingStatus === "pending" && b?.isApproved !== "rejected");
+
+/**
  * What one update did, in words. `before`/`after` are the booking before and
  * after the save; the most important change names the action.
  */
@@ -132,7 +143,7 @@ export const describeUpdate = (
       return { action: "approved", summary: "Trip approved (Ready to Assign)" };
     // Only a pending trip is rejected; an approved one is being cancelled
     // (the status check below names it).
-    if (after.isApproved === "rejected" && before.isApproved === "pending")
+    if (after.isApproved === "rejected" && awaitingApproval(before))
       return { action: "rejected", summary: "Trip rejected" };
   }
   const driverBefore = str(before.driverId);
@@ -186,4 +197,5 @@ export const AUDITED_FIELDS = [
   "tripNote",
   "internalPrivateNote",
   "noShowReason",
+  "cancellationReason",
 ] as const;

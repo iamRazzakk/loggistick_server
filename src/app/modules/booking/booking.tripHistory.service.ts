@@ -118,6 +118,8 @@ export const getTripHistoryFromDB = async (
   const bookingFilter = await buildTripHistoryFilter(query);
 
   if (String(unassign).toLowerCase() === "true") {
+    // Only trips without a driver: drop the "had a driver or was closed" rule.
+    delete bookingFilter.$and;
     bookingFilter.driverId = { $in: [null] };
   }
   applyScope(bookingFilter, scopeOf(_user));
@@ -164,6 +166,7 @@ export const buildTripHistoryFile = async (
 ) => {
   const bookingFilter = await buildTripHistoryFilter(query);
   if (String(query.unassign ?? "").toLowerCase() === "true") {
+    delete bookingFilter.$and;
     bookingFilter.driverId = { $in: [null] };
   }
   applyScope(bookingFilter, {

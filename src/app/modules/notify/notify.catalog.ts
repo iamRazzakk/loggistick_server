@@ -998,18 +998,19 @@ export type NotifyEventKey = string;
 /**
  * Matrix rows that are Not Applicable to how the product works (see the QA-14
  * response sheet). Listed so the settings page can show them.
+ * Each has the matrix title and the reason.
  */
-export const NOT_APPLICABLE: Record<string, string> = {
-  "N-04": "Signup is matched to the approved passenger list instantly; there is no rider review state.",
-  "N-31": "Drivers don't acknowledge assignments (assigned → en route).",
-  "N-32": "Drivers can't decline an assignment.",
-  "N-33": "Depends on N-31.",
-  "N-65": "No card preauthorization; the co-pay is charged on arrival.",
-  "N-66": "Covered by N-68 (payment declined).",
-  "N-75": "No county / agency invoicing in the product.",
-  "N-89": "No vehicle inspection workflow.",
-  "N-70": "Cancellation fee actually charged. Decision pending: late-cancellation fees are calculated into the fare but not charged automatically (billed offline).",
-  "N-71": "No-show fee actually charged. Decision pending: no-show fees are calculated into the fare but not charged automatically (billed offline).",
+export const NOT_APPLICABLE: Record<string, { title: string; reason: string }> = {
+  "N-04": { title: "Registration rejected or additional information required", reason: "Signup is matched to the approved passenger list instantly; there is no rider review state, so a registration is never rejected or put on hold." },
+  "N-31": { title: "Driver acknowledges assignment", reason: "Drivers don't acknowledge assignments: an assigned trip goes straight to en route." },
+  "N-32": { title: "Driver declines assignment, where allowed", reason: "Drivers can't decline an assignment in the app; dispatch reassigns." },
+  "N-33": { title: "Driver fails to acknowledge assignment", reason: "Depends on N-31 (no acknowledgement step)." },
+  "N-65": { title: "Payment preauthorization successful", reason: "No card preauthorization; the co-pay is charged on arrival." },
+  "N-66": { title: "Payment preauthorization failed", reason: "No card preauthorization; a failed charge is covered by N-68 (payment declined)." },
+  "N-70": { title: "Cancellation fee actually charged", reason: "Decision pending: late-cancellation fees are calculated into the fare but not charged automatically (billed offline)." },
+  "N-71": { title: "No-show fee actually charged", reason: "Decision pending: no-show fees are calculated into the fare but not charged automatically (billed offline)." },
+  "N-75": { title: "County or agency invoice generated", reason: "No county / agency invoicing in the product." },
+  "N-89": { title: "Vehicle inspection failed", reason: "No vehicle inspection workflow in the product." },
 };
 
 /** Replaces {{var}}; unknown / empty values become "" and spaces are tidied. */

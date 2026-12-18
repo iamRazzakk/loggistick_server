@@ -57,6 +57,7 @@ const SERVER_OWNED_FIELDS = [
   "noShowAt",
   "noShowBy",
   "noShowReason",
+  "cancellationReason",
   "cancelledBy",
   "driverArrivedAt",
   "driverPicupAt",

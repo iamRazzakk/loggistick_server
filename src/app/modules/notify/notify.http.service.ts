@@ -12,7 +12,9 @@ import { User, assertRiderInScope } from "../user";
 import { getDataScope } from "../../../helpers/dataScope";
 import { smsConfigured, smsKeyword, toE164 } from "../../../services/sms.service";
 import config from "../../../config";
+import { SystemLogChange } from "../systemLog/systemLog.interface";
 import {
+  AUDIENCES,
   Audience,
   CATEGORIES,
   NOTIFY_EVENTS,
@@ -20,7 +22,7 @@ import {
   STAFF_AUDIENCES,
   renderTemplate,
 } from "./notify.catalog";
-import { NotificationDelivery } from "./notify.model";
+import { EventOverride, INotifySettings, NotificationDelivery } from "./notify.model";
 import { effectiveEvent, getNotifySettings, updateNotifySettings } from "./notify.settings";
 import { dispatchJob, maskEmail } from "./notify.service";
 
@@ -84,17 +86,96 @@ export const getCatalog = async () => {
   };
 };
 
+const MAX_LOG_CHANGES = 60;
+const MAX_LOG_TEXT = 500;
+const TEMPLATE_WHO = ["rider", "driver", "user", "staff"] as const;
+
+const listText = (list: string[] | undefined) => (list?.length ? list.join(", ") : "none");
+
+/** "default" / "custom" per text, never the text itself. */
+const textState = (o: EventOverride | undefined, who: (typeof TEMPLATE_WHO)[number]) =>
+  o?.templates?.[who]?.title?.trim() || o?.templates?.[who]?.body?.trim() ? "custom" : "default";
+
+const sameText = (a: EventOverride | undefined, b: EventOverride | undefined, who: (typeof TEMPLATE_WHO)[number]) =>
+  (a?.templates?.[who]?.title?.trim() ?? "") === (b?.templates?.[who]?.title?.trim() ?? "") &&
+  (a?.templates?.[who]?.body?.trim() ?? "") === (b?.templates?.[who]?.body?.trim() ?? "");
+
+/**
+ * Audit entries for a settings save: effective before -> after values of the
+ * paths that were written. Event text is reported as default / custom only,
+ * routing and test lists as counts (no addresses).
+ */
+export const describeSettingsChanges = (
+  before: INotifySettings,
+  after: INotifySettings,
+  changedKeys: string[],
+): SystemLogChange[] => {
+  const changes: SystemLogChange[] = [];
+  const add = (field: string, b: unknown, a: unknown) => {
+    if (JSON.stringify(b) !== JSON.stringify(a)) changes.push({ field, before: b, after: a });
+  };
+  const seenEvents = new Set<string>();
+  for (const path of changedKeys) {
+    if (path.startsWith("events.")) {
+      // Paths are per field ("events.trip.requested.urgency").
+      const key = Object.keys(NOTIFY_EVENTS).find((k) => path === `events.${k}` || path.startsWith(`events.${k}.`));
+      if (!key || seenEvents.has(key)) continue;
+      seenEvents.add(key);
+      const evB = effectiveEvent(key, before);
+      const evA = effectiveEvent(key, after);
+      if (!evB || !evA) continue;
+      add(`events.${key}.enabled`, evB.enabled, evA.enabled);
+      add(`events.${key}.urgency`, evB.urgency, evA.urgency);
+      for (const audience of AUDIENCES) {
+        if (!evA.channels[audience] && !evB.channels[audience]) continue;
+        add(`events.${key}.channels.${audience}`, listText(evB.channels[audience]), listText(evA.channels[audience]));
+      }
+      const oB = before.events?.[key];
+      const oA = after.events?.[key];
+      for (const who of TEMPLATE_WHO) {
+        if (!NOTIFY_EVENTS[key].templates[who]) continue;
+        const b = textState(oB, who);
+        const a = textState(oA, who);
+        if (b !== a) add(`events.${key}.text.${who}`, b, a);
+        else if (a === "custom" && !sameText(oB, oA, who)) add(`events.${key}.text.${who}`, "custom", "custom (edited)");
+      }
+    } else if (path.startsWith("timing.")) {
+      const k = path.slice("timing.".length) as keyof INotifySettings["timing"];
+      add(path, before.timing[k], after.timing[k]);
+    } else if (path.startsWith("routing.")) {
+      const k = path.slice("routing.".length) as keyof INotifySettings["routing"];
+      add(`${path}.count`, before.routing[k]?.length ?? 0, after.routing[k]?.length ?? 0);
+    } else if (path === "testMode.enabled") {
+      add(path, before.testMode.enabled, after.testMode.enabled);
+    } else if (path === "testMode.emails" || path === "testMode.phones") {
+      const k = path === "testMode.emails" ? "emails" : "phones";
+      add(`${path}.count`, before.testMode[k]?.length ?? 0, after.testMode[k]?.length ?? 0);
+    } else if (path === "willCallLimits") {
+      const text = (s: INotifySettings) => s.willCallLimits.map((l) => `${String(l.countyId).slice(-6)}:${l.minutes}`).join(", ") || "none";
+      add(path, text(before).slice(0, MAX_LOG_TEXT), text(after).slice(0, MAX_LOG_TEXT));
+    }
+  }
+  if (changes.length > MAX_LOG_CHANGES) {
+    const rest = changes.length - (MAX_LOG_CHANGES - 1);
+    return [...changes.slice(0, MAX_LOG_CHANGES - 1), { field: "more", before: null, after: `${rest} more changes not shown` }];
+  }
+  return changes;
+};
+
 export const saveSettings = async (input: Record<string, unknown>, actor: JwtPayload) => {
-  const { changedKeys } = await updateNotifySettings(input, actor.id);
+  const { before, after, changedKeys } = await updateNotifySettings(input, actor.id);
   if (changedKeys.length) {
+    const changes = describeSettingsChanges(before, after, changedKeys);
     await SystemLogServices.createSystemLogIntoDB({
       actor,
       action: "UPDATE",
       module: "notifications",
       entityType: "NotifySettings",
       entityId: "default",
-      description: "Changed notification settings",
-      changes: [{ field: "settings", before: null, after: changedKeys.slice(0, 50).join(", ") }],
+      description: changes.length ? "Changed notification settings" : "Saved notification settings (no values changed)",
+      changes: changes.length
+        ? changes
+        : [{ field: "settings", before: null, after: changedKeys.join(", ").slice(0, MAX_LOG_TEXT) }],
     });
   }
   return getCatalog();

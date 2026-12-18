@@ -41,6 +41,8 @@ export type TripHistoryBooking = {
   billingMileageSource?: string;
   cancellationOutcome?: string;
   noShowOutcome?: string;
+  cancellationReason?: string;
+  noShowReason?: string;
   bookingStatus?: string;
   adminStatus?: string;
   price?: number;
@@ -67,10 +69,20 @@ const localIso = (value?: Date | string) =>
 const dayList = (value?: string | string[]) =>
   joinList(Array.isArray(value) ? value : value ? [value] : []);
 
-const fundingSource = (booking: TripHistoryBooking): NamedRecord =>
-  booking.payerSource?.name || booking.payerSource?.type
-    ? booking.payerSource
-    : null;
+/**
+ * The Funding Source is the trip's County record (what was picked at booking).
+ * `payerSource` is the billing payer linked to it, whose name can differ
+ * (e.g. an old "(Demo)" payer) — it is only the fallback for trips with no county.
+ */
+const countyName = (booking: TripHistoryBooking) => {
+  const county = booking.countyId;
+  return county && typeof county === "object" && "name" in county
+    ? String((county as { name?: unknown }).name ?? "").trim()
+    : "";
+};
+
+const fundingSourceName = (booking: TripHistoryBooking) =>
+  countyName(booking) || booking.payerSource?.name || "";
 
 const COLUMNS: TripColumn[] = [
   {
@@ -101,13 +113,13 @@ const COLUMNS: TripColumn[] = [
     header: "Funding Source",
     key: "payerSource",
     width: 20,
-    pick: (booking) => fundingSource(booking)?.name ?? "",
+    pick: (booking) => fundingSourceName(booking),
   },
   {
     header: "Funding Source Type",
     key: "payerType",
     width: 18,
-    pick: (booking) => fundingSource(booking)?.type ?? "",
+    pick: (booking) => booking.payerSource?.type ?? "",
   },
   {
     header: "Pickup",
@@ -322,6 +334,17 @@ const COLUMNS: TripColumn[] = [
     key: "noShowOutcome",
     width: 14,
     pick: (booking) => text(booking.noShowOutcome),
+  },
+  {
+    header: "Cancellation / No-show Reason",
+    key: "cancellationReason",
+    width: 32,
+    pick: (booking) =>
+      text(
+        booking.bookingStatus === "no-show"
+          ? booking.noShowReason
+          : booking.cancellationReason,
+      ),
   },
   {
     header: "Created At",

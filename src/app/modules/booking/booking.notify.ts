@@ -20,6 +20,7 @@ import {
 } from "../notify";
 import { User } from "../user";
 import { Booking } from "./booking.model";
+import { awaitingApproval } from "./booking.audit";
 
 /** A saved trip: Mongoose document or lean object. */
 export type TripForNotice = {
@@ -266,13 +267,16 @@ export const noticeWillCallRequested = (leg: unknown, actor: Actor, requestedAt:
  */
 /**
  * A trip is rejected (declined) only when it was still pending approval.
- * Setting isApproved "rejected" on an approved trip is how the dashboard
- * cancels it, so that is a cancellation.
+ * A cancel never stores "rejected" (updateBookingInDB keeps the approval of a
+ * non-pending trip), so a cancel is never a rejection.
  */
 export const isRejection = (
-  before: { isApproved?: unknown } | null | undefined,
+  before: { isApproved?: unknown; bookingStatus?: unknown } | null | undefined,
   after: { isApproved?: unknown } | null | undefined,
-) => after?.isApproved === "rejected" && before?.isApproved === "pending";
+) =>
+  after?.isApproved === "rejected" &&
+  before?.isApproved !== "rejected" &&
+  awaitingApproval(before);
 
 export const noticeTripUpdated = (params: {
   before: unknown;
@@ -299,10 +303,9 @@ export const noticeTripUpdated = (params: {
         .map(text)
         .find(Boolean) ?? "";
 
-    // The dashboard sends { isApproved: "rejected", bookingStatus: "cancelled" }
-    // for both a decline and a cancel. It is a rejection (N-18) only when the
-    // trip was still waiting for approval; an approved trip being closed is a
-    // cancellation (N-23/N-24), never both.
+    // Decline = { isApproved: "rejected", bookingStatus: "cancelled" } on a
+    // trip still waiting for approval: a rejection (N-18) only. A cancel sends
+    // just bookingStatus "cancelled": a cancellation (N-23/N-24), never both.
     const rejection = isRejection(before, after);
 
     // N-17 / N-18

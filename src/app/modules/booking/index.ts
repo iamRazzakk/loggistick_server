@@ -10,7 +10,7 @@ export { Booking } from "./booking.model";
 export type { IBooking } from "./booking.interface";
 export { emitBookingStatus } from "./booking.events";
 export { buildTripContext, copayPaidCopy } from "./booking.notificationCopy";
-export { countyIdsFromQuery } from "./booking.query";
+export { countyIdsFromQuery, pendingReviewFilter } from "./booking.query";
 export { registerBookingLocationSocket } from "./booking.socket";
 export { presentBookingForViewer } from "./booking.presenter";
 export { bracketError } from "./pricing/tripPricing";

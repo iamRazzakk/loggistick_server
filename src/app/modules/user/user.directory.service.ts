@@ -160,13 +160,35 @@ export const getAllRidersFromDB = async (
   if (Object.keys(inScope).length) qb.modelQuery = qb.modelQuery.and([inScope]);
   qb.paginate();
 
-  const [docs, meta] = await Promise.all([
+  const [docs, meta, statusCounts] = await Promise.all([
     qb.modelQuery.exec(),
     qb.getPaginationInfo(),
+    riderStatusCounts(qb.modelQuery.getFilter() as Record<string, unknown>),
   ]);
   const plain = docs.map((d) => d.toJSON() as IUser & { _id: Types.ObjectId });
   const data = await withTripCounts(plain, "userId", scope);
-  return { data, meta };
+  return { data, meta: { ...meta, statusCounts } };
+};
+
+/**
+ * Riders page KPI cards: counts for the whole filtered list (same scope,
+ * search and filters, no paging). Mirrors the dashboard's mapRiderStatus:
+ * banned = isBanned; active = not banned and verified (or approved).
+ * Riders have no "suspended" field on the server, so that count is 0.
+ */
+const riderStatusCounts = async (filter: Record<string, unknown>) => {
+  const notBanned = { isBanned: { $ne: true } };
+  const [banned, active] = await Promise.all([
+    User.countDocuments({ $and: [filter, { isBanned: true }] }),
+    User.countDocuments({
+      $and: [
+        filter,
+        notBanned,
+        { $or: [{ verified: true }, { applicationStatus: "approved" }] },
+      ],
+    }),
+  ]);
+  return { active, suspended: 0, banned };
 };
 
 // driver application list

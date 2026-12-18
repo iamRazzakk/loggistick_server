@@ -8,6 +8,11 @@ import { requiredError } from "../../../shared/zodRequired";
 
 const audienceSchema = z.enum(BROADCAST_AUDIENCES);
 const objectIdSchema = z.string().regex(/^[0-9a-f]{24}$/i, "Invalid id");
+const countyIdsSchema = z.array(objectIdSchema).max(100, "Choose at most 100 Funding Sources").optional();
+const channelsSchema = z
+  .array(z.enum(BROADCAST_CHANNELS))
+  .min(1, "Choose at least one channel")
+  .optional();
 
 const sendBroadcastZodSchema = z.object({
   body: z
@@ -27,20 +32,26 @@ const sendBroadcastZodSchema = z.object({
         z.array(audienceSchema).min(1, "Audience is required"),
       ], requiredError("Audience is required")),
       // QA-14 N-111/112: optional targeting and channels.
-      countyIds: z.array(objectIdSchema).max(100, "Choose at most 100 Funding Sources").optional(),
+      countyIds: countyIdsSchema,
       userIds: z
         .array(objectIdSchema)
         .min(1, "Choose at least one person")
         .max(BROADCAST_MAX_USER_IDS, `Choose at most ${BROADCAST_MAX_USER_IDS} people`)
         .optional(),
-      channels: z
-        .array(z.enum(BROADCAST_CHANNELS))
-        .min(1, "Choose at least one channel")
-        .optional(),
+      channels: channelsSchema,
     }),
 });
 
 /** Preview takes the same body as send. */
 const previewBroadcastZodSchema = sendBroadcastZodSchema;
 
-export const BroadcastValidation = { sendBroadcastZodSchema, previewBroadcastZodSchema };
+/** Card counts: the targeting that changes the numbers, nothing else. */
+const audienceCountsZodSchema = z.object({
+  body: z.object({ countyIds: countyIdsSchema, channels: channelsSchema }),
+});
+
+export const BroadcastValidation = {
+  sendBroadcastZodSchema,
+  previewBroadcastZodSchema,
+  audienceCountsZodSchema,
+};

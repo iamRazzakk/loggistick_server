@@ -27,6 +27,15 @@ router.post(
   BroadcastNotificationController.previewBroadcast,
 );
 
+// QA-14 retest: recipient count per audience card (same rule as preview).
+router.post(
+  "/audience-counts",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/push"),
+  validateRequest(BroadcastValidation.audienceCountsZodSchema),
+  BroadcastNotificationController.getAudienceCounts,
+);
+
 router.get(
   "/",
   auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),

@@ -294,6 +294,9 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
     noShowReason: { type: String, required: false },
     noShowAt: { type: String, required: false },
     noShowBy: { type: Schema.Types.ObjectId, ref: "User", required: false },
+    // Why staff (or the rider) cancelled / why a pending trip was declined.
+    // Shown in trip history and the audit trail.
+    cancellationReason: { type: String, required: false, maxlength: 500 },
     driverPicupAt: {
       type: String,
       required: false,

@@ -110,6 +110,8 @@ export type IBooking = {
   noShowReason?: string;
   noShowAt?: string;
   noShowBy?: Types.ObjectId;
+  /** Why the trip was cancelled (or a pending trip declined). */
+  cancellationReason?: string;
 };
 
 export type BookingModel = Model<IBooking>;

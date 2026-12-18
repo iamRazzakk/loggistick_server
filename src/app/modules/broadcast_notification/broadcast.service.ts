@@ -104,14 +104,33 @@ export const audienceRoles = (audience: BroadcastAudience[]) =>
   audience.includes("ALL") ? [USER_ROLES.USER, USER_ROLES.DRIVER] : (audience as string[] as USER_ROLES[]);
 
 /**
+ * Who a broadcast actually reaches on these channels. Push goes only to people
+ * with notifications on; email / SMS (sent through notify) to everyone in the
+ * targeting. Used by sending, preview and the audience counts, so the numbers
+ * the dashboard shows cannot drift from who gets it.
+ */
+const reachFilter = (
+  base: Record<string, unknown>,
+  channels: BroadcastChannel[],
+): Record<string, unknown> =>
+  channels.some((c) => c !== "push") ? base : { ...base, isPushNotificationEnabled: true };
+
+/** People reached per role (only the roles of the targeting's audience). */
+const countRecipientsByRole = async (t: Targeting, channels: BroadcastChannel[]) => {
+  const filter = reachFilter(await broadcastRecipientFilter(t), channels);
+  const roles = audienceRoles(t.audience);
+  const counts = await Promise.all(roles.map((role) => User.countDocuments({ ...filter, role })));
+  const byRole: Record<string, number> = {};
+  roles.forEach((role, i) => (byRole[role] = counts[i]));
+  return { byRole, recipients: counts.reduce((sum, n) => sum + n, 0) };
+};
+
+/**
  * Everyone who gets this broadcast, with their push token, in ONE query.
  * (Was two scans of the same users: one for tokens, one for ids.)
  */
 const collectRecipients = async (t: Targeting) => {
-  const users = await User.find({
-    ...(await broadcastRecipientFilter(t)),
-    isPushNotificationEnabled: true,
-  })
+  const users = await User.find(reachFilter(await broadcastRecipientFilter(t), ["push"]))
     .select("_id role fcmToken +fcmTokens")
     .lean<{ _id: unknown; role?: string; fcmToken?: string | null; fcmTokens?: string[] }[]>();
   // Every device of every recipient (QA-08).
@@ -262,21 +281,10 @@ const processBroadcast = async (notificationId: string) => {
 const previewBroadcast = async (payload: SendBroadcastPayload) => {
   const audience = normalizeAudience(payload.audience);
   const channels = channelsOf(payload.channels);
-  const base = await broadcastRecipientFilter({
-    audience,
-    countyIds: payload.countyIds,
-    userIds: payload.userIds,
-    sentBy: payload.sentBy,
-  });
-  // Push-only goes to people with notifications on; email / SMS to everyone.
-  const filter = channels.some((c) => c !== "push") ? base : { ...base, isPushNotificationEnabled: true };
-  const byRole: Record<string, number> = {};
-  let recipients = 0;
-  for (const role of audienceRoles(audience)) {
-    const n = await User.countDocuments({ ...filter, role });
-    byRole[role] = n;
-    recipients += n;
-  }
+  const { byRole, recipients } = await countRecipientsByRole(
+    { audience, countyIds: payload.countyIds, userIds: payload.userIds, sentBy: payload.sentBy },
+    channels,
+  );
   const title = payload.title.trim();
   const body = payload.description.trim();
   // The text message exactly as notify("announcement") sends it: the
@@ -284,6 +292,33 @@ const previewBroadcast = async (payload: SendBroadcastPayload) => {
   const template = effectiveEvent("announcement", await getNotifySettings())?.templates.user;
   const smsBody = template ? renderTemplate(template.body, { name: title, details: body }) : body;
   return { recipients, byRole, sample: { title, body, sms: smsText(smsBody), smsIncludesTitle: false } };
+};
+
+/**
+ * QA-14 retest: the count on each audience card of the New Push Notification
+ * dialog, from the same targeting + reach rule as preview and sending
+ * (countRecipientsByRole). "ALL" = riders + drivers, as audienceRoles says.
+ */
+const getAudienceCounts = async (payload: {
+  countyIds?: string[];
+  channels?: BroadcastChannel[];
+  sentBy: string;
+}): Promise<Record<BroadcastAudience, number>> => {
+  const { byRole } = await countRecipientsByRole(
+    {
+      audience: ["USER", "DRIVER", "DISPATCHER"],
+      countyIds: payload.countyIds,
+      sentBy: payload.sentBy,
+    },
+    channelsOf(payload.channels),
+  );
+  const of = (role: USER_ROLES) => byRole[role] ?? 0;
+  return {
+    USER: of(USER_ROLES.USER),
+    DRIVER: of(USER_ROLES.DRIVER),
+    DISPATCHER: of(USER_ROLES.DISPATCHER),
+    ALL: audienceRoles(["ALL"]).reduce((sum, role) => sum + of(role), 0),
+  };
 };
 
 const markBroadcastFailed = async (notificationId: string) => {
@@ -313,6 +348,7 @@ const getBroadcasts = async (query: Record<string, unknown>, user?: JwtPayload) 
 export const BroadcastNotificationService = {
   sendBroadcast,
   previewBroadcast,
+  getAudienceCounts,
   processBroadcast,
   markBroadcastFailed,
   getBroadcasts,

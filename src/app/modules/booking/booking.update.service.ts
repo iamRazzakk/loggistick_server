@@ -23,7 +23,13 @@ import { getTripPrice } from "./pricing/tripQuote";
 import { assertContractRulesBeforePrice } from "./booking.contractRules";
 import { notifyStaff } from "../../../helpers/notificationsHelper";
 import { emitBookingStatus } from "./booking.events";
-import { AUDITED_FIELDS, buildAuditEntry, describeUpdate, pushAudit } from "./booking.audit";
+import {
+  AUDITED_FIELDS,
+  awaitingApproval,
+  buildAuditEntry,
+  describeUpdate,
+  pushAudit,
+} from "./booking.audit";
 import { notifyDriverRemoved } from "./booking.assignNotify";
 import {
   Audience,
@@ -452,6 +458,43 @@ export const updateBookingInDB = async (
   delete payload.noShowBy;
   delete (payload as Partial<IBooking>).cancelledBy;
 
+  // Cancel and decline are separate. Only a trip still waiting for approval
+  // can be declined (isApproved "rejected"). Older dashboards also sent
+  // { isApproved: "rejected", bookingStatus: "cancelled" } to cancel an
+  // approved trip, which stored "rejected" and logged "Is Approved:
+  // approved -> rejected": that is a cancel, and the approval stays as it was.
+  if (payload.isApproved === "rejected" && !awaitingApproval(existing)) {
+    delete (payload as Partial<IBooking>).isApproved;
+  }
+
+  // Why it was cancelled / declined: kept on the trip (trip history, audit).
+  {
+    const reasonPayload = payload as Partial<IBooking>;
+    const reason =
+      typeof reasonPayload.cancellationReason === "string"
+        ? reasonPayload.cancellationReason.trim()
+        : "";
+    if (payload.bookingStatus === "cancelled" && reason) {
+      reasonPayload.cancellationReason = reason;
+    } else {
+      delete reasonPayload.cancellationReason;
+    }
+  }
+
+  // "Pending Review" is one state: bookingStatus "pending" AND isApproved
+  // "pending". Staff moving a trip back to Pending Review (status dropdown)
+  // only sent bookingStatus, so it kept isApproved "approved" and dropped out
+  // of both the Pending queue and Ready to Assign. Put the approval back to
+  // pending too, so approve re-checks the rules and decline is a real decline.
+  if (
+    STAFF.has(user.role) &&
+    payload.bookingStatus === "pending" &&
+    payload.isApproved === undefined &&
+    existing.isApproved !== "pending"
+  ) {
+    payload.isApproved = "pending";
+  }
+
   const isNoShow = payload.bookingStatus === "no-show";
   if (isNoShow) {
     assertCanMarkNoShow(existing, payload, user);
@@ -542,8 +585,12 @@ export const updateBookingInDB = async (
   });
   // Approving re-checks the contract (e.g. the passenger was suspended
   // or the source rules changed after the request came in).
+  // Also when a trip leaves Pending Review by status alone (older trips that
+  // were set back to pending kept isApproved "approved").
   const approving =
-    payload.isApproved === "approved" && existing.isApproved !== "approved";
+    (payload.isApproved === "approved" && existing.isApproved !== "approved") ||
+    (existing.bookingStatus === "pending" &&
+      (payload.bookingStatus === "confirmed" || payload.bookingStatus === "assigned"));
   let ruleOverride: { overridden: boolean; violations: string[] } | null = null;
   if (rulesChanged || approving) {
     const merged = { ...existingRecord, ...payload } as IBooking & {
@@ -820,7 +867,7 @@ export const updateBookingInDB = async (
     ? "no-show"
     : approvalChanged && booking.isApproved === "approved"
       ? "approved"
-      : approvalChanged && booking.isApproved === "rejected" && existing.isApproved === "pending"
+      : approvalChanged && booking.isApproved === "rejected" && awaitingApproval(existing)
         ? "rejected"
         : booking.bookingStatus === "confirmed" && !isDriverArrival
           ? "approved"

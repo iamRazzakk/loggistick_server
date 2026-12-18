@@ -91,7 +91,8 @@ describe("settings update is sanitized", () => {
       $where: "evil",
     });
     expect(u).toEqual({
-      "events.trip.approved": { enabled: false, channels: { rider: ["sms"] } },
+      "events.trip.approved.enabled": false,
+      "events.trip.approved.channels.rider": ["sms"],
       "timing.driverLateMinutes": 15,
       "routing.adminEmails": ["a@x.com"],
       "testMode.enabled": true,
