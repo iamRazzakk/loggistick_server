@@ -14,6 +14,7 @@ import { format } from "date-fns";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
 import { USER_ROLES } from "../../../enums/user";
+import { BookingStatus } from "../../../enums/BookingStatus";
 import {
   presentBookingForViewer,
   presentBookingsForViewer,
@@ -84,14 +85,14 @@ export const buildMyBookingsQuery = (
     ...restQuery
   } = withoutOwnerKeys(query);
 
-  const CLOSED = ["completed", "cancelled", "no-show"];
+  const CLOSED = ["completed", "cancelled", "no-show"] as const;
   const base = {
     ...mine,
     serviceDate: { $gte: format(new Date(), "yyyy-MM-dd") },
     // ?bookingStatus= may only narrow to one open status, never re-open closed ones.
     bookingStatus:
-      typeof bookingStatus === "string" && bookingStatus && !CLOSED.includes(bookingStatus)
-        ? bookingStatus
+      typeof bookingStatus === "string" && bookingStatus && !(CLOSED as readonly string[]).includes(bookingStatus)
+        ? (bookingStatus as BookingStatus)
         : { $nin: CLOSED },
   };
   const qb = new QueryBuilder(Booking.find(base), {

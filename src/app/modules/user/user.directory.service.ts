@@ -177,7 +177,7 @@ export const getAllDriverApplicationsFromDB = async (
     verified: true,
     role: USER_ROLES.DRIVER,
     // Waiting on the driver for more information still shows in the queue.
-    applicationStatus: { $in: ["pending", "info_requested"] },
+    applicationStatus: { $in: ["pending", "info_requested"] as const },
     isAdminVerifiedDriver: false,
   };
   const qb = new QueryBuilder(

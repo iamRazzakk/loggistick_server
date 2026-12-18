@@ -58,7 +58,7 @@ const INSERT_BATCH = 1000;
  * never lands in the dispatch dashboard by accident.
  */
 export const audienceRoles = (audience: BroadcastAudience[]) =>
-  audience.includes("ALL") ? [USER_ROLES.USER, USER_ROLES.DRIVER] : audience;
+  audience.includes("ALL") ? [USER_ROLES.USER, USER_ROLES.DRIVER] : (audience as string[] as USER_ROLES[]);
 
 /**
  * Everyone who gets this broadcast, with their push token, in ONE query.

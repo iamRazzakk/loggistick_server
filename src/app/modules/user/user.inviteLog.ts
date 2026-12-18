@@ -80,6 +80,9 @@ export type InviteMeta = {
   dataScopeLabel?: string;
 };
 
+/** Ids come from job data and tokens untyped; Mongoose casts them. */
+const oid = (id: unknown) => id as Types.ObjectId;
+
 /** New link: older open links of the user are superseded (they stop working). */
 export const recordInviteQueued = async (input: {
   userId: unknown;
@@ -89,11 +92,11 @@ export const recordInviteQueued = async (input: {
   meta?: InviteMeta;
 }) => {
   await InviteLog.updateMany(
-    { user: input.userId, status: { $in: OPEN_INVITE_STATUSES } },
+    { user: oid(input.userId), status: { $in: OPEN_INVITE_STATUSES } },
     { $set: { status: "superseded" } },
   );
   return InviteLog.create({
-    user: input.userId,
+    user: oid(input.userId),
     email: input.email,
     kind: input.kind,
     roleLabel: input.meta?.roleLabel,
@@ -109,14 +112,14 @@ export const recordInviteQueued = async (input: {
 /** Email worker: the mail server took it. */
 export const markInviteSent = (inviteLogId: unknown) =>
   InviteLog.updateOne(
-    { _id: inviteLogId, status: "queued" },
+    { _id: oid(inviteLogId), status: "queued" },
     { $set: { status: "sent", sentAt: new Date() } },
   );
 
 /** Email worker: every retry failed. Only the error type is kept. */
 export const markInviteFailed = (inviteLogId: unknown, error: unknown) =>
   InviteLog.updateOne(
-    { _id: inviteLogId, status: { $in: OPEN_INVITE_STATUSES } },
+    { _id: oid(inviteLogId), status: { $in: OPEN_INVITE_STATUSES } },
     {
       $set: {
         status: "failed",
@@ -136,14 +139,14 @@ export const inviteFailureReason = (error: unknown): string => {
 /** The person set their password from a link. */
 export const markInvitesAccepted = (userId: unknown) =>
   InviteLog.updateMany(
-    { user: userId, status: { $in: OPEN_INVITE_STATUSES } },
+    { user: oid(userId), status: { $in: OPEN_INVITE_STATUSES } },
     { $set: { status: "accepted", acceptedAt: new Date() } },
   );
 
 /** Staff took the link back. Returns how many open links were revoked. */
 export const markInvitesRevoked = async (userId: unknown, actor: JwtPayload) => {
   const result = await InviteLog.updateMany(
-    { user: userId, status: { $in: OPEN_INVITE_STATUSES } },
+    { user: oid(userId), status: { $in: OPEN_INVITE_STATUSES } },
     { $set: { status: "revoked", revokedAt: new Date(), revokedBy: actor.id } },
   );
   return result.modifiedCount;

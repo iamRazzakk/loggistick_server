@@ -229,7 +229,7 @@ export const socialLoginFromDB = async (payload: ISocialLoginData) => {
       firstName: firstName || email.split("@")[0],
       lastName: rest.join(" ") || undefined,
       email,
-      role: role ?? USER_ROLES.USER,
+      role: (role ?? USER_ROLES.USER) as USER_ROLES,
       authProvider: provider,
       socialId: decoded.uid,
       verified: true,

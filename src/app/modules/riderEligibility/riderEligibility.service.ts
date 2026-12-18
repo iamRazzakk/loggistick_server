@@ -1,5 +1,6 @@
 import { StatusCodes } from "http-status-codes";
 import { AnyBulkWriteOperation, Types } from "mongoose";
+import { USER_ROLES } from "../../../enums/user";
 import { JwtPayload } from "jsonwebtoken";
 import ApiError from "../../../errors/ApiErrors";
 import { businessToday } from "../../../util/businessTime";
@@ -452,7 +453,7 @@ export const linkExistingRiders = async (countyId: string, ids: Types.ObjectId[]
     // A rider whose Funding Source was never filled in also counts (the
     // record says which one it is); a rider of another Funding Source does not.
     const candidates = await User.find({
-      role: "USER",
+      role: USER_ROLES.USER,
       $or: [{ county: new Types.ObjectId(countyId) }, { county: null }],
       authorizationID: new RegExp(`^\\s*${escapeRegex(rec.authorizationId.trim())}\\s*$`, "i"),
     })
@@ -546,7 +547,7 @@ const reconcileCandidates = async (id: string, search?: string) => {
   if (rec.email) or.push({ email: rec.email.trim().toLowerCase() });
   const phoneKey = phoneKeyOf(rec.phone);
   if (phoneKey.length === 10) or.push({ contact: new RegExp(`${phoneKey}$`) });
-  const filter: Record<string, unknown> = { role: "USER", $or: or };
+  const filter: Record<string, unknown> = { role: USER_ROLES.USER, $or: or };
 
   const words = String(search ?? "").trim().slice(0, 100).split(/\s+/).filter(Boolean).slice(0, 5);
   if (words.length) {
@@ -623,7 +624,7 @@ const linkRider = async (id: string, userId: string, reason: string | undefined,
       "This record is already linked to another rider. Unlink it first.",
     );
   }
-  const user = await User.findOne({ _id: new Types.ObjectId(userId), role: "USER" })
+  const user = await User.findOne({ _id: new Types.ObjectId(userId), role: USER_ROLES.USER })
     .select(RIDER_MATCH_FIELDS)
     .lean<RiderForMatch>();
   if (!user) throw new ApiError(StatusCodes.NOT_FOUND, "Rider not found.");

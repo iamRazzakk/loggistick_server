@@ -229,6 +229,16 @@ describe("trip limits on edits leave the booking itself out", () => {
     expect(String(countDocuments.mock.calls[0][0]._id.$ne)).toBe(BOOKING);
   });
 
+  it("cancelled and staff-rejected trips don't use up a limit", async () => {
+    county = makeCounty({}, { eligibility: { dailyTripLimit: 1, monthlyTripLimit: 5 } });
+    await check("Medical", HOME_B, { userId: RIDER, serviceDate: "2099-01-01" });
+    expect(countDocuments.mock.calls.length).toBe(2);
+    for (const [filter] of countDocuments.mock.calls) {
+      expect(filter.bookingStatus).toEqual({ $ne: "cancelled" });
+      expect(filter.isApproved).toEqual({ $ne: "rejected" });
+    }
+  });
+
   it("an invalid booking id is ignored rather than crashing", async () => {
     county = makeCounty({}, { eligibility: { dailyTripLimit: 1 } });
     await check("Medical", HOME_B, { userId: RIDER, serviceDate: "2099-01-01", excludeBookingId: "nope" });

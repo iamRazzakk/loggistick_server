@@ -43,6 +43,17 @@ export type ContractRuleContext = {
   overridden: boolean;
 };
 
+/**
+ * Trips that use up a daily / monthly limit. A cancelled trip doesn't, and
+ * neither does one staff rejected: rejecting sets isApproved "rejected" and
+ * leaves bookingStatus "pending" (the old filter looked for a "rejected"
+ * bookingStatus, which never exists, so rejected trips still counted).
+ */
+const COUNTED_TRIPS = {
+  bookingStatus: { $ne: "cancelled" as const },
+  isApproved: { $ne: "rejected" as const },
+};
+
 const serviceDayOf = (serviceDate?: string) => {
   if (serviceDate && /^\d{4}-\d{2}-\d{2}$/.test(serviceDate)) return serviceDate;
   return businessToday();
@@ -179,7 +190,7 @@ export const evaluateContractRules = async (
       userId: new Types.ObjectId(input.userId),
       countyId: county._id,
       serviceDate: { $gte: start, $lt: end },
-      bookingStatus: { $nin: ["cancelled", "rejected"] },
+      ...COUNTED_TRIPS,
     });
     const extra = (input.extraTripDates ?? []).filter(
       (d) => d >= start && d < end,
@@ -199,7 +210,7 @@ export const evaluateContractRules = async (
       userId: new Types.ObjectId(input.userId),
       countyId: county._id,
       serviceDate: day,
-      bookingStatus: { $nin: ["cancelled", "rejected"] },
+      ...COUNTED_TRIPS,
     });
     const extraToday = (input.extraTripDates ?? []).filter((d) => d === day).length;
     if (usedToday + extraToday >= dailyLimit) {
@@ -362,7 +373,7 @@ export const evaluateRecurringDates = async (params: {
   const base = {
     userId: new Types.ObjectId(userId),
     countyId: county._id,
-    bookingStatus: { $nin: ["cancelled", "rejected"] },
+    ...COUNTED_TRIPS,
   };
 
   const dailyLimit = eligibility.dailyTripLimit ?? 0;

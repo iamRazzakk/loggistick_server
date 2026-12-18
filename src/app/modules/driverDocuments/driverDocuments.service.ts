@@ -175,7 +175,7 @@ const createCategory = async (input: Record<string, unknown>, actor: Actor) => {
     system: false,
     archived: false,
     captureLicenseFields: false,
-    updatedBy: actorId(actor),
+    updatedBy: actorId(actor) ?? undefined,
   });
   return created.toObject();
 };

@@ -30,6 +30,6 @@ export const dashboardRoleOf = (user: RoleHolder | null | undefined): string | n
   DASHBOARD_ROLES.find((r) => holdsRole(user, r)) ?? null;
 
 /** Mongo filter: accounts holding `role` as main or extra role. */
-export const holdsRoleFilter = (role: string) => ({
+export const holdsRoleFilter = (role: USER_ROLES) => ({
   $or: [{ role }, { extraRoles: role }],
 });

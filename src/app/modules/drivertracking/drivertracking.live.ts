@@ -13,7 +13,7 @@ import { readLastKeptPoint } from "./drivertracking.cache";
 export const LIVE_MAX_AGE_MS = 2 * 60 * 1000;
 
 /** Trip statuses with a driver on the road. */
-const ACTIVE_STATUSES = ["assigned", "in-progress", "confirmed", "trip-started"];
+const ACTIVE_STATUSES = ["assigned", "in-progress", "confirmed", "trip-started"] as const;
 
 type Fix = { lat: number; lng: number; at: number };
 

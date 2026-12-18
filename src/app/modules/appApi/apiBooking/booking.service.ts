@@ -157,7 +157,7 @@ const getDriverOverviewDataFromDB = async (user: JwtPayload) => {
    * (e.g. 40 + 40 = 80, while the overview showed 200).
    * Now: same trips and same amount as the driver trip list.
    */
-  const finished = { $in: ["trip-completed", "completed"] };
+  const finished = { $in: ["trip-completed", "completed"] as const };
   const [totalTrips, totalCompletedTrips, earnings] = await Promise.all([
     Booking.countDocuments({ driverId }),
     Booking.countDocuments({ driverId, bookingStatus: finished }),
@@ -188,7 +188,7 @@ const getUserOnGoingBookingTodayFromDB = async (user: JwtPayload) => {
   const todays = await Booking.find({
     userId: new Types.ObjectId(user.id),
     serviceDate: today,
-    bookingStatus: { $nin: ["cancelled", "completed", "pending", "no-show"] },
+    bookingStatus: { $nin: ["cancelled", "completed", "pending", "no-show"] as const },
     driverId: { $ne: null },
   })
     // Populate inside .lean() so driverId is a plain object. Booking.populate()
@@ -298,7 +298,7 @@ const getDriverNextTripFromDB = async (user: JwtPayload) => {
   const upcoming = {
     driverId: new Types.ObjectId(user.id),
     serviceDate: { $gte: format(new Date(), "yyyy-MM-dd") },
-    bookingStatus: { $nin: ["cancelled", "completed", "no-show"] },
+    bookingStatus: { $nin: ["cancelled", "completed", "no-show"] as const },
     ...(currentId ? { _id: { $ne: new Types.ObjectId(currentId) } } : {}),
   };
   // Only 3 trips are shown, and they come from at most the next 3 service

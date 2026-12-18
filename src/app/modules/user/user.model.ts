@@ -339,7 +339,7 @@ userSchema.statics.isMatchPassword = async (
 };
 
 //check user
-userSchema.pre("save", async function (next) {
+userSchema.pre("save", async function () {
   //check user (new accounts / email changes only; an existing user saving
   // itself would otherwise find its own email and fail)
   if (this.isNew || this.isModified("email")) {
@@ -357,6 +357,5 @@ userSchema.pre("save", async function (next) {
       Number(config.bcrypt_salt_rounds),
     );
   }
-  next();
 });
 export const User = model<IUser, UserModal>("User", userSchema);

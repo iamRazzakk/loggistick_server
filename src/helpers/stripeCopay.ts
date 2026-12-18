@@ -142,7 +142,7 @@ const upsertPaymentRow = async (
   amountPaid?: number,
 ) => {
   await Payment.updateOne(
-    { bookingId: booking._id },
+    { bookingId: booking._id as Types.ObjectId },
     {
       $setOnInsert: {
         bookingId: booking._id,

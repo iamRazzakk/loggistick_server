@@ -131,7 +131,7 @@ const getAllReportsFromDB = async (query: Record<string, any>, user?: JwtPayload
     const reportedTripIds = await Reports.distinct("tripId");
     const tripIds = await Booking.find({
       _id: { $in: reportedTripIds },
-      tripType: String(tripType),
+      tripType: String(tripType) as "one-way" | "round-trip",
     }).distinct("_id");
     filter.tripId = { $in: tripIds };
   }

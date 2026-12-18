@@ -266,7 +266,7 @@ const getAllDriverFromDB = async (query: Record<string, any>) => {
     .sort()
     .paginate();
   const [data, meta] = await Promise.all([
-    qb.modelQuery.lean().exec(),
+    qb.modelQuery.lean<Record<string, any>[]>().exec(),
     qb.getPaginationInfo(),
   ]);
 
