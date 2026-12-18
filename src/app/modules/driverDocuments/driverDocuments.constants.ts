@@ -40,7 +40,8 @@ export type ExpiredAction = (typeof EXPIRED_ACTIONS)[number];
 export const LICENSE_KEY = "drivers_license";
 export const OTHER_KEY = "other";
 
-export const DEFAULT_REMINDER_DAYS = [30, 14, 7];
+/** QA-14 N-82: reminders 30, 15, 7 and 1 day(s) before expiry (new policies; saved ones keep theirs). */
+export const DEFAULT_REMINDER_DAYS = [30, 15, 7, 1];
 
 export const LICENSE_CLASSES = ["A", "B", "C", "D", "E", "M"] as const;
 

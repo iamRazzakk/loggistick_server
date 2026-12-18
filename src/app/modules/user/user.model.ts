@@ -265,6 +265,20 @@ const userSchema = new Schema<IUser, UserModal>(
       required: false,
       default: true,
     },
+    // QA-14: per channel and category, e.g. { sms: { reminder: false } }.
+    // Missing = on (SMS also needs smsConsent).
+    notificationPrefs: {
+      type: Schema.Types.Mixed,
+      required: false,
+      default: undefined,
+    },
+    // QA-14: consent to text messages (a reply STOP revokes it).
+    smsConsent: {
+      granted: { type: Boolean, default: false },
+      at: { type: Date },
+      source: { type: String },
+      revokedAt: { type: Date },
+    },
     stripeCustomerId: {
       type: String,
       required: false,

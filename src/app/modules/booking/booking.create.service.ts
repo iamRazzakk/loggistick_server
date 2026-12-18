@@ -50,6 +50,7 @@ import {
   returnLegFields,
   returnScheduleError,
 } from "./booking.roundTrip";
+import { limitsIn, noticeBookingBlocked, noticeTripsCreated } from "./booking.notify";
 
 /** Set by the server only (status flow / audit), never taken from the body. */
 const SERVER_OWNED_FIELDS = [
@@ -166,6 +167,17 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     adminOverride: bookingExtras.adminOverride,
     adminOverrideReason: bookingExtras.adminOverrideReason,
     extraTripDates: isRoundTrip ? [returnDay] : undefined,
+    // QA-14 N-27 / N-104: a refused booking attempt tells the rider / dispatch.
+    onBlocked: (blocked) =>
+      void noticeBookingBlocked({
+        riderId,
+        countyId: blocked.countyId,
+        fundingSource: blocked.fundingSource,
+        serviceDate: payload.serviceDate,
+        actor: user,
+        eligibility: blocked.eligibility,
+        limits: blocked.limits,
+      }),
   });
   // QA-17: staff limited to some Funding Sources book only under those.
   assertFundingSourceAllowed(await getDataScope(user), rules.county._id);
@@ -432,6 +444,12 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     await notifyBookingCreated([String(outId)], { returnLegId: String(retId) });
     await notifyAssignment(createdOut.toObject());
     if (createdRet.driverId) await notifyAssignment(createdRet.toObject());
+    void noticeTripsCreated({
+      trips: [createdOut.toObject(), createdRet.toObject()],
+      actor: user,
+      roundTrip: true,
+      overrideReason: bookingExtras.adminOverrideReason,
+    });
     return {
       ...presentBookingForViewer(createdOut.toObject(), actor?.role),
       returnLeg: presentBookingForViewer(createdRet.toObject(), actor?.role),
@@ -443,6 +461,11 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     await rememberAddresses();
     await notifyBookingCreated([created._id.toString()]);
     await notifyAssignment(created.toObject());
+    void noticeTripsCreated({
+      trips: [created.toObject()],
+      actor: user,
+      overrideReason: bookingExtras.adminOverrideReason,
+    });
     return presentBookingForViewer(created.toObject(), actor?.role);
   }
   if (!payload.endDate) {
@@ -484,6 +507,14 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
       ),
     });
     if (dateViolations.length) {
+      void noticeBookingBlocked({
+        riderId,
+        countyId: rules.county._id,
+        fundingSource: rules.county.name,
+        serviceDate: payload.serviceDate,
+        actor: user,
+        limits: limitsIn(dateViolations),
+      });
       throw new ApiError(StatusCodes.BAD_REQUEST, dateViolations.join(" "));
     }
   }
@@ -540,5 +571,11 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
   if (trips.length) {
     await notifyAssignment(trips[0], trips.length);
   }
+  void noticeTripsCreated({
+    trips,
+    actor: user,
+    recurring: true,
+    overrideReason: bookingExtras.adminOverrideReason,
+  });
   return presentBookingsForViewer(created as never, actor?.role);
 };

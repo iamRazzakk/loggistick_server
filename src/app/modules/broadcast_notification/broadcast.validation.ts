@@ -1,8 +1,13 @@
 import { z } from "zod";
-import { BROADCAST_AUDIENCES } from "./broadcast.interface";
+import {
+  BROADCAST_AUDIENCES,
+  BROADCAST_CHANNELS,
+  BROADCAST_MAX_USER_IDS,
+} from "./broadcast.interface";
 import { requiredError } from "../../../shared/zodRequired";
 
 const audienceSchema = z.enum(BROADCAST_AUDIENCES);
+const objectIdSchema = z.string().regex(/^[0-9a-f]{24}$/i, "Invalid id");
 
 const sendBroadcastZodSchema = z.object({
   body: z
@@ -20,8 +25,22 @@ const sendBroadcastZodSchema = z.object({
       audience: z.union([
         audienceSchema,
         z.array(audienceSchema).min(1, "Audience is required"),
-      ]),
+      ], requiredError("Audience is required")),
+      // QA-14 N-111/112: optional targeting and channels.
+      countyIds: z.array(objectIdSchema).max(100, "Choose at most 100 Funding Sources").optional(),
+      userIds: z
+        .array(objectIdSchema)
+        .min(1, "Choose at least one person")
+        .max(BROADCAST_MAX_USER_IDS, `Choose at most ${BROADCAST_MAX_USER_IDS} people`)
+        .optional(),
+      channels: z
+        .array(z.enum(BROADCAST_CHANNELS))
+        .min(1, "Choose at least one channel")
+        .optional(),
     }),
 });
 
-export const BroadcastValidation = { sendBroadcastZodSchema };
+/** Preview takes the same body as send. */
+const previewBroadcastZodSchema = sendBroadcastZodSchema;
+
+export const BroadcastValidation = { sendBroadcastZodSchema, previewBroadcastZodSchema };

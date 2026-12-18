@@ -22,6 +22,42 @@ import {
 import { pagesOfPermissions } from "../../../util/permissionRouteList";
 import { getFirebaseAuth } from "../../../firebase";
 import { mfaChallengeFor } from "./auth.mfa.service";
+import { redisService } from "../../../redis/redis.service";
+import { logger } from "../../../shared/logger";
+import { notify } from "../notify";
+
+/** QA-14 N-14: failed password attempts per account within 15 minutes. */
+export const FAILED_LOGIN_WINDOW_SECONDS = 15 * 60;
+export const FAILED_LOGIN_ALERT_AT = 5;
+
+/**
+ * Counts a wrong password for an existing account and, on the 5th failure in
+ * 15 minutes, tells the owner and the admins once (per account and hour).
+ * Never throws and never logs the password.
+ */
+export const recordFailedLogin = async (user: {
+  _id: { toString(): string };
+  firstName?: string;
+  lastName?: string;
+  email?: string;
+}) => {
+  try {
+    const id = user._id.toString();
+    const count = await redisService.incr(`login-fail:${id}`, FAILED_LOGIN_WINDOW_SECONDS);
+    if (count !== FAILED_LOGIN_ALERT_AT) return;
+    const name = [user.firstName, user.lastName].map((s) => s?.trim()).filter(Boolean).join(" ") || user.email || "";
+    const hour = new Date().toISOString().slice(0, 13);
+    void notify("account.suspicious_activity", {
+      userId: id,
+      entityType: "user",
+      entityId: id,
+      vars: { name, details: `${FAILED_LOGIN_ALERT_AT} failed sign-in attempts` },
+      dedupeKey: `account.suspicious_activity:${id}:login:${hour}`,
+    });
+  } catch (error) {
+    logger.warn(`Failed-login counter not updated: ${(error as Error)?.name}`);
+  }
+};
 
 /**
  * Drivers may sign in once approved, or while the admin has asked them for
@@ -65,6 +101,7 @@ export const loginUserFromDB = async (payload: ILoginData) => {
     user?.password || (await dummyPasswordHash()),
   );
   if (!user || !user.password || !isPasswordMatched) {
+    if (user && user.password) await recordFailedLogin(user);
     throw new ApiError(StatusCodes.BAD_REQUEST, INVALID_LOGIN);
   }
 

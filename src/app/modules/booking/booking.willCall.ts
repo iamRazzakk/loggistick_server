@@ -16,6 +16,7 @@ import { User } from "../user";
 import { Booking } from "./booking.model";
 import { presentBookingForViewer } from "./booking.presenter";
 import { buildAuditEntry, pushAudit } from "./booking.audit";
+import { noticeWillCallRequested } from "./booking.notify";
 
 const CLOSED = ["cancelled", "completed", "no-show", "trip-completed"];
 
@@ -63,6 +64,8 @@ export const requestWillCallReturn = async (user: JwtPayload, id: string) => {
       String(leg._id),
       await buildAuditEntry(user, "will_call_requested", "Return ride requested (Will Call)"),
     );
+    // QA-14 N-58 (dispatch dashboard is the notice above) + N-61 timer.
+    void noticeWillCallRequested(updated, user, updated.willCallRequestedAt ?? new Date());
   }
   const current = updated ?? (await Booking.findById(id));
   return presentBookingForViewer(current?.toObject(), user.role);

@@ -17,6 +17,38 @@ import { DriverDuty } from "./driverduty.model";
 import { applyDutyToggleInCache, flushDutyToDB } from "./driverduty.processor";
 import { normalizeDutyDate, presentDriverDuty } from "./driverduty.utils";
 import { notifyStaff } from "../../../helpers/notificationsHelper";
+import { notify } from "../notify";
+import { businessToday } from "../../../util/businessTime";
+import { errorLogger } from "../../../shared/logger";
+
+/** Today's trips a driver still has (assigned or under way). */
+const OUTSTANDING_TRIP_STATUSES = ["assigned", "confirmed", "in-progress", "trip-started"] as const;
+
+/**
+ * QA-14 N-40: a driver went off duty with trips still assigned today. The
+ * driver and dispatch are told (urgent). Never throws.
+ */
+const notifyOfflineWithTrips = async (driverId: string, driverName: string, at: number) => {
+  try {
+    // Loaded on use: the booking module imports driver duty.
+    const { Booking } = await import("../booking");
+    const count = await Booking.countDocuments({
+      driverId: new Types.ObjectId(driverId),
+      serviceDate: businessToday(at),
+      bookingStatus: { $in: OUTSTANDING_TRIP_STATUSES },
+    });
+    if (!count) return;
+    void notify("driver.offline_with_trips", {
+      driverId,
+      entityType: "driver",
+      entityId: driverId,
+      vars: { count, driverName },
+      dedupeKey: `driver.offline_with_trips:${driverId}:${at}`,
+    });
+  } catch (error) {
+    errorLogger.error(`Offline-with-trips check failed for ${driverId}`, error);
+  }
+};
 
 const MAX_PAGE_SIZE = 200;
 const MAX_PAGE = 1000;
@@ -225,6 +257,7 @@ const toggleDutyIntoDB = async (user: JwtPayload) => {
     dedupeKey: `driver.status:${driverId}:${result?.action}:${now}`,
     data: { action: result?.action },
   });
+  if (result?.action === "off") await notifyOfflineWithTrips(driverId, name, now);
   return result;
 };
 

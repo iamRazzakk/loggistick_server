@@ -28,6 +28,7 @@ import {
 import { User, holdsRole } from "../user";
 import { SystemLogServices } from "../systemLog";
 import { issueSession } from "./auth.session.service";
+import { notify } from "../notify";
 
 /** Session roles that need MFA (the dashboard ones). */
 export const MFA_ROLES: string[] = [USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER];
@@ -39,6 +40,8 @@ const INVALID_CODE = "The code is not correct. Try the newest code in your authe
 type MfaUser = {
   _id: { toString(): string };
   email?: string;
+  firstName?: string;
+  lastName?: string;
   role?: string;
   extraRoles?: string[];
   tokenVersion?: number;
@@ -83,7 +86,7 @@ const userFromMfaToken = async (token: unknown, purpose: MfaTokenPurpose) => {
   } catch {
     throw new ApiError(StatusCodes.UNAUTHORIZED, "This sign-in has expired. Please sign in again.");
   }
-  const user = await User.findById(decoded.id).select(`role extraRoles tokenVersion isBanned email mfa ${MFA_SECRET_FIELDS}`);
+  const user = await User.findById(decoded.id).select(`role extraRoles tokenVersion isBanned email firstName lastName mfa ${MFA_SECRET_FIELDS}`);
   if (
     !user ||
     user.isBanned ||
@@ -156,6 +159,15 @@ export const verifyMfaLogin = async (mfaToken: unknown, code: unknown) => {
       field: "mfa.recoveryCodesLeft",
       before: (left ?? 0) + 1,
       after: left,
+    });
+    // QA-14 N-14: the owner and admins hear that a recovery code was used.
+    const id = user._id.toString();
+    void notify("account.suspicious_activity", {
+      userId: id,
+      entityType: "user",
+      entityId: id,
+      vars: { name: [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email || "", details: "a recovery code was used to sign in" },
+      dedupeKey: `account.suspicious_activity:${id}:recovery:${Date.now()}`,
     });
   }
   return { ...session, ...(left != null ? { recoveryCodesLeft: left } : {}) };

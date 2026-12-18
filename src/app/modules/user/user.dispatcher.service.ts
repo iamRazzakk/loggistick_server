@@ -49,6 +49,29 @@ import {
   displayInviteStatus,
   markInvitesRevoked,
 } from "./user.inviteLog";
+import { notify } from "../notify";
+
+/**
+ * QA-14 N-13: the person and the admins hear that dashboard access changed.
+ * `changes` is a short text (role / page count / data scope names), no secrets.
+ */
+const notifyAccessChanged = (
+  user: { _id?: unknown; firstName?: string; lastName?: string; email?: string } | null | undefined,
+  userId: unknown,
+  changes: string,
+  actor: JwtPayload,
+) => {
+  const name =
+    [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || user?.email || "";
+  void notify("account.role_changed", {
+    userId,
+    entityType: "user",
+    entityId: userId,
+    actorId: actor?.id,
+    vars: { name, changes },
+    dedupeKey: `account.role_changed:${String(userId)}:${Date.now()}`,
+  });
+};
 
 const normalizeAllowedRoutes = (routes: string[] | undefined): string[] => {
   if (!routes) {
@@ -264,6 +287,12 @@ const grantDashboardAccess = async (
     ],
   });
   await sendDashboardAccessNotice(updated, access.roleName || "Dispatcher");
+  notifyAccessChanged(
+    updated,
+    account._id,
+    `dashboard access given (${access.roleName || `${access.accessScope.length} page(s)`}; data: ${await dataScopeLabel(access.dataScope)})`,
+    actor,
+  );
   return publicDispatcher(updated);
 };
 
@@ -560,6 +589,11 @@ export const updateDispatcherAccessIntoDB = async (
         : []),
     ],
   });
+  const changeParts = [
+    roleName ? `role set to ${roleName}` : `page access set (${update.accessScope.length} page(s))`,
+    update.dataScope ? `data: ${await dataScopeLabel(update.dataScope)}` : "",
+  ].filter(Boolean);
+  notifyAccessChanged(updated, dispatcherId, changeParts.join("; "), actor);
   return updated;
 };
 
@@ -576,7 +610,7 @@ export const removeDashboardAccessFromDB = async (userId: string, actor: JwtPayl
     $and: [{ _id: userId }, await staffVisibilityFilter(actor)],
     extraRoles: USER_ROLES.DISPATCHER,
   })
-    .select("email role roleId accessScope")
+    .select("email firstName lastName role roleId accessScope")
     .populate("roleId", "name")
     .lean();
   if (!existing) {
@@ -604,5 +638,6 @@ export const removeDashboardAccessFromDB = async (userId: string, actor: JwtPayl
       { field: "accessScope", before: before.accessScope ?? [], after: [] },
     ],
   });
+  notifyAccessChanged(existing, userId, "dashboard access removed (app account kept)", actor);
   return { _id: userId, email: existing.email };
 };

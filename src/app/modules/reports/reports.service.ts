@@ -15,6 +15,23 @@ import {
   fundingSourceFilter,
   getDataScope,
 } from "../../../helpers/dataScope";
+import { notify } from "../notify";
+import { errorLogger } from "../../../shared/logger";
+
+/** QA-14 N-94: words that make a report urgent (accident, injury, SOS…). */
+const URGENT_REPORT = /\b(accident|collision|crash|injur(?:y|ies|ed)|hurt|emergency|sos|911)\b/i;
+export const isUrgentReport = (reason: string, filedByDriver: boolean) =>
+  filedByDriver || URGENT_REPORT.test(reason);
+
+const nameOfUser = async (id: unknown) => {
+  if (!isObjectId(String(id ?? ""))) return "";
+  const u = await User.findById(String(id)).select("firstName lastName email").lean<{
+    firstName?: string;
+    lastName?: string;
+    email?: string;
+  }>();
+  return [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim() || u?.email || "";
+};
 
 /**
  * QA-17: a report belongs to a Funding Source through its trip. Staff limited
@@ -78,7 +95,7 @@ const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
   if (!isObjectId(tripId) || !isObjectId(reportedId)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Valid tripId and userId are required");
   }
-  const trip = await Booking.findById(tripId).select("userId driverId").lean();
+  const trip = await Booking.findById(tripId).select("userId driverId countyId").lean();
   if (!trip) throw new ApiError(StatusCodes.NOT_FOUND, "Trip not found");
   await assertTripInScope(await getDataScope(user), tripId, "Trip not found");
 
@@ -119,6 +136,28 @@ const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
       StatusCodes.INTERNAL_SERVER_ERROR,
       "Failed to create report",
     );
+  }
+  // QA-14 N-92/94/96: reporter confirmation + staff; accidents, injuries,
+  // emergencies and driver incident reports are also urgent.
+  try {
+    const name = (await nameOfUser(user.id)) || "Someone";
+    const reason = String(doc.reason || "a problem");
+    const ctx = {
+      countyId: (trip as { countyId?: unknown }).countyId,
+      entityType: "report" as const,
+      entityId: report._id,
+      vars: { name, reason, details: "" },
+    };
+    void notify("report.submitted", {
+      ...ctx,
+      userId: user.id,
+      // Staff filing a report need no confirmation of their own.
+      actorId: isStaff ? user.id : undefined,
+    });
+    const byDriver = trip.driverId != null && String(trip.driverId) === String(user.id);
+    if (isUrgentReport(reason, byDriver)) void notify("report.urgent", ctx);
+  } catch (error) {
+    errorLogger.error(`Report notice failed for ${String(report._id)}`, error);
   }
   return report;
 };
@@ -274,6 +313,26 @@ const updateReportInDB = async (id: string, body: Partial<IReports>, user?: JwtP
     };
 
     await reportAssignedQueue.add("report-assigned", emailData);
+  }
+
+  // QA-14 N-97/98: the reporter hears that the report's status changed.
+  if (payload.reportStatus !== undefined && payload.reportStatus !== reportData.reportStatus) {
+    try {
+      void notify("report.resolved", {
+        userId: reportData.reportedBy,
+        entityType: "report",
+        entityId: report._id,
+        actorId: user?.id,
+        vars: {
+          name: await nameOfUser(reportData.reportedBy),
+          reason: report.reason,
+          details: report.reportStatus,
+        },
+        dedupeKey: `report.resolved:${String(report._id)}:${report.reportStatus}:${Date.now()}`,
+      });
+    } catch (error) {
+      errorLogger.error(`Report status notice failed for ${String(report._id)}`, error);
+    }
   }
 
   return report;

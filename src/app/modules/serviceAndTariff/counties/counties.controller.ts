@@ -84,7 +84,7 @@ const getSingleCounty = catchAsync(async (req: Request, res: Response) => {
 const updateCounties = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
   await assertCountyInScope(req);
-  const result = await CountiesService.updateCountiesFromDB(id, req.body);
+  const result = await CountiesService.updateCountiesFromDB(id, req.body, req.user);
   // The organization (payer) may have changed: scopes given by organization change too.
   invalidateDataScope();
   sendResponse(res, {
@@ -123,7 +123,7 @@ const checkLocation = catchAsync(async (req: Request, res: Response) => {
 const updateCountiesAdmin = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
   await assertCountyInScope(req);
-  const result = await CountiesService.updateCountiesAdminFromDB(id, req.body);
+  const result = await CountiesService.updateCountiesAdminFromDB(id, req.body, req.user);
   invalidateDataScope();
   sendResponse(res, {
     statusCode: StatusCodes.OK,

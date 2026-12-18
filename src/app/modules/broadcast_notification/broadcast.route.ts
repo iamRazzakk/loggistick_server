@@ -18,6 +18,15 @@ router.post(
   BroadcastNotificationController.sendBroadcast,
 );
 
+// QA-14: who would get it and what it says, without sending.
+router.post(
+  "/preview",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/push"),
+  validateRequest(BroadcastValidation.previewBroadcastZodSchema),
+  BroadcastNotificationController.previewBroadcast,
+);
+
 router.get(
   "/",
   auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),

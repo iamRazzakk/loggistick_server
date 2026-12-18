@@ -51,6 +51,7 @@ import {
 } from "./booking.tripSequence";
 import { WILL_CALL } from "./booking.roundTrip";
 import { clockToMinutes } from "../appApi";
+import { noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
 
 
 const PRICING_INPUTS = [
@@ -251,10 +252,14 @@ const assertNonStaffTransition = (
     );
   }
   if (!from.includes(existing.bookingStatus)) {
+    const stepError =
+      role === USER_ROLES.DRIVER &&
+      driverStepError(existing.bookingStatus, nextStatus);
+    // QA-14 N-52: repeated refused steps tell dispatch (refusal unchanged).
+    if (stepError) recordInvalidDriverStep(existing, existing.driverId, stepError);
     throw new ApiError(
       StatusCodes.FORBIDDEN,
-      (role === USER_ROLES.DRIVER &&
-        driverStepError(existing.bookingStatus, nextStatus)) ||
+      stepError ||
         `A ${existing.bookingStatus} trip can't be set to "${nextStatus}".`,
     );
   }
@@ -322,6 +327,7 @@ export const updateBookingInDB = async (
   // Arrived / Drop off: the driver's fresh GPS must be at the place. No fresh
   // GPS does not block (flagged for review below); dispatch can correct.
   const reviewFlags: string[] = [];
+  const gpsFlags: string[] = [];
   if (user.role === USER_ROLES.DRIVER && payload.bookingStatus) {
     let tolerance = DEFAULT_GPS_TOLERANCE_M;
     if (existing.countyId) {
@@ -343,6 +349,7 @@ export const updateBookingInDB = async (
           position.why === "stale_gps" ? "recent" : ""
         } GPS: location not verified`.replace("  ", " "),
       );
+      gpsFlags.push(reviewFlags[reviewFlags.length - 1]);
     }
     if (payload.bookingStatus === "trip-completed" && existing.driverPicupAt) {
       const pickedUp = new Date(String(existing.driverPicupAt).replace(" ", "T")).getTime();
@@ -504,6 +511,13 @@ export const updateBookingInDB = async (
         }),
       );
     }
+    // QA-14: completed -> rating request (N-91), trip timers.
+    void noticeTripUpdated({
+      before: existing.toObject(),
+      after: payment.booking,
+      actor: user,
+      payload: payload as unknown as Record<string, unknown>,
+    });
     return {
       checkoutUrl: payment.checkoutUrl,
       paymentStatus: payment.booking.paymentStatus,
@@ -862,5 +876,17 @@ export const updateBookingInDB = async (
   ) {
     await notifyDriverRemoved(booking, previousDriverId, actorId, ctx);
   }
+  // QA-14 notices (next to the ones above; legacy channels are skipped).
+  void noticeTripUpdated({
+    before: existing.toObject(),
+    after: booking.toObject(),
+    actor: user,
+    payload: payload as unknown as Record<string, unknown>,
+    isDriverArrival,
+    isNoShow,
+    gpsFlags,
+    overridden: Boolean(ruleOverride?.overridden),
+    overrideReason: extras.adminOverrideReason,
+  });
   return presentBookingForViewer(booking.toObject(), user.role);
 };

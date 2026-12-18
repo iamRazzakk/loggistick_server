@@ -12,6 +12,7 @@
 import { Types } from "mongoose";
 import { logger } from "../../../shared/logger";
 import { Booking } from "./booking.model";
+import { checkDriverApproaching } from "./booking.notify";
 
 /** Status a driver may set, and the one status it may come from. */
 export const DRIVER_STEPS: Record<string, readonly string[]> = {
@@ -152,6 +153,8 @@ export const rememberDriverLocation = async (
       { _id: bookingId, driverId },
       { $set: { driverLastLocation: { lat, lng, at: new Date(now) } } },
     );
+    // QA-14 N-42: about 5 minutes from pickup (throttled like the save).
+    void checkDriverApproaching(bookingId, lat, lng);
   } catch (error) {
     logger.error(`driver location save failed for ${bookingId}: ${String(error)}`);
   }

@@ -12,6 +12,8 @@ import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
 import { emitBookingStatus } from "./booking.events";
 import { buildAuditEntry, pushAudit } from "./booking.audit";
+import { noticeDriverAssigned } from "./booking.notify";
+import { scheduleTripTimers } from "../notify";
 
 export type BulkAssignPayload = {
   bookingIds?: string[];
@@ -165,6 +167,9 @@ export const bulkAssignDrivers = async (
       actorId,
     );
     // emitBookingStatus also pushes both (QA-08).
+    // QA-14: N-30 / N-60 (+ N-37 schedule conflict check) and trip timers.
+    void noticeDriverAssigned(updated, user);
+    void scheduleTripTimers(updated as never);
   }
 
   return {

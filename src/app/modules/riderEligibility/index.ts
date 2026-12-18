@@ -7,6 +7,7 @@ export { RiderEligibility } from "./riderEligibility.model";
 export {
   verifyForSignup,
   claimForUser,
+  notifyEligibilityApproved,
   eligibilityViolation,
   approvedFundingSources,
   effectiveStatusOf,

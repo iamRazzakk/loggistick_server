@@ -1,6 +1,7 @@
 import { Schema, model } from "mongoose";
 import {
   BROADCAST_AUDIENCES,
+  BROADCAST_CHANNELS,
   BROADCAST_STATUSES,
   BroadcastNotificationModel,
   IBroadcastNotification,
@@ -18,6 +19,9 @@ const broadcastNotificationSchema = new Schema<
       enum: BROADCAST_AUDIENCES,
       required: true,
     },
+    countyIds: { type: [Schema.Types.ObjectId], ref: "County", default: undefined },
+    userIds: { type: [Schema.Types.ObjectId], ref: "User", default: undefined },
+    channels: { type: [String], enum: BROADCAST_CHANNELS, default: ["push"] },
     sentBy: {
       type: Schema.Types.ObjectId,
       ref: "User",

@@ -13,6 +13,7 @@ import {
   sendPushNotification,
 } from "../../../helpers/notificationsHelper";
 import { User } from "../user";
+import { notify } from "../notify";
 import {
   CATEGORY_SIDES,
   DEFAULT_CATEGORIES,
@@ -360,6 +361,18 @@ const uploadDocument = async (
     // Staff review new files of drivers already working (applicants are
     // reviewed when their application arrives).
     const driver = await User.findById(driverId).select("firstName lastName applicationStatus").lean();
+    // QA-14 N-78: the driver gets a confirmation (staff part is the notice below).
+    void notify("driver_document.uploaded", {
+      driverId,
+      entityType: "driver",
+      entityId: driverId,
+      actorId: actor?.id && String(actor.id) !== String(driverId) ? actor.id : undefined,
+      vars: {
+        documentName: cat.name,
+        driverName: [driver?.firstName, driver?.lastName].filter(Boolean).join(" ").trim() || "A driver",
+      },
+      dedupeKey: `driver_document.uploaded:${created._id}`,
+    });
     if (driver?.applicationStatus === "approved") {
       const name = [driver.firstName, driver.lastName].filter(Boolean).join(" ").trim() || "A driver";
       await notifyStaff({
@@ -477,6 +490,26 @@ const reviewDocument = async (docId: string, payload: { decision?: unknown; reas
     } catch (error) {
       errorLogger.error(`Failed to queue document review email ${doc._id}`, error);
     }
+  }
+  // QA-14 N-79/80: approval email + staff dashboard (push, and the email of a
+  // rejection / replacement request, are sent above).
+  try {
+    const driver = await User.findById(doc.driver).select("firstName lastName").lean();
+    void notify("driver_document.reviewed", {
+      driverId: doc.driver,
+      entityType: "driver",
+      entityId: driverId,
+      actorId: reviewer?.id,
+      vars: {
+        reason: decision === "replacement_requested" ? "sent back for a new upload" : decision,
+        documentName: doc.categoryName,
+        driverName: [driver?.firstName, driver?.lastName].filter(Boolean).join(" ").trim() || "A driver",
+      },
+      ...(decision === "approved" ? {} : { channels: ["push", "sms", "dashboard"] as ("push" | "sms" | "dashboard")[] }),
+      dedupeKey: `driver_document.reviewed:${doc._id}:${doc.history.length}`,
+    });
+  } catch (error) {
+    errorLogger.error(`Failed to send document review notice ${doc._id}`, error);
   }
   return publicDocument(doc);
 };
@@ -639,6 +672,15 @@ const sendExpiryMessages = async (doc: any, expired: boolean, daysLeft: number) 
     entityId: driverId,
     sender: doc.driver,
     dedupeKey: `driver_document.expiring:${doc._id}:${expired ? "expired" : daysLeft}`,
+  });
+  // QA-14 N-81..N-86: driver SMS and admin email / urgency (in-app, push,
+  // driver email and the staff dashboard notice are sent above).
+  void notify(expired ? "driver_document.expired" : "driver_document.expiring", {
+    driverId: doc.driver,
+    entityType: "driver",
+    entityId: driverId,
+    vars: { documentName: doc.categoryName, driverName: name, days: daysLeft, date: dateText },
+    dedupeKey: `${expired ? "driver_document.expired" : "driver_document.expiring"}:${doc._id}:${expired ? "expired" : daysLeft}`,
   });
 };
 

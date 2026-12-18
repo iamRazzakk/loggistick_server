@@ -9,6 +9,7 @@ import { emailTemplate } from "../../../shared/emailTemplate";
 import { IAuthResetPassword, IChangePassword } from "../../../types/auth";
 import { ResetToken } from "../resetToken";
 import { User, markInvitesAccepted } from "../user";
+import { notify } from "../notify";
 import { hashResetToken, newOtp, readResetToken, saveOtp } from "./auth.otp";
 
 //forget password
@@ -93,6 +94,13 @@ export const resetPasswordToDB = async (
   });
   // Phase 3: an open invitation link of this account was used.
   await markInvitesAccepted(isExistToken.user);
+  // QA-14 N-10: tell the account owner (security notice).
+  void notify("account.password_changed", {
+    userId: isExistToken.user,
+    entityType: "user",
+    entityId: isExistToken.user,
+    dedupeKey: `account.password_changed:${String(isExistToken.user)}:${Date.now()}`,
+  });
 };
 
 export const changePasswordToDB = async (
@@ -149,4 +157,11 @@ export const changePasswordToDB = async (
   };
 
   await User.findOneAndUpdate({ _id: user.id }, updateData, { new: true });
+  // QA-14 N-10: confirmation to the account owner (security notice).
+  void notify("account.password_changed", {
+    userId: user.id,
+    entityType: "user",
+    entityId: user.id,
+    dedupeKey: `account.password_changed:${String(user.id)}:${Date.now()}`,
+  });
 };

@@ -80,6 +80,10 @@ export type IUser = {
   fcmTokens?: string[];
   // need to add new field for push notification will send or not for this user
   isPushNotificationEnabled?: boolean;
+  /** QA-14: channel -> category -> on/off (missing = on). */
+  notificationPrefs?: Partial<Record<"push" | "email" | "sms", Record<string, boolean>>>;
+  /** QA-14: consent to text messages. */
+  smsConsent?: { granted?: boolean; at?: Date; source?: string; revokedAt?: Date };
   /** Stripe Customer reused for saved cards after the first co-pay. */
   stripeCustomerId?: string;
   /** Default card on the Stripe Customer, charged on later trips. */

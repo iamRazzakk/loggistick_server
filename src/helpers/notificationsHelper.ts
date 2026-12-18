@@ -135,6 +135,16 @@ export const dashboardLink = (
       return `/applications?applicationId=${id}`;
     case "driver":
       return `/drivers?driverId=${id}`;
+    case "rider":
+      return `/riders?riderId=${id}`;
+    case "user":
+      return `/staff?userId=${id}`;
+    case "report":
+      return `/reports?reportId=${id}`;
+    case "vehicle":
+      return `/fleet/${id}`;
+    case "funding_source":
+      return `/funding-sources?countyId=${id}`;
     default:
       return "/notifications";
   }
@@ -341,6 +351,8 @@ type SendPushNotificationInput = {
   title: string;
   body: string;
   data?: Record<string, string>;
+  /** QA-14 delivery rows to mark when the push is sent. */
+  deliveryIds?: string[];
 };
 
 const toStringData = (data?: Record<string, string>) => {
@@ -358,6 +370,7 @@ export const sendPushNotification = async ({
   title,
   body,
   data,
+  deliveryIds,
 }: SendPushNotificationInput) => {
   const ids = [
     ...new Set(
@@ -376,5 +389,6 @@ export const sendPushNotification = async ({
     title: trimmedTitle,
     body: trimmedBody,
     data: toStringData(data),
+    ...(deliveryIds?.length ? { deliveryIds } : {}),
   });
 };

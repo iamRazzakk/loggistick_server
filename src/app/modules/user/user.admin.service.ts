@@ -18,6 +18,7 @@ import {
 } from "./user.fields";
 import { USER_HIDDEN_FIELDS, isObjectIdString } from "./user.query";
 import { notifyStaff } from "../../../helpers/notificationsHelper";
+import { notify } from "../notify";
 import { errorLogger } from "../../../shared/logger";
 
 export const createDriverAsAdminIntoDB = async (payload: IUser, actor?: JwtPayload) => {
@@ -48,7 +49,7 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
   if (actor?.id && String(actor.id) === id) {
     throw new ApiError(StatusCodes.FORBIDDEN, "You can't ban your own account");
   }
-  const isExistUser = await User.findById(id).lean().select("isBanned role");
+  const isExistUser = await User.findById(id).lean().select("isBanned role extraRoles county firstName lastName email");
   if (!isExistUser) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
   }
@@ -80,6 +81,18 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
   }
+  // QA-14 N-11: the account owner and staff hear about the change.
+  const bannedName =
+    [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || user.email || "";
+  void notify(user.isBanned ? "account.suspended" : "account.reactivated", {
+    userId: user._id,
+    entityType: user.role === USER_ROLES.DRIVER ? "driver" : user.role === USER_ROLES.USER ? "rider" : "user",
+    entityId: user._id,
+    countyId: user.role === USER_ROLES.USER ? (user as { county?: unknown }).county : undefined,
+    actorId: actor?.id,
+    vars: { name: bannedName },
+    dedupeKey: `${user.isBanned ? "account.suspended" : "account.reactivated"}:${String(user._id)}:${Date.now()}`,
+  });
   // A banned driver leaves the dispatch pool at once.
   if (user.isBanned && user.role === USER_ROLES.DRIVER) {
     try {
@@ -215,6 +228,14 @@ export const updateDriverApplicationIntoDB = async (
       sender: result._id,
       // One notice per submission (a later edit is a new submission).
       dedupeKey: `driver_application.submitted:${result._id}:${new Date(at).getTime()}`,
+    });
+    // QA-14 N-05: applicant confirmation + staff email (dashboard is the notice above).
+    void notify("driver_application.received", {
+      userId: result._id,
+      entityType: "driver_application",
+      entityId: result._id,
+      vars: { name },
+      dedupeKey: `driver_application.received:${result._id}:${new Date(at).getTime()}`,
     });
   }
   return result;

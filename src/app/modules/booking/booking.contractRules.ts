@@ -34,6 +34,20 @@ export type ContractRuleInput = {
    * daily / monthly limits.
    */
   extraTripDates?: string[];
+  /**
+   * QA-14: called when the rules refuse the booking (before the error is
+   * thrown), so a new booking attempt can notify. Quotes and edits leave it out.
+   */
+  onBlocked?: (blocked: BlockedBooking) => void;
+};
+
+export type BlockedBooking = {
+  countyId: Types.ObjectId;
+  fundingSource?: string;
+  /** The rider's eligibility / authorization problem, if that was one. */
+  eligibility?: string;
+  limits: ("daily" | "monthly")[];
+  violations: string[];
 };
 
 export type ContractRuleContext = {
@@ -150,6 +164,8 @@ export const evaluateContractRules = async (
   county: { _id: Types.ObjectId } & ICounty;
   zone: ZoneName;
   violations: string[];
+  eligibility?: string;
+  limits?: ("daily" | "monthly")[];
 }> => {
   const county = await loadCounty(input);
   // Same rule as pricing: inside only when the whole driving route
@@ -161,6 +177,8 @@ export const evaluateContractRules = async (
       : [input.pickup, input.dropoff],
   );
   const violations: string[] = [];
+  let eligibilityProblem: string | undefined;
+  const limits: ("daily" | "monthly")[] = [];
   const notThisBooking =
     input.excludeBookingId && Types.ObjectId.isValid(input.excludeBookingId)
       ? { _id: { $ne: new Types.ObjectId(input.excludeBookingId) } }
@@ -178,7 +196,10 @@ export const evaluateContractRules = async (
       county,
       serviceDayOf(input.serviceDate),
     );
-    if (problem) violations.push(problem);
+    if (problem) {
+      violations.push(problem);
+      eligibilityProblem = problem;
+    }
   }
 
   const monthlyLimit = eligibility.monthlyTripLimit ?? 0;
@@ -199,6 +220,7 @@ export const evaluateContractRules = async (
       violations.push(
         `Monthly trip limit has been reached (${monthlyLimit}).`,
       );
+      limits.push("monthly");
     }
   }
 
@@ -215,6 +237,7 @@ export const evaluateContractRules = async (
     const extraToday = (input.extraTripDates ?? []).filter((d) => d === day).length;
     if (usedToday + extraToday >= dailyLimit) {
       violations.push(`Daily trip limit has been reached (${dailyLimit}).`);
+      limits.push("daily");
     }
   }
 
@@ -286,7 +309,7 @@ export const evaluateContractRules = async (
     }
   }
 
-  return { county, zone, violations };
+  return { county, zone, violations, eligibility: eligibilityProblem, limits };
 };
 
 /**
@@ -296,7 +319,22 @@ export const evaluateContractRules = async (
 export const assertContractRulesBeforePrice = async (
   input: ContractRuleInput,
 ): Promise<ContractRuleContext> => {
-  const { county, zone, violations } = await evaluateContractRules(input);
+  const { county, zone, violations, eligibility: eligibilityProblem, limits } =
+    await evaluateContractRules(input);
+  const reportBlocked = () => {
+    if (!input.onBlocked || !violations.length) return;
+    try {
+      input.onBlocked({
+        countyId: county._id,
+        fundingSource: county.name,
+        eligibility: eligibilityProblem,
+        limits: limits ?? [],
+        violations: [...violations],
+      });
+    } catch {
+      // A notice never changes the refusal.
+    }
+  };
   // QA-03: a Funding Source with trip reasons only prices / books a trip whose
   // reason is given (before, no reason = the reason check was skipped, so a
   // Personal trip outside the county could get through an API call without it).
@@ -315,12 +353,14 @@ export const assertContractRulesBeforePrice = async (
   const wantsOverride = Boolean(input.adminOverride);
   if (violations.length && wantsOverride) {
     if (!allowOverride) {
+      reportBlocked();
       throw new ApiError(
         StatusCodes.BAD_REQUEST,
         `Program rules blocked this trip and admin override is not enabled. ${violations.join(" ")}`,
       );
     }
     if (!input.adminOverrideReason?.trim()) {
+      reportBlocked();
       throw new ApiError(
         StatusCodes.BAD_REQUEST,
         "Admin override requires a reason when program rules are violated.",
@@ -335,6 +375,7 @@ export const assertContractRulesBeforePrice = async (
   }
 
   if (violations.length) {
+    reportBlocked();
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       violations.join(" "),

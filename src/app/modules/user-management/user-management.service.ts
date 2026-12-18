@@ -10,8 +10,10 @@ import { JwtPayload } from "jsonwebtoken";
 import {
   RiderEligibility,
   claimForUser,
+  notifyEligibilityApproved,
   verifyForSignup,
 } from "../riderEligibility";
+import { notify } from "../notify";
 import { County } from "../serviceAndTariff";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 
@@ -117,6 +119,18 @@ const createUserManagement = async (input: CreateRiderInput, actor?: JwtPayload)
     credentialsEmailSent = false;
     errorLogger.error("Failed to queue rider set-password email", error);
   }
+
+  // QA-14 N-01 (rider gets the set-password email above; staff get the notice)
+  // and N-03 when the record matched the approved passenger list.
+  void notify("account.rider_registered", {
+    userId: result._id,
+    countyId: result.county,
+    entityType: "rider",
+    entityId: result._id,
+    actorId: actor?.id,
+    vars: { name: [result.firstName, result.lastName].filter(Boolean).join(" ") },
+  });
+  if (eligibility) await notifyEligibilityApproved(eligibility._id, result._id, eligibility.countyId, actor?.id);
 
   const rider = result.toObject();
   delete (rider as Partial<IUser>).password;

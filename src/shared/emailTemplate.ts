@@ -533,7 +533,20 @@ const dashboardAccessGranted = (values: {
   };
 };
 
+/**
+ * QA-14: any catalog notice (trip, payment, account...). Body text is plain:
+ * blank lines start a new paragraph. Escaped by withEscapedHtml.
+ */
+const notice = (values: { email: string; name: string; subject: string; body: string }) =>
+  documentEmail(
+    values.email,
+    values.subject,
+    values.name || "there",
+    values.body.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean),
+  );
+
 export const emailTemplate = {
+  notice: withEscapedHtml(notice),
   dashboardAccessGranted: withEscapedHtml(dashboardAccessGranted),
   createAccount: withEscapedHtml(createAccount),
   resetPassword: withEscapedHtml(resetPassword),
