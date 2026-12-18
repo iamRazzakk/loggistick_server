@@ -1,4 +1,5 @@
 /** Create a booking (single or recurring) with a server-side fare. */
+import { assertFundingSourceAllowed, getDataScope } from "../../../helpers/dataScope";
 import { Booking } from "./booking.model";
 import { IBooking } from "./booking.interface";
 import { JwtPayload } from "jsonwebtoken";
@@ -166,6 +167,8 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     adminOverrideReason: bookingExtras.adminOverrideReason,
     extraTripDates: isRoundTrip ? [returnDay] : undefined,
   });
+  // QA-17: staff limited to some Funding Sources book only under those.
+  assertFundingSourceAllowed(await getDataScope(user), rules.county._id);
   if (isRoundTrip) {
     // Full date + time: a 10 PM appointment with an 8 AM return the next
     // morning is valid. Minimum gap comes from the Funding Source.

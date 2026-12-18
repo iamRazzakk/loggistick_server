@@ -1,5 +1,6 @@
 import { User } from "../app/modules/user";
 import { Role } from "../app/modules/role";
+import { invalidateDataScope } from "./dataScope";
 
 /**
  * A staff user's effective dashboard permissions (QA-17): the assigned role's
@@ -40,6 +41,8 @@ export const getDispatcherAllowedSet = async (
 export const invalidateDispatcherPermissions = (userId?: string): void => {
   if (userId) cache.delete(userId);
   else cache.clear();
+  // A user's access change can include their data scope (QA-17).
+  invalidateDataScope(userId);
 };
 
 /** Kept for callers that changed a user's access: re-read on next request. */

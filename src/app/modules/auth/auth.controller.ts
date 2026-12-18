@@ -117,7 +117,7 @@ const resendVerificationEmail = catchAsync(
 
 const getSingleUserDetails = catchAsync(
   async (req: Request, res: Response) => {
-    const result = await AuthService.getSingleUserDetailsFromDB(req.params.id);
+    const result = await AuthService.getSingleUserDetailsFromDB(req.params.id, req.user);
 
     sendResponse(res, {
       success: true,

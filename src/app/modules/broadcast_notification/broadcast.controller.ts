@@ -22,7 +22,7 @@ const sendBroadcast = catchAsync(async (req: Request, res: Response) => {
 });
 
 const getBroadcasts = catchAsync(async (req: Request, res: Response) => {
-  const result = await BroadcastNotificationService.getBroadcasts(req.query);
+  const result = await BroadcastNotificationService.getBroadcasts(req.query, req.user);
 
   sendResponse(res, {
     success: true,

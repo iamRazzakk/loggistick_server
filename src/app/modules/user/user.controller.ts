@@ -91,7 +91,7 @@ const updateDispatcherAccess = catchAsync(
 
 // dispatcher list
 const getAllDispatchers = catchAsync(async (req: Request, res: Response) => {
-  const result = await UserService.getAllDispatchersFromDB(req.query);
+  const result = await UserService.getAllDispatchersFromDB(req.query, req.user);
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.OK,
@@ -160,7 +160,7 @@ const getAllDrivers = catchAsync(async (req: Request, res: Response) => {
 
 // rider list
 const getAllRiders = catchAsync(async (req: Request, res: Response) => {
-  const result = await UserService.getAllRidersFromDB(req.query);
+  const result = await UserService.getAllRidersFromDB(req.query, req.user);
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.OK,

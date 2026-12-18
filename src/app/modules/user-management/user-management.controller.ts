@@ -5,7 +5,7 @@ import sendResponse from "../../../shared/sendResponse";
 import { StatusCodes } from "http-status-codes";
 
 const createUserManagement = catchAsync(async (req: Request, res: Response) => {
-  const result = await UserManagementServices.createUserManagement(req.body);
+  const result = await UserManagementServices.createUserManagement(req.body, req.user);
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.CREATED,
@@ -21,6 +21,7 @@ const updateRiderCoPayExempt = catchAsync(
     const result = await UserManagementServices.updateRiderCoPayExempt(
       String(req.params.id),
       req.body.isCoPayExempt,
+      req.user,
     );
     sendResponse(res, {
       success: true,

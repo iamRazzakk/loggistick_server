@@ -40,11 +40,24 @@ const updateDispatcherRoutesZodSchema = z.object({
     .strict(),
 });
 
+const objectId = z.string().trim().regex(/^[a-f\d]{24}$/i, "Invalid id");
+
+/** QA-17 data scope: all data, or organizations / Funding Sources / private pay. */
+export const dataScopeZodSchema = z
+  .object({
+    all: z.boolean(),
+    payerIds: z.array(objectId).max(200).optional(),
+    countyIds: z.array(objectId).max(500).optional(),
+    includePrivatePay: z.boolean().optional(),
+  })
+  .strict();
+
 const updateDispatcherAccessZodSchema = z.object({
   body: z
     .object({
       roleId: z.string().trim().min(1).nullable().optional(),
       accessScope: z.array(z.enum(DISPATCHER_FRONTEND_ROUTES)).optional(),
+      dataScope: dataScopeZodSchema.optional(),
     })
     .strict()
     .refine((b) => Boolean(b.roleId) || Array.isArray(b.accessScope), {

@@ -1,3 +1,5 @@
+import { assertFundingSourceAllowed, getDataScope } from "../../../helpers/dataScope";
+import { assertRiderInScope } from "../user";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
 import { IUser, User, sendAccountSetupLink, unusablePassword } from "../user";
@@ -34,7 +36,7 @@ type CreateRiderInput = {
  * link to set their own password (QA-19). Only whitelisted fields are taken from the request so the
  * caller cannot set role, ban state, driver data, etc.
  */
-const createUserManagement = async (input: CreateRiderInput) => {
+const createUserManagement = async (input: CreateRiderInput, actor?: JwtPayload) => {
   const email = input.email.trim().toLowerCase();
   const existing = await User.findOne({ email });
   if (existing) {
@@ -93,6 +95,9 @@ const createUserManagement = async (input: CreateRiderInput) => {
   if (!payload.dateOfBirth) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Date of birth is required.");
   }
+  // QA-17: staff limited to some Funding Sources add riders only under those
+  // (no Funding Source = private pay, which needs that option).
+  assertFundingSourceAllowed(await getDataScope(actor), payload.county ?? null);
 
   const result = await User.create(payload);
   if (eligibility && !(await claimForUser(eligibility._id, result._id))) {
@@ -124,7 +129,12 @@ const createUserManagement = async (input: CreateRiderInput) => {
  * after the change use the new value; an unpaid trip is also checked again when
  * the co-pay is collected.
  */
-const updateRiderCoPayExempt = async (id: string, isCoPayExempt: boolean) => {
+const updateRiderCoPayExempt = async (
+  id: string,
+  isCoPayExempt: boolean,
+  actor?: JwtPayload,
+) => {
+  await assertRiderInScope(await getDataScope(actor), id, "Rider not found");
   const rider = await User.findOneAndUpdate(
     { _id: id, role: USER_ROLES.USER },
     { $set: { isCoPayExempt } },
@@ -173,6 +183,13 @@ const ymd = (value: unknown) => {
 const updateRider = async (id: string, input: UpdateRiderInput, actor?: JwtPayload) => {
   const user = await User.findOne({ _id: id, role: USER_ROLES.USER });
   if (!user) throw new ApiError(StatusCodes.NOT_FOUND, "Rider not found");
+  // QA-17: outside the user's Funding Sources = not found; a new Funding Source
+  // (or private pay) must be inside the scope too.
+  const scope = await getDataScope(actor);
+  await assertRiderInScope(scope, id, "Rider not found");
+  if (scope && input.county !== undefined) {
+    assertFundingSourceAllowed(scope, input.county.trim() || null);
+  }
   const before: Record<string, unknown> = {
     firstName: user.firstName,
     middleName: user.middleName ?? "",

@@ -1,4 +1,9 @@
 /** Booking updates: status flow, fare re-pricing, no-show and co-pay. */
+import {
+  assertFundingSourceAllowed,
+  assertRecordInScope,
+  getDataScope,
+} from "../../../helpers/dataScope";
 import { Booking } from "./booking.model";
 import { IBooking } from "./booking.interface";
 import { JwtPayload } from "jsonwebtoken";
@@ -274,6 +279,13 @@ export const updateBookingInDB = async (
   const existing = await loadBooking(id);
   if (!existing) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
+  }
+  // QA-17: staff limited to some Funding Sources can't touch other trips
+  // (404, like a missing one) or move a trip to a Funding Source outside theirs.
+  const scope = await getDataScope(user);
+  assertRecordInScope(scope, existing.countyId, "Booking not found");
+  if (scope && (payload as { countyId?: unknown }).countyId !== undefined) {
+    assertFundingSourceAllowed(scope, (payload as { countyId?: unknown }).countyId);
   }
 
   // Riders/drivers may only update their own trip, only the fields above, and

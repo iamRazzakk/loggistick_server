@@ -21,6 +21,8 @@ jest.mock("../../src/app/modules/user/user.model", () => ({
     findOneAndUpdate: (...a: any[]) => (findOneAndUpdate as any)(...a),
     create: (...a: any[]) => (create as any)(...a),
     isExistUserById: (...a: any[]) => isExistUserById(...a),
+    // QA-17 data scope lookup: these test staff were made before scopes (all data).
+    findById: () => ({ select: () => ({ lean: async () => ({}) }) }),
   },
 }));
 const emailAdd = jest.fn();
@@ -242,6 +244,8 @@ describe("QA-18 one email, more than one role", () => {
       $addToSet: { extraRoles: "DISPATCHER" },
       roleId: null,
       accessScope: ["/drivers"],
+      // QA-17: an unscoped inviter gives "all data" by default.
+      dataScope: { all: true, payerIds: [], countyIds: [], includePrivatePay: false },
     });
     // Main role, password and driver data are not in the update.
     expect(update).not.toHaveProperty("role");

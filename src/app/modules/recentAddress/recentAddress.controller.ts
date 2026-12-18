@@ -1,3 +1,5 @@
+import { getDataScope } from "../../../helpers/dataScope";
+import { assertRiderInScope } from "../user";
 import { Request, Response } from "express";
 import { StatusCodes } from "http-status-codes";
 import catchAsync from "../../../shared/catchAsync";
@@ -19,6 +21,8 @@ const getMine = catchAsync(async (req: Request, res: Response) => {
 
 /** Staff booking for a passenger: that passenger's list. */
 const getForUser = catchAsync(async (req: Request, res: Response) => {
+  // QA-17: staff limited to some Funding Sources only see their riders' addresses.
+  await assertRiderInScope(await getDataScope(req.user), String(req.params.userId));
   send(res, await RecentAddressServices.getRecentAddresses(String(req.params.userId), req.query.limit));
 });
 

@@ -7,6 +7,23 @@ import {
 } from "../../../shared/tabularExport";
 import { runExportJob } from "../../../helpers/runExportJob";
 import { EXPORT_PAYMENTS_JOB } from "../../../queue/export.queue";
+import { JwtPayload } from "jsonwebtoken";
+import { Booking } from "../booking";
+import {
+  DATA_SCOPE_QUERY_KEYS,
+  DataScope,
+  fundingSourceFilter,
+  getDataScope,
+  scopeFromQuery,
+  scopeToQuery,
+} from "../../../helpers/dataScope";
+
+/**
+ * QA-17: a payment belongs to a Funding Source through its booking. Staff
+ * limited to some Funding Sources see payments of those bookings only.
+ */
+const paymentScopeFilter = async (scope: DataScope | null): Promise<Record<string, unknown>> =>
+  scope ? { bookingId: { $in: await Booking.distinct("_id", fundingSourceFilter(scope)) } } : {};
 
 const PAYMENT_LIST_MAX_LIMIT = 100;
 
@@ -16,7 +33,7 @@ const toPositiveInt = (value: unknown, fallback: number) => {
   return Number.isSafeInteger(n) && n >= 1 ? n : fallback;
 };
 
-const getAllPaymentsFromDB = async (query: Record<string, any>) => {
+const getAllPaymentsFromDB = async (query: Record<string, any>, user?: JwtPayload) => {
   // Admin-only list, but still one request must not pull the whole collection.
   const safeQuery = {
     ...query,
@@ -31,6 +48,8 @@ const getAllPaymentsFromDB = async (query: Record<string, any>) => {
     .populate(["userId"], {
       userId: "email firstName middleName lastName profile contact",
     });
+  const inScope = await paymentScopeFilter(await getDataScope(user));
+  if (Object.keys(inScope).length) qb.modelQuery = qb.modelQuery.and([inScope]);
   const [data, meta] = await Promise.all([
     qb.modelQuery.lean(),
     qb.getPaginationInfo(),
@@ -40,16 +59,17 @@ const getAllPaymentsFromDB = async (query: Record<string, any>) => {
 
 // over view payment
 
-const getPaymentOverViewFromDB = async () => {
+const getPaymentOverViewFromDB = async (user?: JwtPayload) => {
   // Summed in MongoDB: O(1) memory (was: every payment loaded into Node).
   const [row] = await Payment.aggregate<{ total: number }>([
+    { $match: await paymentScopeFilter(await getDataScope(user)) },
     { $group: { _id: null, total: { $sum: { $ifNull: ["$price", 0] } } } },
   ]);
   return row?.total ?? 0;
 };
 
 export const buildPaymentFile = async (query: Record<string, any>) => {
-  const payments = await Payment.find()
+  const payments = await Payment.find(await paymentScopeFilter(scopeFromQuery(query)))
     .populate("userId", "email firstName lastName")
     .lean();
 
@@ -59,8 +79,16 @@ export const buildPaymentFile = async (query: Record<string, any>) => {
   });
 };
 
-const exportAllPaymentsDataInExcelFormatFromDB = (query: Record<string, any>) =>
-  runExportJob(EXPORT_PAYMENTS_JOB, { query });
+const exportAllPaymentsDataInExcelFormatFromDB = async (
+  query: Record<string, any>,
+  user?: JwtPayload,
+) => {
+  // The worker only gets the query: carry the scope in it, never the client's own keys.
+  const scopedQuery: Record<string, any> = { ...query };
+  for (const key of DATA_SCOPE_QUERY_KEYS) delete scopedQuery[key];
+  Object.assign(scopedQuery, scopeToQuery(await getDataScope(user)));
+  return runExportJob(EXPORT_PAYMENTS_JOB, { query: scopedQuery });
+};
 
 export const PaymentServices = {
   getAllPaymentsFromDB,

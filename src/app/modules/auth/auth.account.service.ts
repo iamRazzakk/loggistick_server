@@ -1,4 +1,10 @@
 /** Account actions: self-delete and user details. */
+import {
+  fundingSourceFilter,
+  getDataScope,
+  isFundingSourceInScope,
+} from "../../../helpers/dataScope";
+import { assertRiderInScope } from "../user";
 import { StatusCodes } from "http-status-codes";
 import { JwtPayload } from "jsonwebtoken";
 import { Types } from "mongoose";
@@ -38,11 +44,15 @@ export const deleteUserFromDB = async (user: JwtPayload, password: string) => {
 // and the full trip price when a co-pay was missing).
 const FINISHED_TRIP_STATUSES = ["completed", "trip-completed"];
 
-export const getSingleUserDetailsFromDB = async (id: string) => {
+export const getSingleUserDetailsFromDB = async (id: string, actor?: JwtPayload) => {
   // Strict 24-hex: Types.ObjectId.isValid also accepts any 12-char string.
   if (!isObjectIdString(id)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "User doesn't exist!");
   }
+  // QA-17: a rider outside the user's Funding Sources is not found; totals and
+  // program eligibility show only the user's Funding Sources.
+  const scope = await getDataScope(actor);
+  await assertRiderInScope(scope, id);
 
   const userId = new Types.ObjectId(id);
 
@@ -69,7 +79,7 @@ export const getSingleUserDetailsFromDB = async (id: string) => {
       totalOrganizationAmount: number;
       paidRiderAmount: number;
     }>([
-      { $match: { [by]: userId } },
+      { $match: { [by]: userId, ...fundingSourceFilter(scope) } },
       {
         $group: {
           _id: null,
@@ -103,7 +113,11 @@ export const getSingleUserDetailsFromDB = async (id: string) => {
         },
       },
     ]),
-    user.role === "USER" ? eligibilityForUser(id) : Promise.resolve([]),
+    user.role === "USER"
+      ? eligibilityForUser(id).then((recs) =>
+          recs.filter((r) => isFundingSourceInScope(scope, r.countyId)),
+        )
+      : Promise.resolve([]),
   ]);
 
   const t = totals[0];

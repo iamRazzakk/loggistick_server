@@ -8,6 +8,7 @@ const getAllBookingScheduledToday = catchAsync(
   async (req: Request, res: Response) => {
     const bookings = await ScheduledServices.getAllBookingScheduledTodayFromDB(
       req.query,
+      req.user,
     );
     sendResponse(res, {
       statusCode: StatusCodes.OK,
@@ -20,8 +21,9 @@ const getAllBookingScheduledToday = catchAsync(
 );
 
 const getTodayScheduledTripsOnboarding = catchAsync(
-  async (_req: Request, res: Response) => {
-    const todayScheduledTripsOnboarding = await ScheduledServices.getTodayScheduledTripsOnboardingFromDB();
+  async (req: Request, res: Response) => {
+    const todayScheduledTripsOnboarding =
+      await ScheduledServices.getTodayScheduledTripsOnboardingFromDB(req.user);
     sendResponse(res, {
       statusCode: StatusCodes.OK,
       success: true,

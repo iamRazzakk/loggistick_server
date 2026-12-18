@@ -11,6 +11,28 @@ import { User, deviceTokensOf, removeInvalidFcmTokens } from "../user";
 import { Notification } from "../notification";
 import { BroadcastAudience } from "./broadcast.interface";
 import { BroadcastNotification } from "./broadcast.model";
+import { JwtPayload } from "jsonwebtoken";
+import { getDataScope } from "../../../helpers/dataScope";
+import { riderScopeFilter, staffVisibilityFilter } from "../user";
+
+/**
+ * QA-17: who a broadcast may reach, by its sender's data scope. Staff limited
+ * to some Funding Sources reach only their riders and the staff they can see;
+ * drivers are shared by everyone. {} = no restriction.
+ */
+export const broadcastScopeFilter = async (sentBy: unknown): Promise<Record<string, unknown>> => {
+  const sender = await User.findById(sentBy).select("role").lean<{ role?: string }>();
+  if (!sender) return {};
+  const actor = { id: String(sentBy), role: sender.role } as JwtPayload;
+  const scope = await getDataScope(actor);
+  if (!scope) return {};
+  return {
+    $and: [
+      { $or: [{ role: { $ne: USER_ROLES.USER } }, await riderScopeFilter(scope)] },
+      { $or: [{ role: { $ne: USER_ROLES.DISPATCHER } }, await staffVisibilityFilter(actor)] },
+    ],
+  };
+};
 
 type SendBroadcastPayload = {
   title: string;
@@ -42,11 +64,12 @@ export const audienceRoles = (audience: BroadcastAudience[]) =>
  * Everyone who gets this broadcast, with their push token, in ONE query.
  * (Was two scans of the same users: one for tokens, one for ids.)
  */
-const collectRecipients = async (audience: BroadcastAudience[]) => {
+const collectRecipients = async (audience: BroadcastAudience[], sentBy?: unknown) => {
   const users = await User.find({
     role: { $in: audienceRoles(audience) },
     isBanned: false,
     isPushNotificationEnabled: true,
+    ...(await broadcastScopeFilter(sentBy)),
   })
     .select("_id role fcmToken +fcmTokens")
     .lean<{ _id: unknown; role?: string; fcmToken?: string | null; fcmTokens?: string[] }[]>();
@@ -95,7 +118,7 @@ const processBroadcast = async (notificationId: string) => {
   if (notification.status === "sent") return;
 
   const referenceId = notification._id.toString();
-  const { users, tokens } = await collectRecipients(notification.audience);
+  const { users, tokens } = await collectRecipients(notification.audience, notification.sentBy);
 
   // A retried job (worker crash mid-way) must not notify people twice.
   // Push is sent before any in-app row is written, so existing rows also mean
@@ -160,8 +183,10 @@ const markBroadcastFailed = async (notificationId: string) => {
   );
 };
 
-const getBroadcasts = async (query: Record<string, unknown>) => {
-  const data = new QueryBuilder(BroadcastNotification.find(), query)
+const getBroadcasts = async (query: Record<string, unknown>, user?: JwtPayload) => {
+  // Staff limited to some Funding Sources see the broadcasts they sent.
+  const base = (await getDataScope(user)) ? { $and: [{ sentBy: user!.id }] } : {};
+  const data = new QueryBuilder(BroadcastNotification.find(base), query)
     .sort()
     .paginate()
     .fields()

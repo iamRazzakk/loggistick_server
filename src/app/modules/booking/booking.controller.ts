@@ -181,6 +181,7 @@ const getSingleRiderBookingHistory = catchAsync(
   async (req: Request, res: Response) => {
     const bookings = await BookingServices.getSingleRiderBookingHistoryFromDB(
       req.params.id,
+      req.user,
     );
     sendResponse(res, {
       statusCode: StatusCodes.OK,

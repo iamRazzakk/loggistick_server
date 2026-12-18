@@ -1,4 +1,6 @@
 /** Admin actions: create drivers, ban users, review driver applications. */
+import { getDataScope } from "../../../helpers/dataScope";
+import { assertRiderInScope } from "./user.scope";
 import { IUser } from "./user.interface";
 import { JwtPayload } from "jsonwebtoken";
 import { User } from "./user.model";
@@ -55,6 +57,10 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
       StatusCodes.BAD_REQUEST,
       " Super admin can't be banned!",
     );
+  }
+  // QA-17: a rider outside the user's Funding Sources is not found.
+  if (isExistUser.role === USER_ROLES.USER) {
+    await assertRiderInScope(await getDataScope(actor), id);
   }
   // Dispatchers manage riders and drivers, not other staff.
   if (

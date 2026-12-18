@@ -1,4 +1,11 @@
 /** Read-only booking lists and lookups. */
+import {
+  andInScope,
+  fundingSourceFilter,
+  getDataScope,
+  isFundingSourceInScope,
+} from "../../../helpers/dataScope";
+import { assertRiderInScope } from "../user";
 import { Booking } from "./booking.model";
 import { JwtPayload } from "jsonwebtoken";
 import QueryBuilder from "../../builder/queryBuilder";
@@ -157,6 +164,8 @@ export const getAllBookingsFromDB = async (
       select: "name programName",
     },
   ]);
+  // QA-17: only the Funding Sources the user may see (also in the count).
+  qb.modelQuery = andInScope(qb.modelQuery, await getDataScope(_user));
 
   const [data, meta] = await Promise.all([
     qb.modelQuery.lean().exec(),
@@ -202,6 +211,7 @@ export const getAllApprovedBookingsFromDB = async (
       select: "name programName",
     },
   ]);
+  qb.modelQuery = andInScope(qb.modelQuery, await getDataScope(user));
   const [data, meta] = await Promise.all([
     qb.modelQuery.lean().exec(),
     qb.getPaginationInfo(),
@@ -229,6 +239,8 @@ export const getBookingByIdFromDB = async (id: string, user: JwtPayload) => {
     .lean();
 
   if (!booking) return [];
+  // QA-17: outside the user's Funding Sources reads the same as missing.
+  if (!isFundingSourceInScope(await getDataScope(user), booking.countyId)) return [];
 
   const driver = booking.driverId as {
     _id?: Types.ObjectId;
@@ -297,6 +309,7 @@ export const getScheduledBookingsFromDB = async (
   if (user?.role === USER_ROLES.DRIVER) {
     filter.driverId = new Types.ObjectId(String(user.id));
   }
+  Object.assign(filter, fundingSourceFilter(await getDataScope(user)));
   const bookings = await Booking.find(filter)
     .sort({ serviceDate: 1, pickupTime: 1 })
     .limit(SCHEDULED_MAX_ROWS)
@@ -330,9 +343,16 @@ export const getScheduledBookingsFromDB = async (
 
 // single rider booking history
 
-export const getSingleRiderBookingHistoryFromDB = async (id: string) => {
+export const getSingleRiderBookingHistoryFromDB = async (id: string, user?: JwtPayload) => {
   assertObjectId(id, "rider id");
-  const bookings = await Booking.find({ userId: new Types.ObjectId(id) })
+  // QA-17: a rider outside the user's scope is not found; a rider with trips
+  // under two Funding Sources shows only the user's.
+  const scope = await getDataScope(user);
+  await assertRiderInScope(scope, id);
+  const bookings = await Booking.find({
+    userId: new Types.ObjectId(id),
+    ...fundingSourceFilter(scope),
+  })
     .populate([
       { path: "userId", select: "firstName lastName middleName profile" },
       { path: "driverId", select: "firstName lastName middleName profile" },

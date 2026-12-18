@@ -104,6 +104,20 @@ const userSchema = new Schema<IUser, UserModal>(
       ref: "Role",
       default: null,
     },
+    // QA-17 data scope: which Funding Sources' data a staff user sees.
+    // Missing or all: true = every Funding Source (see helpers/dataScope).
+    dataScope: {
+      type: new Schema(
+        {
+          all: { type: Boolean, default: true },
+          payerIds: { type: [{ type: Schema.Types.ObjectId, ref: "Payers" }], default: [] },
+          countyIds: { type: [{ type: Schema.Types.ObjectId, ref: "County" }], default: [] },
+          includePrivatePay: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      required: false,
+    },
     // QA-18: roles held besides `role`. Today only DISPATCHER: a rider or
     // driver who also works on the dashboard, with the same email.
     extraRoles: {

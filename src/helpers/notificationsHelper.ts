@@ -14,6 +14,24 @@ import {
 } from "../queue/pushNotification.queue";
 import { logger } from "../shared/logger";
 import { userRoom } from "./socketRooms";
+import { getDataScope, isFundingSourceInScope } from "./dataScope";
+import { Booking } from "../app/modules/booking";
+
+/**
+ * QA-17: the Funding Source a booking notice is about, or undefined when the
+ * notice is not about a trip (drivers and fleet are shared by all staff).
+ */
+const noticeFundingSource = async (
+  notice: Pick<StaffNotice, "entityType" | "entityId">,
+): Promise<{ countyId: unknown } | undefined> => {
+  if (notice.entityType !== "booking" && notice.entityType !== "booking_series") return undefined;
+  if (!/^[0-9a-f]{24}$/i.test(String(notice.entityId ?? ""))) return undefined;
+  const booking = await Booking.findById(notice.entityId)
+    .select("countyId")
+    .lean<{ countyId?: unknown }>();
+  // A trip that cannot be found is told to unrestricted staff only.
+  return { countyId: booking ? booking.countyId ?? null : "__missing__" };
+};
 
 // export const sendNotifications = async (data: any): Promise<INotification> => {
 //   const result = await Notification.create(data);
@@ -186,11 +204,19 @@ export const notifyStaff = async (notice: StaffNotice) => {
           .lean<{ _id: unknown }[]>()
       : [];
     const allowed: { _id: unknown; role: string }[] = [];
+    // Looked up once, and only when a dispatcher with a limited scope needs it.
+    let trip: Promise<{ countyId: unknown } | undefined> | undefined;
     for (const d of dispatchers) {
       const set = await getDispatcherAllowedSet(String(d._id));
-      if (hasPermission(set, route!, "view")) {
-        allowed.push({ _id: d._id, role: USER_ROLES.DISPATCHER });
+      if (!hasPermission(set, route!, "view")) continue;
+      // Staff limited to some Funding Sources hear only about their trips.
+      const scope = await getDataScope({ id: String(d._id), role: USER_ROLES.DISPATCHER });
+      if (scope) {
+        trip ??= noticeFundingSource(notice);
+        const record = await trip;
+        if (record && !isFundingSourceInScope(scope, record.countyId)) continue;
       }
+      allowed.push({ _id: d._id, role: USER_ROLES.DISPATCHER });
     }
     const staff = [...admins, ...allowed];
     const excluded = new Set(

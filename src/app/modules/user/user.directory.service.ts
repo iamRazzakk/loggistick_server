@@ -7,6 +7,8 @@ import { Booking } from "../booking";
 import { USER_ROLES } from "../../../enums/user";
 import QueryBuilder from "../../builder/queryBuilder";
 import { USER_HIDDEN_FIELDS, listPaging, safeListQuery } from "./user.query";
+import { DataScope, fundingSourceFilter, getDataScope } from "../../../helpers/dataScope";
+import { riderScopeFilter } from "./user.scope";
 
 // driver list
 const PUBLIC_DRIVER_FIELDS =
@@ -34,6 +36,7 @@ const FINISHED_TRIP_STATUSES = ["completed", "trip-completed"];
 const withTripCounts = async <T extends { _id: unknown }>(
   users: T[],
   by: "userId" | "driverId",
+  scope: DataScope | null = null,
 ) => {
   if (!users.length) return users;
   const counts = await Booking.aggregate<{ _id: Types.ObjectId; count: number }>([
@@ -41,6 +44,8 @@ const withTripCounts = async <T extends { _id: unknown }>(
       $match: {
         [by]: { $in: users.map((u) => u._id) },
         bookingStatus: { $in: FINISHED_TRIP_STATUSES },
+        // QA-17: only trips the viewer may see.
+        ...fundingSourceFilter(scope),
       },
     },
     { $group: { _id: `$${by}`, count: { $sum: 1 } } },
@@ -131,7 +136,11 @@ export const riderSearchFilter = (term: string) => {
 
 export const getAllRidersFromDB = async (
   query: Record<string, any>,
+  actor?: JwtPayload,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
+  // QA-17: staff limited to some Funding Sources see only those riders.
+  const scope = await getDataScope(actor);
+  const inScope = await riderScopeFilter(scope);
   const base = { role: USER_ROLES.USER };
   const safe = safeListQuery(query, STAFF_FILTER_FIELDS);
   const { searchTerm, ...rest } = safe;
@@ -148,6 +157,7 @@ export const getAllRidersFromDB = async (
     select: "name programName payersId",
     populate: { path: "payersId", select: "name" },
   });
+  if (Object.keys(inScope).length) qb.modelQuery = qb.modelQuery.and([inScope]);
   qb.paginate();
 
   const [docs, meta] = await Promise.all([
@@ -155,7 +165,7 @@ export const getAllRidersFromDB = async (
     qb.getPaginationInfo(),
   ]);
   const plain = docs.map((d) => d.toJSON() as IUser & { _id: Types.ObjectId });
-  const data = await withTripCounts(plain, "userId");
+  const data = await withTripCounts(plain, "userId", scope);
   return { data, meta };
 };
 

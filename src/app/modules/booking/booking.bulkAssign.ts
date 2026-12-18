@@ -7,6 +7,7 @@ import { USER_ROLES } from "../../../enums/user";
 import { isDriverOnDuty } from "../driverduty";
 import { ASSIGNABLE_DRIVER_FILTER } from "./booking.driverEligibility";
 import { countyIdsFromQuery } from "./booking.query";
+import { addScopeToFilter, getDataScope } from "../../../helpers/dataScope";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
 import { emitBookingStatus } from "./booking.events";
@@ -84,6 +85,8 @@ export const bulkAssignDrivers = async (
   if (pickedBookings.length) bookingFilter._id = { $in: pickedBookings };
   const countyIds = countyIdsFromQuery(payload.countyId);
   if (countyIds.length) bookingFilter.countyId = { $in: countyIds };
+  // QA-17: never assign trips outside the user's Funding Sources.
+  addScopeToFilter(bookingFilter, await getDataScope(user));
 
   const bookings = await Booking.find(bookingFilter)
     .select("_id serviceDate pickupTime")

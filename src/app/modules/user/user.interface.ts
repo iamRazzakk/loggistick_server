@@ -38,6 +38,13 @@ export type IUser = {
   accessScope?: string[];
   /** QA-17: staff role; its permissions replace accessScope. */
   roleId?: Types.ObjectId | null;
+  /** QA-17: Funding Sources whose data a staff user sees (missing = all). */
+  dataScope?: {
+    all?: boolean;
+    payerIds?: Types.ObjectId[];
+    countyIds?: Types.ObjectId[];
+    includePrivatePay?: boolean;
+  };
   /** QA-18: roles held besides `role` (e.g. a driver with dashboard access). */
   extraRoles?: USER_ROLES[];
 

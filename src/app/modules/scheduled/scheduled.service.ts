@@ -2,6 +2,8 @@ import { format } from "date-fns";
 import QueryBuilder from "../../builder/queryBuilder";
 import { Booking, countyIdsFromQuery } from "../booking";
 import { County } from "../serviceAndTariff";
+import { JwtPayload } from "jsonwebtoken";
+import { addScopeToFilter, getDataScope } from "../../../helpers/dataScope";
 
 const SCHEDULE_MAX_LIMIT = 200;
 
@@ -16,6 +18,7 @@ const escapeRegex = (value: string) =>
 
 const getAllBookingScheduledTodayFromDB = async (
   query: Record<string, any>,
+  user?: JwtPayload,
 ) => {
   const { date, serviceDate, searchTerm, countyId, unassign, ...restQuery } =
     query;
@@ -57,6 +60,9 @@ const getAllBookingScheduledTodayFromDB = async (
         : { $exists: true, $ne: null };
   }
 
+  // QA-17: only the user's Funding Sources ($and: the county filter above only narrows).
+  addScopeToFilter(filter, await getDataScope(user));
+
   // Staff-only list, but one request must not pull a whole day unbounded.
   restQuery.limit = Math.min(toPositiveInt(restQuery.limit, 10), SCHEDULE_MAX_LIMIT);
   restQuery.page = Math.min(toPositiveInt(restQuery.page, 1), 10_000);
@@ -75,11 +81,16 @@ const getAllBookingScheduledTodayFromDB = async (
 };
 
 // today scheduled trips onboarding
-const getTodayScheduledTripsOnboardingFromDB = async () => {
+const getTodayScheduledTripsOnboardingFromDB = async (user?: JwtPayload) => {
   // One pass over today's bookings grouped by status (was 5 countDocuments,
   // each scanning the same day; with no serviceDate index, 5 collection scans).
   const rows = await Booking.aggregate<{ _id: string; count: number }>([
-    { $match: { serviceDate: format(new Date(), "yyyy-MM-dd") } },
+    {
+      $match: addScopeToFilter(
+        { serviceDate: format(new Date(), "yyyy-MM-dd") } as Record<string, unknown>,
+        await getDataScope(user),
+      ),
+    },
     { $group: { _id: "$bookingStatus", count: { $sum: 1 } } },
   ]);
   const byStatus = new Map(rows.map((row) => [row._id, row.count]));

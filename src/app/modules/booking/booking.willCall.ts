@@ -5,6 +5,7 @@
  * same request twice sends one notice; dispatch can also activate the leg
  * when the rider phones in.
  */
+import { assertRecordInScope, getDataScope } from "../../../helpers/dataScope";
 import { JwtPayload } from "jsonwebtoken";
 import { StatusCodes } from "http-status-codes";
 import { Types } from "mongoose";
@@ -24,6 +25,7 @@ export const requestWillCallReturn = async (user: JwtPayload, id: string) => {
   }
   const leg = await Booking.findById(id);
   if (!leg) throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
+  assertRecordInScope(await getDataScope(user), leg.countyId, "Booking not found");
   if (user.role === USER_ROLES.USER && String(leg.userId) !== String(user.id)) {
     throw new ApiError(StatusCodes.FORBIDDEN, "You can only request your own return ride");
   }

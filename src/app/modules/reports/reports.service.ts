@@ -10,6 +10,33 @@ import { randomUUID } from "crypto";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { reportAssignedQueue } from "../../../queue/email.queue";
 import { USER_ROLES } from "../../../enums/user";
+import {
+  DataScope,
+  fundingSourceFilter,
+  getDataScope,
+} from "../../../helpers/dataScope";
+
+/**
+ * QA-17: a report belongs to a Funding Source through its trip. Staff limited
+ * to some Funding Sources only see, change or file reports on those trips; any
+ * other report answers 404, so its existence is not revealed.
+ */
+const assertTripInScope = async (scope: DataScope | null, tripId: unknown, message: string) => {
+  if (!scope) return;
+  const inScope = tripId
+    ? await Booking.exists({ $and: [{ _id: tripId }, fundingSourceFilter(scope)] })
+    : null;
+  if (!inScope) throw new ApiError(StatusCodes.NOT_FOUND, message);
+};
+
+const reportScopeFilter = async (scope: DataScope | null): Promise<Record<string, unknown>> => {
+  if (!scope) return {};
+  const reportedTripIds = await Reports.distinct("tripId");
+  const tripIds = await Booking.distinct("_id", {
+    $and: [{ _id: { $in: reportedTripIds } }, fundingSourceFilter(scope)],
+  });
+  return { tripId: { $in: tripIds } };
+};
 
 /** Strict 24-hex check (Types.ObjectId.isValid accepts any 12-char string). */
 const isObjectId = (value: unknown): value is string =>
@@ -53,6 +80,7 @@ const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
   }
   const trip = await Booking.findById(tripId).select("userId driverId").lean();
   if (!trip) throw new ApiError(StatusCodes.NOT_FOUND, "Trip not found");
+  await assertTripInScope(await getDataScope(user), tripId, "Trip not found");
 
   // A report is about one party of that trip (its rider or its driver)…
   const parties = [trip.userId, trip.driverId].filter(Boolean).map(String);
@@ -94,9 +122,10 @@ const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
   }
   return report;
 };
-const getAllReportsFromDB = async (query: Record<string, any>) => {
+const getAllReportsFromDB = async (query: Record<string, any>, user?: JwtPayload) => {
   const { tripType, ...restQuery } = query;
-  const filter: Record<string, unknown> = {};
+  const inScope = await reportScopeFilter(await getDataScope(user));
+  const filter: Record<string, unknown> = Object.keys(inScope).length ? { $and: [inScope] } : {};
   if (tripType) {
     // Only trips that have a report (R ids), not every booking of that type.
     const reportedTripIds = await Reports.distinct("tripId");
@@ -153,16 +182,26 @@ const getMyReportsFromDB = async (
   ]);
   return { data, meta };
 };
-const getReportByIdFromDB = async (id: string) => {
+/** 404 when the report does not exist or its trip is outside the user's data. */
+const assertReportInScope = async (id: string, user?: JwtPayload) => {
+  const scope = await getDataScope(user);
+  if (!scope) return;
+  const report = await Reports.findById(id).select("tripId").lean<{ tripId?: unknown }>();
+  await assertTripInScope(scope, report?.tripId, "Report not found");
+};
+
+const getReportByIdFromDB = async (id: string, user?: JwtPayload) => {
   assertReportId(id);
+  await assertReportInScope(id, user);
   const report = await Reports.findById(id).populate("tripId");
   if (!report) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Report not found");
   }
   return report;
 };
-const updateReportInDB = async (id: string, body: Partial<IReports>) => {
+const updateReportInDB = async (id: string, body: Partial<IReports>, user?: JwtPayload) => {
   assertReportId(id);
+  await assertReportInScope(id, user);
   // Staff can change the workflow fields only — never who reported whom or
   // which trip it is about.
   const payload: Partial<IReports> = {};
@@ -240,8 +279,9 @@ const updateReportInDB = async (id: string, body: Partial<IReports>) => {
   return report;
 };
 
-const deleteReportFromDB = async (id: string) => {
+const deleteReportFromDB = async (id: string, user?: JwtPayload) => {
   assertReportId(id);
+  await assertReportInScope(id, user);
   const report = await Reports.findByIdAndDelete(id);
   if (!report) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Report not found");

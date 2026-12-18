@@ -18,6 +18,13 @@ import {
 import { runExportJob } from "../../../helpers/runExportJob";
 import { EXPORT_TRIP_HISTORY_JOB } from "../../../queue/export.queue";
 import { pageParams, withoutOwnerKeys } from "./booking.read.service";
+import {
+  DATA_SCOPE_QUERY_KEYS,
+  addScopeToFilter,
+  getDataScope,
+  scopeFromQuery,
+  scopeToQuery,
+} from "../../../helpers/dataScope";
 
 /** Map + table ask for up to 200 rows; never more per request. */
 const TRIP_HISTORY_MAX_LIMIT = 200;
@@ -47,7 +54,7 @@ export const toTripSort = (value: unknown) => {
 };
 
 /** Internal keys the export job uses to carry the caller's scope. */
-const SCOPE_KEYS = ["scopeUserId", "scopeDriverId"] as const;
+const SCOPE_KEYS = ["scopeUserId", "scopeDriverId", ...DATA_SCOPE_QUERY_KEYS] as const;
 
 /**
  * Riders see only their trips, drivers only theirs (the route admits both and
@@ -101,6 +108,8 @@ export const getTripHistoryFromDB = async (
     payerId: _payerId,
     scopeUserId: _scopeUserId,
     scopeDriverId: _scopeDriverId,
+    scopeCountyIds: _scopeCountyIds,
+    scopePrivatePay: _scopePrivatePay,
     unassign,
     sort,
     ...restQuery
@@ -112,6 +121,8 @@ export const getTripHistoryFromDB = async (
     bookingFilter.driverId = { $in: [null] };
   }
   applyScope(bookingFilter, scopeOf(_user));
+  // QA-17: only the user's Funding Sources ($and, so ?countyId= only narrows).
+  addScopeToFilter(bookingFilter, await getDataScope(_user));
 
   const qb = new QueryBuilder(Booking.find(bookingFilter), {
     ...restQuery,
@@ -159,6 +170,7 @@ export const buildTripHistoryFile = async (
     userId: query.scopeUserId,
     driverId: query.scopeDriverId,
   });
+  addScopeToFilter(bookingFilter, scopeFromQuery(query));
   const bookings = await Booking.find(bookingFilter)
     .select(role === USER_ROLES.SUPER_ADMIN ? "+adminStatus" : "")
     .sort(toTripSort(query.sort))
@@ -185,7 +197,7 @@ export const buildTripHistoryFile = async (
 export const getTripHistoryExportFields = (user: JwtPayload) =>
   getExportableTripColumns(user.role);
 
-export const getTripHistoryInExcelFromDB = (
+export const getTripHistoryInExcelFromDB = async (
   user: JwtPayload,
   query: Record<string, any>,
 ) => {
@@ -196,6 +208,7 @@ export const getTripHistoryInExcelFromDB = (
   const scope = scopeOf(user);
   if (scope.userId) scopedQuery.scopeUserId = scope.userId;
   if (scope.driverId) scopedQuery.scopeDriverId = scope.driverId;
+  Object.assign(scopedQuery, scopeToQuery(await getDataScope(user)));
   return runExportJob(EXPORT_TRIP_HISTORY_JOB, {
     role: user.role,
     query: scopedQuery,

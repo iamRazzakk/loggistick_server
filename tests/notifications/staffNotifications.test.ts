@@ -19,6 +19,12 @@ const userFind = jest.fn((f: any) => ({
       staffRows.filter((r) => (f.role === "SUPER_ADMIN") === (r.role === "SUPER_ADMIN")),
   }),
 }));
+// QA-17 data scope is covered in tests/security/notifyDataScope.test.ts.
+jest.mock("../../src/helpers/dataScope", () => ({
+  getDataScope: async () => null,
+  isFundingSourceInScope: () => true,
+}));
+jest.mock("../../src/app/modules/booking", () => ({ Booking: {} }));
 jest.mock("../../src/app/modules/user", () => ({
   User: { find: (f: any) => userFind(f) },
   holdsRoleFilter: (role: string) => ({ $or: [{ role }, { extraRoles: role }] }),
