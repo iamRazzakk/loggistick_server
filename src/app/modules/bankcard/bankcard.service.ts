@@ -46,7 +46,7 @@ const createBankCard = async (user: JwtPayload, payload: IBankcard) => {
     const updated = await Bankcard.findByIdAndUpdate(
       existingBankCard._id,
       { $set: doc, $unset: { cardCvv: 1 } },
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     ).lean();
     return toPublicCard(updated);
   }

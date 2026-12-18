@@ -191,7 +191,7 @@ export const flushDutyToDB = async (driverId: string) => {
           $set: dayToMongo(day),
           $setOnInsert: { driverId: id, date: day.date },
         },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: "after" },
       ),
     ),
   );

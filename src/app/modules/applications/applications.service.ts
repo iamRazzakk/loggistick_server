@@ -143,7 +143,7 @@ const updateDriverApplicationsStatusToDB = async (
   const driver = await User.findOneAndUpdate(
     { _id: id, role: USER_ROLES.DRIVER },
     update,
-    { new: true, runValidators: true, projection: DRIVER_HIDDEN_FIELDS },
+    { returnDocument: "after", runValidators: true, projection: DRIVER_HIDDEN_FIELDS },
   ).lean();
   if (!driver) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Driver not found");

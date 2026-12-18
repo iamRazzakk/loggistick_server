@@ -183,7 +183,7 @@ const updateVehicleInDB = async (id: string, payload: IVehicle) => {
   const data = await Vehicle.findByIdAndUpdate(
     id,
     { $set: update },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   ).lean();
   await redisService.del(VEHICLES_CACHE_KEY);
   if (!data) {

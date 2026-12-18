@@ -200,7 +200,7 @@ const updateDriverRatingIntoDB = async (
   if (typeof payload.comment === "string") update.comment = toComment(payload.comment);
 
   const driverRating = await Driverrating.findByIdAndUpdate(id, update, {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
   });
   if (driverRating && update.rating !== undefined) await notifyIfLowRating(driverRating, user.id);

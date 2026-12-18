@@ -64,7 +64,7 @@ const updateFacilitiesAndProgramsInDB = async (
   const result = await FacilitiesAndPrograms.findByIdAndUpdate(
     id,
     { $set: pickEditable(payload) },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   )
     .where({ isDeleted: false })
     .lean();
@@ -81,7 +81,7 @@ const deleteFacilitiesAndProgramsFromDB = async (
   const result = await FacilitiesAndPrograms.findByIdAndUpdate(
     id,
     { isDeleted: true },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!result) {
     throw new ApiError(404, "Facilities and programs not found");

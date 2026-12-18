@@ -10,7 +10,7 @@ const upsertCompanySupportIntoDB = async (
   const result = await CompanySupport.findOneAndUpdate(
     {},
     { $set: payload },
-    { new: true, upsert: true },
+    { returnDocument: "after", upsert: true },
   )
     .select("-__v")
     .lean();

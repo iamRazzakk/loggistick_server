@@ -90,7 +90,7 @@ export const resetPasswordToDB = async (
   };
 
   await User.findOneAndUpdate({ _id: isExistToken.user }, updateData, {
-    new: true,
+    returnDocument: "after",
   });
   // Phase 3: an open invitation link of this account was used.
   await markInvitesAccepted(isExistToken.user);
@@ -156,7 +156,7 @@ export const changePasswordToDB = async (
     $inc: { tokenVersion: 1 },
   };
 
-  await User.findOneAndUpdate({ _id: user.id }, updateData, { new: true });
+  await User.findOneAndUpdate({ _id: user.id }, updateData, { returnDocument: "after" });
   // QA-14 N-10: confirmation to the account owner (security notice).
   void notify("account.password_changed", {
     userId: user.id,

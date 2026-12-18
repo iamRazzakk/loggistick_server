@@ -87,7 +87,7 @@ describe("emergency contact (mass assignment)", () => {
     expect(update).toEqual({
       $set: { name: "Mom", relationship: "Parent", contactNumber: "+15551234567" },
     });
-    expect(options).toMatchObject({ new: true, runValidators: true });
+    expect(options).toMatchObject({ returnDocument: "after", runValidators: true });
   });
 });
 

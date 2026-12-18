@@ -80,7 +80,7 @@ const updateMobilityFromDB = async (
   const result = await Mobility.findByIdAndUpdate(
     id,
     pickMobilityFields(payload),
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   );
   if (!result) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to update mobility");
@@ -97,7 +97,7 @@ const deleteMobilityFromDB = async (id: string, user: JwtPayload) => {
       deletedUser: user?.id,
       status: false,
     },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!result) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to delete mobility");

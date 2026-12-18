@@ -268,7 +268,7 @@ const grantDashboardAccess = async (
       accessScope: access.accessScope,
       dataScope: access.dataScope,
     },
-    { new: true },
+    { returnDocument: "after" },
   ).select("firstName lastName middleName email contact role extraRoles roleId accessScope dataScope");
   if (!updated) throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
   setDispatcherRoutes(String(account._id));
@@ -559,7 +559,7 @@ export const updateDispatcherAccessIntoDB = async (
   const updated = await User.findOneAndUpdate(
     { _id: dispatcherId, ...holdsRoleFilter(USER_ROLES.DISPATCHER) },
     update,
-    { new: true },
+    { returnDocument: "after" },
   ).select("firstName lastName middleName email role roleId accessScope dataScope");
   setDispatcherRoutes(dispatcherId);
 

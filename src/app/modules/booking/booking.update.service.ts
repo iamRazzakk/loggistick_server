@@ -720,7 +720,7 @@ export const updateBookingInDB = async (
   let booking = await Booking.findOneAndUpdate(
     { _id: id, bookingStatus: existing.bookingStatus },
     payload,
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   );
   if (!booking) {
     throw new ApiError(

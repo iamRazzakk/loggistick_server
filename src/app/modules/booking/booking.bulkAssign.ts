@@ -117,7 +117,7 @@ export const bulkAssignDrivers = async (
     const updated = await Booking.findOneAndUpdate(
       { _id: booking._id, driverId: { $in: [null] } },
       { driverId: driver._id, bookingStatus: "assigned" },
-      { new: true },
+      { returnDocument: "after" },
     ).lean();
     if (!updated) {
       skipped.push(String(booking._id));

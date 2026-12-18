@@ -89,7 +89,7 @@ const updateFundingSourcesInDB = async (
   const result = await FundingSources.findByIdAndUpdate(
     id,
     pickFundingSourceFields(payload),
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   )
     .where({ isDeleted: false })
     .lean();
@@ -115,7 +115,7 @@ const deleteFundingSourcesFromDB = async (
   const removedSource = await FundingSources.findByIdAndUpdate(
     id,
     { $set: { isDeleted: true, status: false } },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
   if (!removedSource) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Funding sources not found");

@@ -219,7 +219,7 @@ export const updateProfileToDB = async (
   }
 
   const updateDoc = await User.findOneAndUpdate({ _id: id }, safePayload, {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
   });
   // QA-14 N-03 (deduplicated per record + rider, so a repeat save is quiet).

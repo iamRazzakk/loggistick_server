@@ -32,7 +32,7 @@ const createEmergencyContactIntoDB = async (
     const updated = await EmergencyContact.findByIdAndUpdate(
       existing._id,
       { $set: fields },
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     )
       .select("-__v")
       .lean();

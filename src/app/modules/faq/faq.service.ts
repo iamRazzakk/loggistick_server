@@ -30,7 +30,7 @@ const getSingleFaqFromDB = async (id: string) => {
 
 const updateFaqInDB = async (id: string, payload: Partial<IFaq>) => {
   const data = await Faq.findByIdAndUpdate(id, payload, {
-    new: true,
+    returnDocument: "after",
   }).lean();
   if (!data) {
     throw new ApiError(StatusCodes.NOT_FOUND, "FAQ not found");

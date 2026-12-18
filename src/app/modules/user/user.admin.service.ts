@@ -76,7 +76,7 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
   const user = await User.findByIdAndUpdate(
     id,
     { isBanned: !isExistUser.isBanned },
-    { new: true, projection: USER_HIDDEN_FIELDS },
+    { returnDocument: "after", projection: USER_HIDDEN_FIELDS },
   ).lean();
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
@@ -196,7 +196,7 @@ export const updateDriverApplicationIntoDB = async (
       },
       ...(resubmitted ? { $unset: { infoRequestNote: "" } } : {}),
     },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   );
 
   if (!result) {

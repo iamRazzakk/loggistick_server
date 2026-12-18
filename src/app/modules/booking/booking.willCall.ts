@@ -43,7 +43,7 @@ export const requestWillCallReturn = async (user: JwtPayload, id: string) => {
   const updated = await Booking.findOneAndUpdate(
     { _id: leg._id, willCallStatus: "awaiting" },
     { $set: { willCallStatus: "requested", willCallRequestedAt: new Date() } },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (updated) {
     const rider = (await User.findById(leg.userId).select("firstName lastName").lean()) as

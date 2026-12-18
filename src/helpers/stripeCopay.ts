@@ -239,7 +239,7 @@ export const finalizePassengerCopay = async (params: {
       $set: { paymentStatus: "paid" },
       $unset: { stripeCheckoutSessionId: 1 },
     },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!booking) {
     // Already paid (replayed event, or webhook + saved-card charge racing).
@@ -276,7 +276,7 @@ export const finalizePassengerCopay = async (params: {
     const closed = await Booking.findOneAndUpdate(
       { _id: booking._id, bookingStatus: "trip-completed" },
       { $set: { bookingStatus: "completed" } },
-      { new: true },
+      { returnDocument: "after" },
     );
     completedNow = Boolean(closed);
     booking = closed ?? booking;

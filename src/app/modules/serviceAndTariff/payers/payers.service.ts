@@ -90,7 +90,7 @@ const getSinglePayersFromDB = async (id: string) => {
 const updatePayersFromDB = async (id: string, payload: Partial<IPayers>) => {
   assertPayerId(id);
   const result = await Payers.findByIdAndUpdate(id, pickPayerFields(payload), {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
   });
   if (!result) {
@@ -105,7 +105,7 @@ const deletePayersFromDB = async (id: string) => {
   const result = await Payers.findByIdAndUpdate(
     id,
     { isActive: false },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!result) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Payer not found");

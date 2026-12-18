@@ -275,7 +275,7 @@ const updateReportInDB = async (id: string, body: Partial<IReports>, user?: JwtP
   const report = await Reports.findByIdAndUpdate(
     id,
     { $set: payload },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   );
   if (!report) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Report not found");

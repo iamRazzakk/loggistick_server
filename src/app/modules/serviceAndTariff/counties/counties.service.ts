@@ -441,7 +441,7 @@ const updateCountiesFromDB = async (
     County.findByIdAndUpdate(
       id,
       Object.keys(unset).length ? { ...update, $unset: unset } : update,
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     ),
   );
 
@@ -468,7 +468,7 @@ const deleteCountiesFromDB = async (id: string) => {
   const result = await County.findByIdAndUpdate(
     id,
     { isActive: false },
-    { new: true },
+    { returnDocument: "after" },
   );
 
   if (!result) {
@@ -547,7 +547,7 @@ const updateCountiesAdminFromDB = async (
   const prepared = prepareCountyPayload(payload);
   const result = await withGeofenceErrors(() =>
     County.findByIdAndUpdate(id, prepared, {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     }),
   );

@@ -70,7 +70,7 @@ export const getPolicy = async (): Promise<IDocumentPolicy> => {
   const policy = await DocumentPolicy.findOneAndUpdate(
     { key: "default" },
     { $setOnInsert: { key: "default" } },
-    { new: true, upsert: true, setDefaultsOnInsert: true },
+    { returnDocument: "after", upsert: true, setDefaultsOnInsert: true },
   ).lean<IDocumentPolicy>();
   return policy as IDocumentPolicy;
 };
@@ -91,7 +91,7 @@ const updatePolicy = async (input: Record<string, unknown>, actor: Actor) => {
     }
     set.expiredAction = input.expiredAction;
   }
-  return DocumentPolicy.findOneAndUpdate({ key: "default" }, { $set: set }, { new: true, upsert: true, setDefaultsOnInsert: true }).lean();
+  return DocumentPolicy.findOneAndUpdate({ key: "default" }, { $set: set }, { returnDocument: "after", upsert: true, setDefaultsOnInsert: true }).lean();
 };
 
 // ---------- categories ----------
@@ -165,7 +165,7 @@ const createCategory = async (input: Record<string, unknown>, actor: Actor) => {
     return DocumentCategory.findByIdAndUpdate(
       existing._id,
       { $set: { ...fields, archived: false, updatedBy: actorId(actor) }, $unset: { archivedAt: "" } },
-      { new: true },
+      { returnDocument: "after" },
     ).lean();
   }
   const last = await DocumentCategory.findOne().sort({ order: -1 }).select("order").lean();
@@ -191,7 +191,7 @@ const updateCategory = async (id: string, input: Record<string, unknown>, actor:
       throw new ApiError(StatusCodes.BAD_REQUEST, "The driver's license is always required with front and back sides");
     }
   }
-  return DocumentCategory.findByIdAndUpdate(category._id, { $set: { ...fields, updatedBy: actorId(actor) } }, { new: true }).lean();
+  return DocumentCategory.findByIdAndUpdate(category._id, { $set: { ...fields, updatedBy: actorId(actor) } }, { returnDocument: "after" }).lean();
 };
 
 /** Removes a category from the upload list; uploaded documents stay. */
@@ -202,7 +202,7 @@ const archiveCategory = async (id: string, actor: Actor) => {
   return DocumentCategory.findByIdAndUpdate(
     category._id,
     { $set: { archived: true, archivedAt: new Date(), updatedBy: actorId(actor) } },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 };
 
@@ -435,7 +435,7 @@ const reviewDocument = async (docId: string, payload: { decision?: unknown; reas
       ...(note ? {} : { $unset: { reviewNote: "" } }),
       $push: { history: { at: new Date(), by, role: reviewer?.role, action: decision, note: note || undefined } },
     },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
   if (!doc) throw new ApiError(StatusCodes.NOT_FOUND, "Document not found, or it was replaced by a newer upload");
 

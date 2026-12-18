@@ -152,7 +152,7 @@ const updateRiderCoPayExempt = async (
   const rider = await User.findOneAndUpdate(
     { _id: id, role: USER_ROLES.USER },
     { $set: { isCoPayExempt } },
-    { new: true },
+    { returnDocument: "after" },
   )
     .select("firstName middleName lastName email isCoPayExempt")
     .lean();
@@ -298,7 +298,7 @@ const updateRider = async (id: string, input: UpdateRiderInput, actor?: JwtPaylo
   const updated = await User.findOneAndUpdate(
     { _id: user._id },
     { ...(Object.keys(set).length ? { $set: set } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   )
     .select("-password")
     .lean();
