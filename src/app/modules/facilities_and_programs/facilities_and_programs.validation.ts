@@ -1,10 +1,9 @@
 import { z } from "zod";
+import { requiredError } from "../../../shared/zodRequired";
 const FacilitiesAndProgramsZodSchema = z.object({
-  name: z.string({ required_error: "Name is required" }),
-  type: z.enum(["hospital", "clinic", "program", "nursingHome", "other"], {
-    required_error: "Type is required",
-  }),
-  status: z.boolean({ required_error: "Status is required" }).default(true),
+  name: z.string(requiredError("Name is required")),
+  type: z.enum(["hospital", "clinic", "program", "nursingHome", "other"], requiredError("Type is required")),
+  status: z.boolean(requiredError("Status is required")).default(true),
 });
 
 const createFacilitiesAndProgramsZodSchema = z.object({

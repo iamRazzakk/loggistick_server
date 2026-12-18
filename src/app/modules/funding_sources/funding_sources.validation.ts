@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { checkValidID } from "../../../shared/checkValidID";
+import { requiredError } from "../../../shared/zodRequired";
 
 const FundingSourcesZodSchema = z.object({
-  name: z.string({ required_error: "Name is required" }),
+  name: z.string(requiredError("Name is required")),
   type: z.enum(
     ["government", "county", "municipal", "facility", "private", "other"],
-    { required_error: "Type is required" },
+    requiredError("Type is required"),
   ),
   programName: z.string().optional(),
   description: z.string().optional(),
@@ -23,7 +24,7 @@ const FundingSourcesZodSchema = z.object({
     .nullable()
     .optional(),
   isFullyCovered: z.boolean().optional(),
-  status: z.boolean({ required_error: "Status is required" }).default(true),
+  status: z.boolean(requiredError("Status is required")).default(true),
 });
 
 const createFundingSourcesZodSchema = z.object({

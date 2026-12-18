@@ -2,22 +2,17 @@ import { z } from "zod";
 import { isValidTimeZone } from "../../../../util/businessTime";
 import { checkValidID } from "../../../../shared/checkValidID";
 import { bracketError } from "../../booking";
+import { requiredError } from "../../../../shared/zodRequired";
 
 const mileageBasedPriceItemSchema = z.object({
   starting_mileage: z.coerce
-    .number({
-      required_error: "Starting mileage is required",
-    })
+    .number(requiredError("Starting mileage is required"))
     .min(0, "Starting mileage must be 0 or greater"),
   first_miles_price: z.coerce
-    .number({
-      required_error: "First miles price is required",
-    })
+    .number(requiredError("First miles price is required"))
     .min(0, "First miles price must be 0 or greater"),
   per_mile_price: z.coerce
-    .number({
-      required_error: "Per mile price is required",
-    })
+    .number(requiredError("Per mile price is required"))
     .min(0, "Per mile price must be 0 or greater"),
 });
 
@@ -71,12 +66,8 @@ const zoneRateCardSchema = z.object({
 });
 
 const coversAreasGeoJSONZodSchema = z.object({
-  type: z.enum(["Polygon", "MultiPolygon"], {
-    required_error: "GeoJSON type is required",
-  }),
-  coordinates: z.array(z.any(), {
-    required_error: "GeoJSON coordinates are required",
-  }),
+  type: z.enum(["Polygon", "MultiPolygon"], requiredError("GeoJSON type is required")),
+  coordinates: z.array(z.any(), requiredError("GeoJSON coordinates are required")),
 });
 
 const geofenceSchema = z.object({
@@ -89,7 +80,7 @@ const tripReasonSchema = z.object({
   // Free text: the funding source defines its own trip reasons, and bookings
   // under it must use one of these names (see booking contract rules).
   name: z
-    .string({ required_error: "Trip reason name is required" })
+    .string(requiredError("Trip reason name is required"))
     .trim()
     .min(1, "Trip reason name is required")
     .max(100, "Trip reason must be 100 characters or fewer"),
@@ -139,9 +130,7 @@ const countyBodyBaseSchema = z.object({
   geofences: z.array(geofenceSchema).optional(),
   coversAreasGeoJSON: coversAreasGeoJSONZodSchema.optional(),
 
-  priceMethod: z.enum(PRICE_METHODS, {
-    required_error: "Price method is required",
-  }),
+  priceMethod: z.enum(PRICE_METHODS, requiredError("Price method is required")),
 
   flat_rate_price: z.coerce.number().min(0).optional(),
   starting_fare: z.coerce.number().min(0).optional(),

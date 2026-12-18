@@ -1,29 +1,20 @@
 import { z } from "zod";
+import { requiredError } from "../../../shared/zodRequired";
 const reportZodSchema = z.object({
   userId: z
-    .string({
-      required_error: "User ID is required",
-    })
+    .string(requiredError("User ID is required"))
     .optional(),
   reportedBy: z
-    .string({
-      required_error: "Reported By is required",
-    })
+    .string(requiredError("Reported By is required"))
     .optional(),
   tripId: z
-    .string({
-      required_error: "Trip ID is required",
-    })
+    .string(requiredError("Trip ID is required"))
     .optional(),
   reason: z
-    .string({
-      required_error: "Reason is required",
-    })
+    .string(requiredError("Reason is required"))
     .optional(),
   documents: z
-    .string({
-      required_error: "Documents is required",
-    })
+    .string(requiredError("Documents is required"))
     .optional(),
   reportStatus: z.enum(["pending", "approved", "rejected"]).optional(),
   assignedUserId: z.string().optional(),
@@ -32,7 +23,7 @@ const reportZodSchema = z.object({
 
 const objectId = (label: string) =>
   z
-    .string({ required_error: `${label} is required` })
+    .string(requiredError(`${label} is required`))
     .trim()
     .regex(/^[a-f\d]{24}$/i, `${label} must be a valid id`);
 
@@ -44,7 +35,7 @@ const createReportZodSchema = z.object({
     userId: objectId("Reported user"),
     tripId: objectId("Trip"),
     reason: z
-      .string({ required_error: "Reason is required" })
+      .string(requiredError("Reason is required"))
       .trim()
       .min(1, "Reason is required")
       .max(500, "Reason must be 500 characters or fewer"),

@@ -5,6 +5,7 @@ import { BOOKING_STATUSES } from "./booking.constant";
 import { pickupAppointmentError } from "../appApi";
 import { MAX_SELECTED_ROUTE_MILES } from "./pricing/tripPricing";
 import { normalizeAddressText } from "../../../util/addressText";
+import { requiredError } from "../../../shared/zodRequired";
 
 const TRIP_TYPES = ["one-way", "round-trip"] as const;
 
@@ -21,15 +22,11 @@ const bookingBodySchema = z.object({
   userId: checkValidID("Valid userId is required").optional(),
 
   pickupLocation: z
-    .array(z.number(), {
-      required_error: "Pickup location is required",
-    })
+    .array(z.number(), requiredError("Pickup location is required"))
     .length(2, { message: "Pickup location must be an array of 2 numbers" })
     .refine(inLngLatRange, { message: LNG_LAT_MESSAGE }),
   dropOffLocation: z
-    .array(z.number(), {
-      required_error: "Drop off location is required",
-    })
+    .array(z.number(), requiredError("Drop off location is required"))
     .length(2, { message: "Drop off location must be an array of 2 numbers" })
     .refine(inLngLatRange, { message: LNG_LAT_MESSAGE }),
   stopAddress: z.array(z.number()).refine(inLngLatRange, { message: LNG_LAT_MESSAGE }).optional(),
@@ -42,32 +39,24 @@ const bookingBodySchema = z.object({
   tripNote: z.string().optional(),
   internalPrivateNote: z.string().optional(),
 
-  tripType: z.enum(TRIP_TYPES, {
-    required_error: "Trip type is required",
-  }),
+  tripType: z.enum(TRIP_TYPES, requiredError("Trip type is required")),
   // Free text: each funding source defines its own trip reasons.
   tripReason: z
-    .string({ required_error: "Trip reason is required" })
+    .string(requiredError("Trip reason is required"))
     .trim()
     .min(1, "Trip reason is required")
     .max(100, "Trip reason must be 100 characters or fewer"),
   passengerSeats: z
-    .number({ required_error: "Passenger seats is required" })
+    .number(requiredError("Passenger seats is required"))
     .int()
     .min(1, { message: "Passenger seats must be at least 1" }),
 
   payerSource: z.string().optional(),
   programContext: z.string().optional(),
 
-  serviceDate: z.string({
-    required_error: "Service date is required",
-  }),
-  appointmentTime: z.string({
-    required_error: "Appointment time is required",
-  }),
-  pickupTime: z.string({
-    required_error: "Pickup time is required",
-  }),
+  serviceDate: z.string(requiredError("Service date is required")),
+  appointmentTime: z.string(requiredError("Appointment time is required")),
+  pickupTime: z.string(requiredError("Pickup time is required")),
   returnTime: z.string().optional(),
   returnDate: z
     .string()
