@@ -205,6 +205,22 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
       required: false,
       default: 0,
     },
+    /**
+     * QA 2026-12-19: the fare as quoted, kept when a cancel / no-show replaces
+     * the billable fare (often with $0), so history still shows the quote.
+     */
+    originalQuote: {
+      type: new Schema(
+        {
+          totalPrice: Number,
+          passengerCoPay: Number,
+          organizationContribution: Number,
+          recordedAt: Date,
+        },
+        { _id: false },
+      ),
+      required: false,
+    },
     calculatedRouteMileage: { type: Number, required: false },
     actualGpsMileage: { type: Number, required: false },
     straightLineMileage: { type: Number, required: false },

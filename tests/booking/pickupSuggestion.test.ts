@@ -119,6 +119,23 @@ describe("pure calculation", () => {
 });
 
 describe("suggestPickupTime", () => {
+  it("QA 2026-12-19: the picked route's minutes are used as-is (42 min → 9:13 AM)", async () => {
+    const estimate = jest.fn(async () => minutesOf(40 * 60));
+    const result = await suggestPickupTime(
+      input({ appointmentTime: "10:00 AM", routeDurationMinutes: 42 }),
+      estimate,
+    );
+    expect(estimate).not.toHaveBeenCalled();
+    expect(result.driveMinutes).toBe(42);
+    expect(result.pickupTime).toBe("9:13 AM");
+    expect(result.durationSource).toBe("selected_route");
+  });
+
+  it("without a picked route the traffic estimate is used and labelled", async () => {
+    const result = await suggestPickupTime(input(), async () => minutesOf(25 * 60));
+    expect(result.durationSource).toBe("estimate");
+  });
+
   it("client example end to end: 1:30 PM pickup, latest booking 11:30 AM", async () => {
     const estimate = jest.fn(async () => minutesOf(25 * 60));
     const result = await suggestPickupTime(input(), estimate);

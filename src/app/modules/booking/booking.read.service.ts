@@ -154,7 +154,8 @@ export const getAllBookingsFromDB = async (
     .sort()
     .paginate()
     .populate(["userId", "driverId", "mobilityRequirements", "payerSource"], {
-      userId: "firstName lastName middleName profile",
+      // QA 2026-12-19: phone and date of birth for the trip editor (Phone / Age).
+      userId: "firstName lastName middleName profile contact dateOfBirth",
       driverId: "firstName lastName middleName profile contact",
       mobilityRequirements: "name price icon",
       payerSource: "name type",
@@ -203,7 +204,7 @@ export const getAllApprovedBookingsFromDB = async (
     .sort()
     .paginate();
   qb.modelQuery = qb.modelQuery.populate([
-    { path: "userId", select: "firstName lastName middleName profile" },
+    { path: "userId", select: "firstName lastName middleName profile contact dateOfBirth" },
     { path: "mobilityRequirements", select: "name price icon" },
     { path: "driverId", select: "firstName lastName middleName" },
     { path: "payerSource", select: "name type" },

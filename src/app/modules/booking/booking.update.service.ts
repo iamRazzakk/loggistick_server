@@ -61,6 +61,9 @@ import { businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTim
 import { noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
 
 
+/** Off-duty drivers can be assigned only to trips at least this far ahead. */
+const OFF_DUTY_MIN_LEAD_MS = 2 * 60 * 60 * 1000;
+
 const PRICING_INPUTS = [
   "pickupLocation",
   "dropOffLocation",
@@ -283,6 +286,107 @@ const loadBooking = async (id: string) => {
   }
 };
 
+/**
+ * Cancellation / no-show charges for a trip, before the charge outcome
+ * (who pays) is applied. Used by the cancel itself and by the cancel preview
+ * the dashboard shows before staff confirm (QA 2026-12-19).
+ */
+export const cancelCharges = async (
+  existing: IBooking,
+  opts: { chargeAsNoShow: boolean; organizationContribution?: number; passengerCoPay?: number },
+) => {
+  const chargeAsNoShow = opts.chargeAsNoShow;
+  let freeCancel = false;
+  let hoursBeforePickup: number | null = null;
+  let freeWindowHours: number | null = null;
+  // FS share only — do not fall back to totalPrice (that is org + copay).
+  let fundingSourceCharge =
+    opts.organizationContribution ??
+    existing.organizationContribution ??
+    0;
+  let passengerCopay = opts.passengerCoPay ?? existing.passengerCoPay ?? 0;
+
+  const countyId = (existing as IBooking & { countyId?: Types.ObjectId })
+    .countyId;
+  if (countyId) {
+    const county = await County.findById(countyId)
+      .select("cancellationNoShow timezone")
+      .lean();
+    const fees = county?.cancellationNoShow;
+    if (fees) {
+      if (chargeAsNoShow) {
+        if (fees.noShowPassenger != null) {
+          passengerCopay = fees.noShowPassenger;
+        }
+        if (fees.noShowFundingSource != null) {
+          fundingSourceCharge = fees.noShowFundingSource;
+        }
+      } else {
+        const windowHrs = fees.freeCancellationWindowHours ?? 2;
+        // PREVIOUS IMPLEMENTATION: Date.parse(`${serviceDate}T${pickupTime}`)
+        // was NaN for stored "10:30 AM" times (and server-zone for "HH:mm"),
+        // so every cancel counted as late and got the late-cancel fee.
+        const pickupMinutes = clockToMinutes(existing.pickupTime || "00:00");
+        const pickupMs =
+          pickupMinutes == null
+            ? null
+            : businessDateTimeToInstant(
+                String(existing.serviceDate ?? ""),
+                pickupMinutes,
+                timeZoneOf(county),
+              );
+        const hoursBefore =
+          pickupMs != null && Number.isFinite(pickupMs)
+            ? (pickupMs - Date.now()) / (1000 * 60 * 60)
+            : null;
+        freeWindowHours = windowHrs;
+        hoursBeforePickup = hoursBefore;
+        freeCancel = hoursBefore != null && hoursBefore >= windowHrs;
+        if (freeCancel) {
+          passengerCopay = 0;
+          fundingSourceCharge = 0;
+        } else {
+          if (fees.lateCancellationPassenger != null) {
+            passengerCopay = fees.lateCancellationPassenger;
+          }
+          if (fees.lateCancellationFundingSource != null) {
+            fundingSourceCharge = fees.lateCancellationFundingSource;
+          }
+        }
+      }
+    }
+  }
+  return { fundingSourceCharge, passengerCopay, freeCancel, hoursBeforePickup, freeWindowHours };
+};
+
+/**
+ * QA 2026-12-19: what cancelling (or a no-show) would charge right now, for
+ * the dashboard's cancel dialog. Same calculation as the cancel itself.
+ */
+export const getCancelPreviewFromDB = async (id: string, user: JwtPayload) => {
+  const existing = await loadBooking(id);
+  if (!existing) throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
+  assertRecordInScope(await getDataScope(user), existing.countyId, "Booking not found");
+
+  const preview = async (chargeAsNoShow: boolean) => {
+    const c = await cancelCharges(existing, { chargeAsNoShow });
+    const outcome = chargeAsNoShow
+      ? (existing.noShowOutcome ?? "both")
+      : (existing.cancellationOutcome ?? "both");
+    const fare = fareAfterChargeOutcome(c.fundingSourceCharge, c.passengerCopay, outcome);
+    return {
+      passengerCoPay: fare.passengerCoPay,
+      organizationContribution: fare.organizationContribution,
+      totalPrice: fare.totalPrice,
+      freeCancel: c.freeCancel,
+      hoursBeforePickup:
+        c.hoursBeforePickup == null ? null : Math.round(c.hoursBeforePickup * 10) / 10,
+      freeWindowHours: c.freeWindowHours,
+    };
+  };
+  return { cancel: await preview(false), noShow: await preview(true) };
+};
+
 export const updateBookingInDB = async (
   id: string,
   payload: IBooking,
@@ -414,12 +518,30 @@ export const updateBookingInDB = async (
   // Only staff can (re)assign a driver, so only staff reach the duty lookup.
   if (payload.driverId) {
     await assertAssignableDriver(payload.driverId);
-    const onDuty = await isDriverOnDuty(String(payload.driverId));
+    const driverId = String(payload.driverId);
+    // QA 2026-12-19: dispatch plans trips ahead, so an off-duty driver may be
+    // assigned (the dashboard warns). Still refused when the driver can't go
+    // on duty (expired required document) or the pickup is too soon for an
+    // off-duty driver to see it.
+    const onDuty = await isDriverOnDuty(driverId);
     if (!onDuty) {
-      throw new ApiError(
-        StatusCodes.BAD_REQUEST,
-        "This driver is currently off duty. Please assign another driver who is on duty.",
-      );
+      const { expiredDocumentDutyBlock } = await import("../driverDocuments");
+      if (await expiredDocumentDutyBlock(driverId)) {
+        throw new ApiError(
+          StatusCodes.BAD_REQUEST,
+          "This driver has an expired required document and can't take trips until a new one is approved.",
+        );
+      }
+      const serviceDate = String(payload.serviceDate ?? existing.serviceDate ?? "");
+      const pickupMin = clockToMinutes(String(payload.pickupTime ?? existing.pickupTime ?? ""));
+      const pickupAt =
+        pickupMin == null ? null : businessDateTimeToInstant(serviceDate, pickupMin);
+      if (pickupAt != null && Number.isFinite(pickupAt) && pickupAt - Date.now() < OFF_DUTY_MIN_LEAD_MS) {
+        throw new ApiError(
+          StatusCodes.BAD_REQUEST,
+          "This driver is off duty and the pickup is less than 2 hours away. Assign a driver who is on duty.",
+        );
+      }
     }
   }
 
@@ -453,6 +575,8 @@ export const updateBookingInDB = async (
   // Server-set audit fields; clients may only send noShowReason.
   delete (payload as Partial<IBooking>).ruleOverrides;
   delete (payload as Partial<IBooking>).auditTrail;
+  // Server-kept record of the quote (set on cancel / no-show below).
+  delete (payload as Partial<IBooking>).originalQuote;
   delete (payload as Partial<IBooking>).bookingChannel;
   delete payload.noShowAt;
   delete payload.noShowBy;
@@ -671,61 +795,12 @@ export const updateBookingInDB = async (
       ? (existing.noShowOutcome ?? "both")
       : (payload.cancellationOutcome ?? existing.cancellationOutcome ?? "both");
 
-    // FS share only — do not fall back to totalPrice (that is org + copay).
-    let fundingSourceCharge =
-      payload.organizationContribution ??
-      existing.organizationContribution ??
-      0;
-    let passengerCopay = payload.passengerCoPay ?? existing.passengerCoPay ?? 0;
-
-    const countyId = (existing as IBooking & { countyId?: Types.ObjectId })
-      .countyId;
-    if (countyId) {
-      const county = await County.findById(countyId)
-        .select("cancellationNoShow timezone")
-        .lean();
-      const fees = county?.cancellationNoShow;
-      if (fees) {
-        if (chargeAsNoShow) {
-          if (fees.noShowPassenger != null) {
-            passengerCopay = fees.noShowPassenger;
-          }
-          if (fees.noShowFundingSource != null) {
-            fundingSourceCharge = fees.noShowFundingSource;
-          }
-        } else {
-          const windowHrs = fees.freeCancellationWindowHours ?? 2;
-          // PREVIOUS IMPLEMENTATION: Date.parse(`${serviceDate}T${pickupTime}`)
-          // was NaN for stored "10:30 AM" times (and server-zone for "HH:mm"),
-          // so every cancel counted as late and got the late-cancel fee.
-          const pickupMinutes = clockToMinutes(existing.pickupTime || "00:00");
-          const pickupMs =
-            pickupMinutes == null
-              ? null
-              : businessDateTimeToInstant(
-                  String(existing.serviceDate ?? ""),
-                  pickupMinutes,
-                  timeZoneOf(county),
-                );
-          const hoursBefore =
-            pickupMs != null && Number.isFinite(pickupMs)
-              ? (pickupMs - Date.now()) / (1000 * 60 * 60)
-              : null;
-          const freeCancel = hoursBefore != null && hoursBefore >= windowHrs;
-          if (freeCancel) {
-            passengerCopay = 0;
-            fundingSourceCharge = 0;
-          } else {
-            if (fees.lateCancellationPassenger != null) {
-              passengerCopay = fees.lateCancellationPassenger;
-            }
-            if (fees.lateCancellationFundingSource != null) {
-              fundingSourceCharge = fees.lateCancellationFundingSource;
-            }
-          }
-        }
-      }
-    }
+    // QA 2026-12-19: one calculation for the cancel and its preview.
+    const { fundingSourceCharge, passengerCopay } = await cancelCharges(existing, {
+      chargeAsNoShow,
+      organizationContribution: payload.organizationContribution,
+      passengerCoPay: payload.passengerCoPay,
+    });
 
     const adjusted = fareAfterChargeOutcome(
       fundingSourceCharge,
@@ -740,6 +815,15 @@ export const updateBookingInDB = async (
       (existing.passengerCoPay ?? 0) >= adjusted.passengerCoPay
     ) {
       adjusted.paymentStatus = "paid";
+    }
+    // QA 2026-12-19: keep the quote (first time only) before the fare changes.
+    if (!existing.originalQuote) {
+      payload.originalQuote = {
+        totalPrice: existing.totalPrice ?? 0,
+        passengerCoPay: existing.passengerCoPay ?? 0,
+        organizationContribution: existing.organizationContribution ?? 0,
+        recordedAt: new Date(),
+      };
     }
     Object.assign(payload, adjusted);
     if (!isNoShow) payload.cancelledBy = new Types.ObjectId(user.id);

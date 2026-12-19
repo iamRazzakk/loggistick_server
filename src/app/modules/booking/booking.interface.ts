@@ -71,6 +71,13 @@ export type IBooking = {
    * Hidden from the passenger role. With `passengerCoPay`, makes up `totalPrice`.
    */
   organizationContribution?: number;
+  /** QA 2026-12-19: quoted fare kept when a cancel / no-show changes the billable fare. */
+  originalQuote?: {
+    totalPrice?: number;
+    passengerCoPay?: number;
+    organizationContribution?: number;
+    recordedAt?: Date;
+  };
   calculatedRouteMileage?: number | null;
   actualGpsMileage?: number | null;
   straightLineMileage?: number;

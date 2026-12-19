@@ -17,6 +17,7 @@ import {
   pickupInstant,
   scheduleTripTimers,
   scheduleWillCallLimit,
+  resolveTripAlerts,
 } from "../notify";
 import { User } from "../user";
 import { Booking } from "./booking.model";
@@ -318,6 +319,15 @@ export const noticeTripUpdated = (params: {
     }
 
     const statusNow = (s: string) => after.bookingStatus === s && before.bookingStatus !== s;
+    // QA 2026-12-19: a closed trip's urgent alerts need no action any more.
+    const closedNow = ["cancelled", "completed", "trip-completed", "no-show"].find(statusNow);
+    if (closedNow || (rejection && after.isApproved !== before.isApproved)) {
+      // Never blocks the notices below.
+      await resolveTripAlerts(
+        id,
+        rejection ? "Trip declined" : `Trip ${String(closedNow).replace("trip-", "")}`,
+      ).catch((e: Error) => errorLogger.error(`resolveTripAlerts failed: ${e?.message}`));
+    }
     // N-23 / N-24 / N-63: the rider who cancels gets the confirmation.
     if (statusNow("cancelled") && !rejection) {
       if (actor?.role === USER_ROLES.USER) {

@@ -28,6 +28,16 @@ export const presentBookingForViewer = <T>(booking: T, role?: string): T => {
   }
   delete copy.adminStatus;
   // Dispatch's private note was returned to riders and drivers too.
+  if (
+    role === USER_ROLES.DRIVER &&
+    copy.userId &&
+    typeof copy.userId === "object" &&
+    "dateOfBirth" in (copy.userId as object)
+  ) {
+    // Staff need the rider's date of birth (age); drivers don't.
+    const { dateOfBirth: _dob, ...rider } = copy.userId as Record<string, unknown>;
+    copy.userId = rider;
+  }
   if (role === USER_ROLES.USER || role === USER_ROLES.DRIVER) {
     delete copy.internalPrivateNote;
     // Staff audit (who did what, internal note edits, overrides).
@@ -36,6 +46,11 @@ export const presentBookingForViewer = <T>(booking: T, role?: string): T => {
   }
   if (role !== USER_ROLES.USER) return copy as T;
   for (const key of FARE_KEYS) delete copy[key];
+  // The rider sees only their own share of the original quote.
+  if (copy.originalQuote && typeof copy.originalQuote === "object") {
+    const q = copy.originalQuote as { passengerCoPay?: number; recordedAt?: Date };
+    copy.originalQuote = { passengerCoPay: q.passengerCoPay, recordedAt: q.recordedAt };
+  }
   if (copy.passengerCoPay != null) copy.price = copy.passengerCoPay;
   return copy as T;
 };

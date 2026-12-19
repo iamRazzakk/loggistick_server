@@ -103,7 +103,7 @@ describe("notify()", () => {
     const mail = (mockEmailAdd.mock.calls[0] as any[])[1];
     expect(mail.to).toBe("rider@example.com");
     expect(mail.subject).toBe("LOGISS RIDES: Trip confirmed");
-    expect(mail.html).toContain(`Trip #${TRIP.slice(-6).toUpperCase()} on 12/24/2026 at 10:30 AM`);
+    expect(mail.html).toContain(`Trip #LOGISS-${TRIP.slice(-6).toUpperCase()} on 12/24/2026, pickup 10:30 AM`);
     const sms = smsQueue.add.mock.calls[0][1];
     expect(sms.to).toBe("+12025550101");
     // The approving admin is not told about their own action.

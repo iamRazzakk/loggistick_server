@@ -54,6 +54,8 @@ const notificationSchema = new Schema<INotification, NotificationModel>(
     ackRequired: { type: Boolean, required: false },
     acknowledgedAt: { type: Date, required: false },
     acknowledgedBy: { type: Schema.Types.ObjectId, ref: "User", required: false },
+    resolvedAt: { type: Date, required: false },
+    resolvedReason: { type: String, required: false },
   },
   {
     timestamps: true,

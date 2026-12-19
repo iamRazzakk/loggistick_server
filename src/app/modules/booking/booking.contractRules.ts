@@ -130,7 +130,14 @@ export const tripReasonBlockedMessage = (
   zone: ZoneName,
   fundingSource?: string,
 ) => {
-  const area = fundingSource?.trim() || "the service area";
+  const name = fundingSource?.trim();
+  // QA 2026-12-19: a bare "Chesterfield" read unclear; name the county the
+  // client's sentence names. Names that already say County/City/etc. stay as is.
+  const area = !name
+    ? "the service area"
+    : /\b(county|city|parish|borough|area|region|district)$/i.test(name)
+      ? name
+      : `${name} County`;
   return `Booking not permitted. ${reason.trim()} trips ${zone} ${area} are not allowed under this Funding Source policy.`;
 };
 

@@ -16,7 +16,11 @@ export type BookingForNotice = {
 
 const idOf = (v: unknown) => (v == null ? "" : String((v as { _id?: unknown })?._id ?? v));
 
-export const tripNo = (id: unknown) => idOf(id).slice(-6).toUpperCase();
+/** QA 2026-12-19: the canonical trip number everywhere: "LOGISS-30D91E". */
+export const tripNo = (id: unknown) => {
+  const short = idOf(id).slice(-6).toUpperCase();
+  return short ? `LOGISS-${short}` : "";
+};
 
 export const usDate = (day?: string) => {
   if (!day) return "";

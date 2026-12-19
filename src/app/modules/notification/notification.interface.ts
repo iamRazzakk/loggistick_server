@@ -75,6 +75,9 @@ export type INotification = {
   ackRequired?: boolean;
   acknowledgedAt?: Date;
   acknowledgedBy?: Types.ObjectId;
+  /** QA 2026-12-19: closed by the system (e.g. trip cancelled), not acknowledged by a person. */
+  resolvedAt?: Date;
+  resolvedReason?: string;
   createdAt?: Date;
 };
 

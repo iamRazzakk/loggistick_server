@@ -8,8 +8,12 @@ jest.mock("../../src/app/modules/booking", () => ({
 const mockNotify = jest.fn(async (event: string, _ctx?: any) => ({ event, queued: 1, skipped: 0 }));
 jest.mock("../../src/app/modules/notify/notify.service", () => ({ notify: (e: string, c: any) => mockNotify(e, c) }));
 let mockAcked = false;
+const mockUpdateMany = jest.fn(async (..._a: any[]) => ({ modifiedCount: 1 }));
 jest.mock("../../src/app/modules/notification", () => ({
-  Notification: { exists: async () => (mockAcked ? { _id: "n" } : null) },
+  Notification: {
+    exists: async () => (mockAcked ? { _id: "n" } : null),
+    updateMany: (...args: any[]) => mockUpdateMany(...args),
+  },
 }));
 jest.mock("../../src/app/modules/notify/notify.model", () => ({
   ...jest.requireActual("../../src/app/modules/notify/notify.model"),
@@ -127,5 +131,22 @@ describe("escalation", () => {
     mockAcked = false;
     await processEscalation({ dedupeKey: "k", label: "No driver yet", minutes: 15 });
     expect(mockNotify).toHaveBeenCalledWith("system.escalation", expect.objectContaining({ dedupeKey: "system.escalation:k" }));
+  });
+
+  it("QA 2026-12-19: no escalation for a trip cancelled before it fired; its alerts are resolved", async () => {
+    mockTrip = { _id: "b1", bookingStatus: "cancelled", isApproved: "approved" };
+    const r = await processEscalation({ dedupeKey: "k", label: "Urgent", minutes: 15, entityType: "booking", entityId: "b1" });
+    expect(r).toBe("stale");
+    expect(mockNotify).not.toHaveBeenCalled();
+    expect(mockUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ entityId: "b1", acknowledgedAt: null, resolvedAt: null }),
+      { $set: expect.objectContaining({ resolvedReason: "Trip cancelled" }) },
+    );
+  });
+
+  it("still escalates for an open trip", async () => {
+    mockTrip = { _id: "b2", bookingStatus: "pending", isApproved: "approved" };
+    await processEscalation({ dedupeKey: "k2", label: "Urgent", minutes: 15, entityType: "booking", entityId: "b2" });
+    expect(mockNotify).toHaveBeenCalledWith("system.escalation", expect.anything());
   });
 });

@@ -187,7 +187,7 @@ describe("resend and preview", () => {
   it("preview renders sample values", () => {
     const p = previewTemplate({ event: "trip.approved", audience: "rider" });
     expect(p.title).toBe("Trip confirmed");
-    expect(p.body).toContain("Trip #A1B2C3 on 12/24/2026 at 10:30 AM");
+    expect(p.body).toContain("Trip #LOGISS-A1B2C3 on 12/24/2026, pickup 10:30 AM");
     expect(p.sms.startsWith("LOGISS RIDES: ")).toBe(true);
     expect(() => previewTemplate({ event: "nope" })).toThrow("Unknown event");
   });

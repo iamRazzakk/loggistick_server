@@ -27,7 +27,7 @@ import { effectiveEvent, getNotifySettings, updateNotifySettings } from "./notif
 import { dispatchJob, maskEmail } from "./notify.service";
 
 const SAMPLE_VARS = {
-  tripNo: "A1B2C3",
+  tripNo: "LOGISS-A1B2C3",
   date: "12/24/2026",
   time: "10:30 AM",
   riderName: "Jane Rider",

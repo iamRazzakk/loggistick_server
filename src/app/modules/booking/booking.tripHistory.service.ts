@@ -134,7 +134,8 @@ export const getTripHistoryFromDB = async (
     .filter()
     .sort()
     .populate(["userId", "driverId", "mobilityRequirements", "payerSource"], {
-      userId: "firstName lastName middleName profile",
+      // QA 2026-12-19: phone and date of birth for the trip editor (Phone / Age).
+      userId: "firstName lastName middleName profile contact dateOfBirth",
       driverId: "firstName lastName middleName profile",
       mobilityRequirements: "name price icon",
       payerSource: "name type",

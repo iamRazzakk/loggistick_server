@@ -24,5 +24,6 @@ export {
   processWillCallLimit,
   processEscalation,
   processHourlyTick,
+  resolveTripAlerts,
 } from "./notify.jobs";
 export { describeTripChanges } from "./notify.changes";

@@ -117,8 +117,13 @@ const isDriverOnDuty = jest.fn(async () => true);
 jest.mock("../../src/app/modules/driverduty", () => ({
   isDriverOnDuty: (...a: any[]) => (isDriverOnDuty as any)(...a),
 }));
+const expiredDocumentDutyBlock = jest.fn(async (..._a: any[]): Promise<string | null> => null);
+jest.mock("../../src/app/modules/driverDocuments", () => ({
+  expiredDocumentDutyBlock: (...a: any[]) => expiredDocumentDutyBlock(...a),
+}));
+let mockCounty: any = null;
 jest.mock("../../src/app/modules/serviceAndTariff", () => ({
-  County: { findById: () => makeQuery(null) },
+  County: { findById: () => makeQuery(mockCounty) },
 }));
 const assertRules = jest.fn(async (_i: any) => ({
   county: { _id: COUNTY, payersId: null },
@@ -831,12 +836,35 @@ describe("driver assignment eligibility", () => {
     expect(isDriverOnDuty).not.toHaveBeenCalled();
   });
 
-  it("PATCH: an eligible driver still has to be on duty", async () => {
+  // QA 2026-12-19: dispatch may plan a future trip for an off-duty driver.
+  it("PATCH: an off-duty driver can be assigned to a later trip", async () => {
     bookingDoc = makeDoc({ bookingStatus: "confirmed", driverId: undefined });
     isDriverOnDuty.mockResolvedValueOnce(false);
     await expect(
       BookingServices.updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER } as any, admin),
-    ).rejects.toMatchObject({ statusCode: 400 });
+    ).resolves.toBeTruthy();
+  });
+
+  it("PATCH: off duty + pickup in under 2 hours is refused", async () => {
+    const soon = new Date(Date.now() + 30 * 60_000);
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(soon);
+    const hm = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(soon);
+    bookingDoc = makeDoc({ bookingStatus: "confirmed", driverId: undefined, serviceDate: day, pickupTime: hm });
+    isDriverOnDuty.mockResolvedValueOnce(false);
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER } as any, admin),
+    ).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/less than 2 hours/) });
+  });
+
+  it("PATCH: off duty with an expired required document is refused", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "confirmed", driverId: undefined });
+    isDriverOnDuty.mockResolvedValueOnce(false);
+    expiredDocumentDutyBlock.mockResolvedValueOnce("Your License has expired.");
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER } as any, admin),
+    ).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/expired required document/) });
   });
 });
 
@@ -1300,5 +1328,48 @@ describe("Will Call activation (QA-10)", () => {
     const w = JSON.stringify((findOneAndUpdate.mock.calls[0] ?? findByIdAndUpdate.mock.calls[0])?.[1] ?? {});
     expect(w).not.toContain("activated");
     expect(w).not.toContain("outbound");
+  });
+});
+
+// QA 2026-12-19: the cancel dialog shows the same fee the cancel then charges.
+describe("cancel preview", () => {
+  const FEES = {
+    freeCancellationWindowHours: 2,
+    lateCancellationPassenger: 10,
+    lateCancellationFundingSource: 25,
+    noShowPassenger: 15,
+    noShowFundingSource: 30,
+  };
+  afterEach(() => {
+    mockCounty = null;
+  });
+
+  it("late cancel: preview and the cancel agree; the quote is kept", async () => {
+    const soon = new Date(Date.now() + 30 * 60_000);
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(soon);
+    const hm = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(soon);
+    mockCounty = { cancellationNoShow: FEES, timezone: "America/New_York" };
+    bookingDoc = makeDoc({
+      bookingStatus: "confirmed", serviceDate: day, pickupTime: hm, countyId: COUNTY,
+      totalPrice: 47.38, passengerCoPay: 10, organizationContribution: 37.38,
+    });
+    const preview = await BookingServices.getCancelPreviewFromDB(BOOKING, admin as any);
+    expect(preview.cancel).toMatchObject({ freeCancel: false, passengerCoPay: 10, organizationContribution: 25, totalPrice: 35 });
+    expect(preview.noShow).toMatchObject({ passengerCoPay: 15, organizationContribution: 30, totalPrice: 45 });
+
+    await BookingServices.updateBookingInDB(BOOKING, { bookingStatus: "cancelled" } as any, admin as any);
+    const written = (findOneAndUpdate.mock.calls.slice(-1)[0] as any[])[1];
+    const set = written.$set ?? written;
+    expect(set).toMatchObject({ passengerCoPay: 10, organizationContribution: 25, totalPrice: 35 });
+    expect(set.originalQuote).toMatchObject({ totalPrice: 47.38, passengerCoPay: 10, organizationContribution: 37.38 });
+  });
+
+  it("cancel well ahead is free", async () => {
+    mockCounty = { cancellationNoShow: FEES, timezone: "America/New_York" };
+    bookingDoc = makeDoc({ bookingStatus: "confirmed", countyId: COUNTY, passengerCoPay: 10, organizationContribution: 37.38 });
+    const preview = await BookingServices.getCancelPreviewFromDB(BOOKING, admin as any);
+    expect(preview.cancel).toMatchObject({ freeCancel: true, totalPrice: 0, freeWindowHours: 2 });
   });
 });

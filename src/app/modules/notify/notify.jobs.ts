@@ -85,9 +85,50 @@ export const processWillCallLimit = async ({ bookingId, requestedAt, minutes }: 
   });
 };
 
+const CLOSED_TRIP = ["cancelled", "completed", "trip-completed", "no-show"];
+
+/**
+ * QA 2026-12-19: a trip that is cancelled / finished needs no action any more.
+ * Marks its open urgent / must-acknowledge alerts resolved (history is kept),
+ * so the bell stops showing them as actionable.
+ */
+export const resolveTripAlerts = async (bookingId: string, reason: string) => {
+  const res = await Notification.updateMany(
+    {
+      entityType: { $in: ["booking", "booking_series"] },
+      entityId: String(bookingId),
+      $or: [{ urgency: "urgent" }, { ackRequired: true }],
+      acknowledgedAt: null,
+      resolvedAt: null,
+    },
+    { $set: { resolvedAt: new Date(), resolvedReason: reason, read: true } },
+  );
+  return res.modifiedCount ?? 0;
+};
+
+/** Why a trip no longer needs action, or null while it is still open. */
+const closedTripReason = async (bookingId: string) => {
+  const Booking = await bookingModel();
+  const b = await Booking.findById(bookingId).select("bookingStatus isApproved").lean<TripDoc>();
+  if (!b) return "Trip no longer exists";
+  if (b.isApproved === "rejected") return "Trip declined";
+  const status = String(b.bookingStatus ?? "");
+  return CLOSED_TRIP.includes(status) ? `Trip ${status.replace("trip-", "")}` : null;
+};
+
 export const processEscalation = async (job: EscalationJob) => {
   const acked = await Notification.exists({ dedupeKey: job.dedupeKey, acknowledgedAt: { $ne: null } });
   if (acked) return "acknowledged";
+  const resolved = await Notification.exists({ dedupeKey: job.dedupeKey, resolvedAt: { $ne: null } });
+  if (resolved) return "resolved";
+  // Re-check the trip right before escalating: cancelled/finished = no escalation.
+  if (job.entityType === "booking" && job.entityId) {
+    const closed = await closedTripReason(job.entityId);
+    if (closed) {
+      await resolveTripAlerts(job.entityId, closed);
+      return "stale";
+    }
+  }
   return notify("system.escalation", {
     entityType: job.entityType as never,
     entityId: job.entityId,

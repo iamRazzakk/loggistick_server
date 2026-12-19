@@ -181,6 +181,17 @@ const getBookingById = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+// QA 2026-12-19: the fee a cancel / no-show would charge, shown before confirming.
+const getCancelPreview = catchAsync(async (req: Request, res: Response) => {
+  const data = await BookingServices.getCancelPreviewFromDB(req.params.id, req.user);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Cancellation preview",
+    data,
+  });
+});
+
 const getScheduledBookings = catchAsync(async (req: Request, res: Response) => {
   const bookings = await BookingServices.getScheduledBookingsFromDB(
     req.query,
@@ -328,6 +339,8 @@ const suggestPickup = catchAsync(async (req: Request, res: Response) => {
     appointmentTime: String(req.body.appointmentTime ?? ""),
     countyId: isRider ? undefined : req.body.countyId,
     userId: isRider ? req.user?.id : req.body.userId,
+    routeDurationMinutes:
+      req.body.routeDurationMinutes == null ? undefined : Number(req.body.routeDurationMinutes),
   });
   sendResponse(res, {
     statusCode: StatusCodes.OK,
@@ -364,6 +377,7 @@ export const BookingController = {
   getRouteLine,
   checkContractRules,
   suggestPickup,
+  getCancelPreview,
   createBooking,
   getAllMyBookings,
   getAllBookings,

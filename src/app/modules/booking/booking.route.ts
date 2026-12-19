@@ -143,6 +143,14 @@ router
     requireDispatcherAction("view", "/bookings/fare-payment"),
     BookingController.calculateTotalTripPrice,
   );
+// QA 2026-12-19: staff see the actual cancel / no-show fee before confirming.
+router
+  .route("/:id/cancel-preview")
+  .get(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    checkDispatcherRoute("/bookings"),
+    BookingController.getCancelPreview,
+  );
 // Will Call: the rider (or staff for them) asks for the return ride.
 router
   .route("/:id/request-return")

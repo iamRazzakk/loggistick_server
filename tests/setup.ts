@@ -47,6 +47,7 @@ jest.mock("../src/app/modules/notify", () => {
     processWillCallLimit: jest.fn(async () => undefined),
     processEscalation: jest.fn(async () => undefined),
     processHourlyTick: jest.fn(async () => undefined),
+    resolveTripAlerts: jest.fn(async () => 0),
   };
   return Object.defineProperties(stubs, {
     NOTIFY_EVENTS: lazy("notify.catalog", "NOTIFY_EVENTS"),

@@ -67,7 +67,8 @@ export type EventDef = {
 
 const T = (title: string, body: string): Template => ({ title, body });
 const TRIP = "Trip #{{tripNo}}";
-const WHEN = "{{date}} at {{time}}";
+// QA 2026-12-19: the time is the pickup time; say so.
+const WHEN = "{{date}}, pickup {{time}}";
 
 const defs: EventDef[] = [
   // ---------- 3. Account registration and user management ----------
@@ -263,7 +264,7 @@ const defs: EventDef[] = [
     staffRoute: "/bookings",
     templates: {
       rider: T("Same-day request received", `We received your same-day request ${TRIP} at {{time}}. Dispatch is on it.`),
-      staff: T("Same-day trip request", `${TRIP} for {{riderName}} today at {{time}}.`),
+      staff: T("Same-day trip request", `${TRIP} for {{riderName}} today, pickup {{time}}.`),
     },
   },
   {
@@ -277,7 +278,7 @@ const defs: EventDef[] = [
     legacy: { rider: ["push"], dispatch: ["dashboard"] },
     staffRoute: "/bookings",
     templates: {
-      rider: T("Recurring trips booked", "{{count}} recurring trips are booked, starting {{date}} at {{time}}."),
+      rider: T("Recurring trips booked", "{{count}} recurring trips are booked, starting {{date}}, pickup {{time}}."),
       staff: T("Recurring trips booked", "{{count}} recurring trips for {{riderName}}."),
     },
   },
@@ -360,7 +361,7 @@ const defs: EventDef[] = [
     urgency: "normal",
     channels: { rider: ["email", "push"] },
     templates: {
-      rider: T("Trip reminder", `Reminder: ${TRIP} picks you up ${WHEN} at {{pickup}}.`),
+      rider: T("Trip reminder", `Reminder: ${TRIP} picks you up on {{date}} at {{time}} from {{pickup}}.`),
     },
   },
   {
