@@ -15,11 +15,11 @@ router.post(
   DriverTrackingController.recordLocations,
 );
 
-// QA-15: dispatch map (Live Trips).
+// QA-15: dispatch map (Live Trips, and the map on Operations).
 router.get(
   "/live",
   auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
-  checkDispatcherRoute("/live"),
+  checkDispatcherRoute("/live", "/operations"),
   DriverTrackingController.getLiveDrivers,
 );
 

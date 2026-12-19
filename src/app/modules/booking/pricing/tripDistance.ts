@@ -73,48 +73,15 @@ const routesApiMiles = async (from: LngLat, to: LngLat, key: string) => {
 };
 
 /**
- * Driving miles between two points. Tries the Routes API first, then the
- * legacy Distance Matrix API (only one of them needs to be enabled on the key).
+ * Driving miles between two points (Routes API), or null. The legacy Distance
+ * Matrix API is not enabled on the project (2026-12-19 audit), so there is no
+ * fallback to it: a null here means "no road distance" and measurePath then
+ * reports calculatedRouteMileage = null (pricing keeps the straight line).
  */
 const drivingMiles = async (from: LngLat, to: LngLat) => {
   const key = config.googleMapApi?.apiKey;
   if (!key) return null;
-  const viaRoutes = await routesApiMiles(from, to, key);
-  if (viaRoutes != null) return viaRoutes;
-  return distanceMatrixMiles(from, to, key);
-};
-
-/** Legacy Distance Matrix API: driving distance in miles, or null. */
-const distanceMatrixMiles = async (from: LngLat, to: LngLat, key: string) => {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    const origin = `${from[1]},${from[0]}`;
-    const destination = `${to[1]},${to[0]}`;
-    const url =
-      "https://maps.googleapis.com/maps/api/distancematrix/json" +
-      `?origins=${encodeURIComponent(origin)}` +
-      `&destinations=${encodeURIComponent(destination)}` +
-      `&units=imperial&key=${encodeURIComponent(key)}`;
-    const response = await fetch(url, { signal: controller.signal });
-    const body = (await response.json()) as {
-      rows?: {
-        elements?: { status?: string; distance?: { value?: number } }[];
-      }[];
-    };
-    const element = body.rows?.[0]?.elements?.[0];
-    if (
-      element?.status !== "OK" ||
-      typeof element.distance?.value !== "number"
-    ) {
-      return null;
-    }
-    return element.distance.value / METERS_PER_MILE;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  return routesApiMiles(from, to, key);
 };
 
 export const measurePath = async (points: LngLat[], wantRoute: boolean) => {

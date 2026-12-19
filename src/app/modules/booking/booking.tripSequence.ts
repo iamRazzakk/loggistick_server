@@ -13,6 +13,7 @@ import { Types } from "mongoose";
 import { logger } from "../../../shared/logger";
 import { Booking } from "./booking.model";
 import { checkDriverApproaching } from "./booking.notify";
+import { recordTripFix } from "../drivertracking";
 
 /** Status a driver may set, and the one status it may come from. */
 export const DRIVER_STEPS: Record<string, readonly string[]> = {
@@ -158,4 +159,8 @@ export const rememberDriverLocation = async (
   } catch (error) {
     logger.error(`driver location save failed for ${bookingId}: ${String(error)}`);
   }
+  // Also into the driver's GPS history (Driver Tracking), thinned to ~1/min.
+  recordTripFix(driverId, lat, lng, now).catch((error) =>
+    logger.error(`driver trip fix not kept for tracking (${driverId}): ${String(error)}`),
+  );
 };

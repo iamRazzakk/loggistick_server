@@ -14,6 +14,20 @@ export const apiLimiter = rateLimit({
   },
 });
 
+// Dashboard maps proxy (/api/v1/maps): typing in an address box and listing
+// trips make many small calls; still capped so a leaked token can't run up
+// the Google bill.
+export const mapsLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 900,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: skipInTest,
+  message: {
+    message: "Too many map requests, please try again later",
+  },
+});
+
 export const notificationLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 20,

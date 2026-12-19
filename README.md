@@ -2,7 +2,7 @@
 
 Backend for a **Non-Emergency Medical Transportation (NEMT)** platform: riders book medical trips, dispatchers plan and assign them, drivers run them, and funding sources (insurance, programs, counties) pay for them.
 
-**Stack:** Node.js · Express 4 · TypeScript · MongoDB (Mongoose 8) · Redis · BullMQ · Socket.IO · Stripe · Firebase (Auth + Cloud Messaging) · Nodemailer
+**Stack:** Node.js · Express 4 · TypeScript · MongoDB (Mongoose 9) · Redis · BullMQ 6 · Zod 4 · Socket.IO · Stripe · Firebase (Auth + Cloud Messaging) · Nodemailer · Twilio (SMS) · Google Maps Platform (Routes, Places (New), Geocoding)
 
 Clients: **Rider app** and **Driver app** (Flutter), **Admin / Dispatcher dashboard** (React).
 
@@ -498,6 +498,8 @@ Queues live in Redis (`BULLMQIP` / `BULLMQPORT`). Workers are started by `server
 | `file-export` | `export.worker.ts` | Excel / CSV exports |
 | `report-assigned` | `report.worker.ts` | Report assignment follow-up |
 | driver duty queue | `driverduty.worker.ts` | Driver on/off-duty sessions |
+| notify queue | `notify.jobs.ts` / `notify.scheduler.ts` | Notification Management: event deliveries (push, email, SMS, dashboard), reminders, escalations, retries |
+| driver location flush | `drivertracking.processor.ts` | Moves buffered GPS points from Redis into `DriverLocation` every 5 minutes |
 
 ---
 
@@ -854,6 +856,42 @@ All `/auth` routes have the strict auth rate limit.
 | GET | `/notifications` | SA | | Broadcast history |
 | POST / GET | `/push-notification` | SA | | Send / list FCM push by role |
 
+### Notification Management — `/notify`
+
+Event-driven notifications (catalog in `notify.catalog.ts`). Settings are saved field by field, so two admins editing different events do not overwrite each other.
+
+| Method | Path | Roles | Description |
+| :--- | :--- | :--- | :--- |
+| GET / PATCH | `/notify/settings` | SA | Event catalog + settings (enabled, urgency, channels, templates, timing, routing, test mode) |
+| POST | `/notify/preview` | SA | Render a template with sample data |
+| POST | `/notify/test-send` | SA | Send one test message to the admin |
+| GET | `/notify/deliveries` | SA | Delivery history |
+| POST | `/notify/deliveries/:id/resend` | SA | Resend one delivery |
+| GET / PATCH | `/notify/preferences` | any signed-in user | Own channel preferences |
+| GET / PATCH | `/notify/preferences/:userId` | SA DP (`/riders`) | A rider's preferences |
+| POST | `/notify/acknowledge/:id` | SA DP | Acknowledge an urgent alert |
+| POST | `/notify/sms/inbound` | Twilio | Inbound SMS (STOP / START) |
+
+### Maps & driver tracking — `/maps`, `/driver-tracking`
+
+The dashboard calls Google through these endpoints, so the browser key only needs **Maps JavaScript API**. All Google calls use the server key `GOOGLE_MAPS_API_KEY`; the key is never returned or logged. `/maps` has its own rate limiter (`mapsLimiter`) because address typing sends many requests.
+
+| Method | Path | Roles | Scope | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| GET | `/maps/places/autocomplete` | SA DP | map pages | Address suggestions (Places API (New)) |
+| GET | `/maps/places/:placeId` | SA DP | map pages | Address + coordinates for a suggestion |
+| GET | `/maps/reverse-geocode` | SA DP | map pages | Street address for a point (Geocoding API; plus codes removed) |
+| GET | `/maps/route` | SA DP | map pages | Street route with live traffic (Routes API) |
+| POST | `/driver-tracking/locations` | DR | | Upload GPS points (on duty only) |
+| GET | `/driver-tracking/live` | SA DP | `/live` or `/operations` | Latest position of active drivers |
+| GET | `/driver-tracking/:driverId/track` | SA DP | `/driver-tracking` | GPS track for a time window (max 24 h) |
+
+**Coordinates:** stored and sent as GeoJSON order `[longitude, latitude]`. Text shown to people is `lat, lng`.
+
+**Google Cloud APIs the platform needs:** Maps JavaScript API (dashboard), Places API (New), Routes API, Geocoding API (server), Maps SDK for Android / iOS (apps). The legacy Places, Directions and Distance Matrix APIs are **not** used.
+
+GPS points: the driver app sends a point about once a minute while on duty (uploaded every 5 minutes), and live trip positions (socket `location:share`) are also saved to the track. Points are buffered in Redis, then stored in hourly `DriverLocation` documents with a 90-day TTL. Days are counted in `BUSINESS_TIME_ZONE`.
+
 ### Admin, reports & content
 
 | Method | Path | Roles | Scope | Description |
@@ -915,7 +953,16 @@ Copy `.env.example` to `.env`. Never commit `.env`.
 | `REDIS_HOST`, `REDIS_PORT` | yes | Redis (cache, OTP) |
 | `BULLMQIP`, `BULLMQPORT` | yes | Redis for BullMQ (usually the same) |
 | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | yes | Firebase Admin service account — push **and** social login. Must be the same Firebase project the apps sign in with |
-| `GOOGLE_MAPS_API_KEY` | yes | Route distance |
+| `GOOGLE_MAPS_API_KEY` | yes | Server-side Google key (restrict by server IP): Routes API (route line, distance, pickup suggestion, dashboard routes), Places API (New) and Geocoding API (dashboard address search and addresses) |
+| `BUSINESS_TIME_ZONE` | | Time zone for service days, fees and reports (default `America/New_York`) |
+| `DASHBOARD_URL` | | Dashboard link used in emails and notifications |
+| `DISPATCH_EMAIL` | | Fallback inbox for staff notifications when routing lists are empty |
+| `EMAIL_FROM_NAME`, `EMAIL_REPLY_TO` | | Sender name and reply-to address |
+| `SMS_ENABLED`, `SMS_PROVIDER`, `SMS_INBOUND_URL` | | Turn on SMS (needs Twilio A2P registration) |
+| `TWILIO_MESSAGING_SERVICE_SID` | | Twilio Messaging Service (preferred over `TWILIO_NUMBER`) |
+| `MFA_ENCRYPTION_KEY`, `MFA_ISSUER`, `MFA_REQUIRED` | | Staff two-factor sign-in (key required when MFA is used) |
+| `BULLMQ_PREFIX` | | Queue name prefix (separate environments on one Redis) |
+| `TRUST_PROXY` | | Set when running behind Nginx / a load balancer |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_NUMBER` | | SMS |
 | `CLAMAV_HOST`, `CLAMAV_PORT` | | Enable ClamAV upload scanning (default port `3310`) |
 
@@ -963,6 +1010,16 @@ docker compose logs -f app
 - Mount `uploads/` as a volume if uploaded files must survive container rebuilds.
 
 ### Without Docker
+
+After every `git fetch`, scan the incoming code **before** installing or building:
+
+```bash
+git fetch origin <branch>
+node scripts/security/scan-malware.cjs --ref FETCH_HEAD
+git merge --ff-only FETCH_HEAD
+```
+
+Then:
 
 ```bash
 npm ci

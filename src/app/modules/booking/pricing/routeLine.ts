@@ -109,58 +109,18 @@ const routesApiLine = async (points: LngLat[], key: string) => {
   }
 };
 
-/** Legacy Directions API: joins every step's polyline (full detail). */
-const directionsApiLine = async (points: LngLat[], key: string) => {
-  try {
-    return await withTimeout(async (signal) => {
-      const latLng = (p: LngLat) => `${p[1]},${p[0]}`;
-      let url =
-        "https://maps.googleapis.com/maps/api/directions/json" +
-        `?origin=${encodeURIComponent(latLng(points[0]))}` +
-        `&destination=${encodeURIComponent(latLng(points[points.length - 1]))}` +
-        `&mode=driving&key=${encodeURIComponent(key)}`;
-      const middle = points.slice(1, -1);
-      if (middle.length) {
-        url += `&waypoints=${encodeURIComponent(middle.map(latLng).join("|"))}`;
-      }
-      const response = await fetch(url, { signal });
-      const body = (await response.json()) as {
-        status?: string;
-        error_message?: string;
-        routes?: { legs?: { steps?: { polyline?: { points?: string } }[] }[] }[];
-      };
-      if (body.status !== "OK") {
-        logRouteFailure(
-          "Directions API",
-          `HTTP ${response.status} ${body.status ?? ""}${body.error_message ? `: ${body.error_message}` : ""}`,
-        );
-        return null;
-      }
-      const line: LngLat[] = [];
-      for (const leg of body.routes?.[0]?.legs ?? []) {
-        for (const step of leg.steps ?? []) {
-          if (step.polyline?.points) line.push(...decodePolyline(step.polyline.points));
-        }
-      }
-      return line.length >= 2 ? line : null;
-    });
-  } catch (error) {
-    logRouteFailure("Directions API", failureReason(error));
-    return null;
-  }
-};
-
 const cache = new Map<string, { at: number; line: LngLat[] }>();
 
 /**
  * Driving route line through `points` in order, or null when Google gives no
- * route (no key, network error, no road). Tries the Routes API, then the
- * legacy Directions API (only one of them needs to be enabled on the key).
+ * route (no key, network error, no road). Routes API only: the legacy
+ * Directions API is not enabled on the project (2026-12-19 audit), so a
+ * fallback to it could only fail.
  */
 export const getDrivingRouteLine = async (points: LngLat[]): Promise<LngLat[] | null> => {
   const key = config.googleMapApi?.apiKey;
   if (!key) {
-    logRouteFailure("Routes/Directions", "GOOGLE_MAPS_API_KEY is not set on the server");
+    logRouteFailure("Routes API", "GOOGLE_MAPS_API_KEY is not set on the server");
     return null;
   }
   if (points.length < 2) return null;
@@ -168,7 +128,7 @@ export const getDrivingRouteLine = async (points: LngLat[]): Promise<LngLat[] | 
   const hit = cache.get(cacheKey);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.line;
 
-  const line = (await routesApiLine(points, key)) ?? (await directionsApiLine(points, key));
+  const line = await routesApiLine(points, key);
   if (line) {
     if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value as string);
     cache.set(cacheKey, { at: Date.now(), line });
