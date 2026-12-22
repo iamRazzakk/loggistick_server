@@ -1,9 +1,9 @@
-import { format } from "date-fns";
 import QueryBuilder from "../../builder/queryBuilder";
 import { Booking, countyIdsFromQuery } from "../booking";
 import { County } from "../serviceAndTariff";
 import { JwtPayload } from "jsonwebtoken";
 import { addScopeToFilter, getDataScope } from "../../../helpers/dataScope";
+import { businessToday } from "../../../util/businessTime";
 
 const SCHEDULE_MAX_LIMIT = 200;
 
@@ -25,7 +25,8 @@ const getAllBookingScheduledTodayFromDB = async (
   const targetDate =
     (date as string) ||
     (serviceDate as string) ||
-    format(new Date(), "yyyy-MM-dd");
+    // QA 12/22 round 5 #9: "today" is the business day, not the server's.
+    businessToday();
 
   // Filter by county: ?countyId=<id>[,<id>] and/or ?searchTerm=<county name>.
   const filter: Record<string, unknown> = { serviceDate: targetDate };
@@ -69,9 +70,12 @@ const getAllBookingScheduledTodayFromDB = async (
   const qb = new QueryBuilder(Booking.find(filter), restQuery)
     .filter()
     .paginate()
-    .populate(["userId", "driverId"], {
+    // QA 12/22 round 5 #3: populate the mobility like the Bookings lists do.
+    // Without it the dashboard got a bare id and showed "Ambulatory".
+    .populate(["userId", "driverId", "mobilityRequirements"], {
       userId: "firstName lastName middleName profile",
       driverId: "firstName lastName middleName profile",
+      mobilityRequirements: "name price icon",
     });
   const [meta, data] = await Promise.all([
     qb.getPaginationInfo(),
@@ -80,27 +84,36 @@ const getAllBookingScheduledTodayFromDB = async (
   return { meta, data };
 };
 
-// today scheduled trips onboarding
-const getTodayScheduledTripsOnboardingFromDB = async (user?: JwtPayload) => {
+/**
+ * Today's trip counts (QA 12/22 round 5 #9). One definition of "trips today"
+ * for Scheduled and Operations: every booking whose serviceDate is today in
+ * the business time zone, any status, within the user's Funding Sources.
+ */
+const getTodayScheduledTripsOnboardingFromDB = async (
+  user?: JwtPayload,
+  now: number = Date.now(),
+) => {
   // One pass over today's bookings grouped by status (was 5 countDocuments,
   // each scanning the same day; with no serviceDate index, 5 collection scans).
   const rows = await Booking.aggregate<{ _id: string; count: number }>([
     {
       $match: addScopeToFilter(
-        { serviceDate: format(new Date(), "yyyy-MM-dd") } as Record<string, unknown>,
+        { serviceDate: businessToday(now) } as Record<string, unknown>,
         await getDataScope(user),
       ),
     },
     { $group: { _id: "$bookingStatus", count: { $sum: 1 } } },
   ]);
   const byStatus = new Map(rows.map((row) => [row._id, row.count]));
-  const count = (status: string) => byStatus.get(status) ?? 0;
+  const count = (...statuses: string[]) =>
+    statuses.reduce((sum, status) => sum + (byStatus.get(status) ?? 0), 0);
 
   return {
     todayTotalTrips: rows.reduce((sum, row) => sum + row.count, 0),
     todayAssignedStatusTrips: count("assigned"),
-    todayInProgressStatusTrips: count("in-progress"),
-    todayCompletedStatusTrips: count("completed"),
+    // Both spellings the model allows for a started / finished trip.
+    todayInProgressStatusTrips: count("in-progress", "trip-started"),
+    todayCompletedStatusTrips: count("completed", "trip-completed"),
     todayCancelledStatusTrips: count("cancelled"),
   };
 };
