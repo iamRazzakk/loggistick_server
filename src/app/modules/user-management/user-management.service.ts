@@ -1,3 +1,5 @@
+import { assertFundingSourceAllowed, getDataScope } from "../../../helpers/dataScope";
+import { assertRiderInScope } from "../user";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
 import { IUser, User, sendAccountSetupLink, unusablePassword } from "../user";
@@ -8,8 +10,10 @@ import { JwtPayload } from "jsonwebtoken";
 import {
   RiderEligibility,
   claimForUser,
+  notifyEligibilityApproved,
   verifyForSignup,
 } from "../riderEligibility";
+import { notify } from "../notify";
 import { County } from "../serviceAndTariff";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 
@@ -34,7 +38,7 @@ type CreateRiderInput = {
  * link to set their own password (QA-19). Only whitelisted fields are taken from the request so the
  * caller cannot set role, ban state, driver data, etc.
  */
-const createUserManagement = async (input: CreateRiderInput) => {
+const createUserManagement = async (input: CreateRiderInput, actor?: JwtPayload) => {
   const email = input.email.trim().toLowerCase();
   const existing = await User.findOne({ email });
   if (existing) {
@@ -93,6 +97,9 @@ const createUserManagement = async (input: CreateRiderInput) => {
   if (!payload.dateOfBirth) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Date of birth is required.");
   }
+  // QA-17: staff limited to some Funding Sources add riders only under those
+  // (no Funding Source = private pay, which needs that option).
+  assertFundingSourceAllowed(await getDataScope(actor), payload.county ?? null);
 
   const result = await User.create(payload);
   if (eligibility && !(await claimForUser(eligibility._id, result._id))) {
@@ -107,11 +114,23 @@ const createUserManagement = async (input: CreateRiderInput) => {
   // turn a successful creation into an error response.
   let credentialsEmailSent = true;
   try {
-    await sendAccountSetupLink(result, "rider");
+    await sendAccountSetupLink(result, "rider", { sentBy: actor ?? null, roleLabel: "Rider" });
   } catch (error) {
     credentialsEmailSent = false;
     errorLogger.error("Failed to queue rider set-password email", error);
   }
+
+  // QA-14 N-01 (rider gets the set-password email above; staff get the notice)
+  // and N-03 when the record matched the approved passenger list.
+  void notify("account.rider_registered", {
+    userId: result._id,
+    countyId: result.county,
+    entityType: "rider",
+    entityId: result._id,
+    actorId: actor?.id,
+    vars: { name: [result.firstName, result.lastName].filter(Boolean).join(" ") },
+  });
+  if (eligibility) await notifyEligibilityApproved(eligibility._id, result._id, eligibility.countyId, actor?.id);
 
   const rider = result.toObject();
   delete (rider as Partial<IUser>).password;
@@ -124,11 +143,16 @@ const createUserManagement = async (input: CreateRiderInput) => {
  * after the change use the new value; an unpaid trip is also checked again when
  * the co-pay is collected.
  */
-const updateRiderCoPayExempt = async (id: string, isCoPayExempt: boolean) => {
+const updateRiderCoPayExempt = async (
+  id: string,
+  isCoPayExempt: boolean,
+  actor?: JwtPayload,
+) => {
+  await assertRiderInScope(await getDataScope(actor), id, "Rider not found");
   const rider = await User.findOneAndUpdate(
     { _id: id, role: USER_ROLES.USER },
     { $set: { isCoPayExempt } },
-    { new: true },
+    { returnDocument: "after" },
   )
     .select("firstName middleName lastName email isCoPayExempt")
     .lean();
@@ -173,6 +197,13 @@ const ymd = (value: unknown) => {
 const updateRider = async (id: string, input: UpdateRiderInput, actor?: JwtPayload) => {
   const user = await User.findOne({ _id: id, role: USER_ROLES.USER });
   if (!user) throw new ApiError(StatusCodes.NOT_FOUND, "Rider not found");
+  // QA-17: outside the user's Funding Sources = not found; a new Funding Source
+  // (or private pay) must be inside the scope too.
+  const scope = await getDataScope(actor);
+  await assertRiderInScope(scope, id, "Rider not found");
+  if (scope && input.county !== undefined) {
+    assertFundingSourceAllowed(scope, input.county.trim() || null);
+  }
   const before: Record<string, unknown> = {
     firstName: user.firstName,
     middleName: user.middleName ?? "",
@@ -267,7 +298,7 @@ const updateRider = async (id: string, input: UpdateRiderInput, actor?: JwtPaylo
   const updated = await User.findOneAndUpdate(
     { _id: user._id },
     { ...(Object.keys(set).length ? { $set: set } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   )
     .select("-password")
     .lean();

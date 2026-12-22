@@ -16,6 +16,15 @@ import {
   sendNotifications,
 } from "./notificationsHelper";
 import { logger } from "../shared/logger";
+import { notify } from "../app/modules/notify";
+
+/** "$12.50", or "" when there is no amount (template text drops it). */
+export const usd = (amount?: number | null) =>
+  typeof amount === "number" && Number.isFinite(amount) && amount > 0 ? `$${amount.toFixed(2)}` : "";
+
+/** Trip fields the QA-14 notices need ({{tripNo}}, rider, Funding Source…). */
+export const NOTICE_BOOKING_FIELDS =
+  "userId driverId countyId serviceDate pickupTime pickupAddress dropOffAddress passengerCoPay";
 
 export const COPAY_CHARGE = "passenger-copay";
 
@@ -142,7 +151,7 @@ const upsertPaymentRow = async (
   amountPaid?: number,
 ) => {
   await Payment.updateOne(
-    { bookingId: booking._id },
+    { bookingId: booking._id as Types.ObjectId },
     {
       $setOnInsert: {
         bookingId: booking._id,
@@ -178,9 +187,17 @@ export const notifyAdminsAboutPayment = async (params: {
   try {
     if (!isObjectIdString(params.bookingId)) return;
     const booking = await Booking.findById(params.bookingId)
-      .select("userId driverId serviceDate pickupTime passengerCoPay")
+      .select(`userId driverId serviceDate pickupTime passengerCoPay countyId pickupAddress dropOffAddress`)
       .lean();
     if (!booking) return;
+    // QA-14 N-68: the rider is told too (staff hear it from the notice below).
+    if (!params.paid) {
+      void notify("payment.declined", {
+        booking,
+        vars: { ...(params.amount != null ? { amount: usd(params.amount) } : {}), reason: params.reason ?? "" },
+        dedupeKey: `payment.declined:${params.bookingId}:${Date.now()}`,
+      });
+    }
     const ctx = await buildTripContext(booking, { amount: params.amount });
     const amount = ctx.amount ? `Payment of ${ctx.amount}` : "Payment";
     const rider = ctx.riderName || "the rider";
@@ -222,7 +239,7 @@ export const finalizePassengerCopay = async (params: {
       $set: { paymentStatus: "paid" },
       $unset: { stripeCheckoutSessionId: 1 },
     },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!booking) {
     // Already paid (replayed event, or webhook + saved-card charge racing).
@@ -246,14 +263,23 @@ export const finalizePassengerCopay = async (params: {
     logger.warn(
       `[copay] booking ${params.bookingId}: paid ${params.amountPaid}, co-pay is ${booking.passengerCoPay}`,
     );
+    // QA-14 N-77: finance reviews the difference.
+    void notify("payment.discrepancy", {
+      booking: booking.toObject(),
+      only: ["admin"],
+      vars: { details: `paid ${usd(params.amountPaid) || "$0.00"}, but the co-pay is ${usd(booking.passengerCoPay) || "$0.00"}` },
+      dedupeKey: `payment.discrepancy:${params.bookingId}:${params.txnNumber}`,
+    });
   }
+  let completedNow = false;
   if (booking.bookingStatus === "trip-completed") {
-    booking =
-      (await Booking.findOneAndUpdate(
-        { _id: booking._id, bookingStatus: "trip-completed" },
-        { $set: { bookingStatus: "completed" } },
-        { new: true },
-      )) ?? booking;
+    const closed = await Booking.findOneAndUpdate(
+      { _id: booking._id, bookingStatus: "trip-completed" },
+      { $set: { bookingStatus: "completed" } },
+      { returnDocument: "after" },
+    );
+    completedNow = Boolean(closed);
+    booking = closed ?? booking;
   }
 
   await upsertPaymentRow(booking, params.txnNumber, params.amountPaid);
@@ -280,6 +306,18 @@ export const finalizePassengerCopay = async (params: {
     amount: params.amountPaid,
     txnNumber: params.txnNumber,
   });
+
+  // QA-14 N-67 (rider email; push and the staff notice are above) and the
+  // N-73 receipt. Once per trip: only the first finalize gets here.
+  const paidVars = params.amountPaid !== undefined ? { amount: usd(params.amountPaid) } : {};
+  const trip = booking.toObject();
+  void notify("payment.charged", { booking: trip, vars: paidVars });
+  void notify("payment.receipt", { booking: trip, vars: paidVars });
+  // N-91: paying closed the trip here (not via the booking update), so the
+  // rating request is sent from here.
+  if (completedNow) {
+    void notify("trip.rating_request", { booking: trip, excludeUserIds: [] });
+  }
 
   return booking;
 };

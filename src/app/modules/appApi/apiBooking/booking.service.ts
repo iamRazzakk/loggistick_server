@@ -157,7 +157,7 @@ const getDriverOverviewDataFromDB = async (user: JwtPayload) => {
    * (e.g. 40 + 40 = 80, while the overview showed 200).
    * Now: same trips and same amount as the driver trip list.
    */
-  const finished = { $in: ["trip-completed", "completed"] };
+  const finished = { $in: ["trip-completed", "completed"] as const };
   const [totalTrips, totalCompletedTrips, earnings] = await Promise.all([
     Booking.countDocuments({ driverId }),
     Booking.countDocuments({ driverId, bookingStatus: finished }),
@@ -188,7 +188,7 @@ const getUserOnGoingBookingTodayFromDB = async (user: JwtPayload) => {
   const todays = await Booking.find({
     userId: new Types.ObjectId(user.id),
     serviceDate: today,
-    bookingStatus: { $nin: ["cancelled", "completed", "pending", "no-show"] },
+    bookingStatus: { $nin: ["cancelled", "completed", "pending", "no-show"] as const },
     driverId: { $ne: null },
   })
     // Populate inside .lean() so driverId is a plain object. Booking.populate()
@@ -275,7 +275,11 @@ const getDriverCurrentBookingFromDB = async (
   const limit = Math.min(toPositiveInt(query.limit, 10), DRIVER_CURRENT_MAX_LIMIT);
   const page = toPositiveInt(query.page, 1);
   const total = sortedBookings.length;
-  const data = sortedBookings.slice((page - 1) * limit, page * limit);
+  // QA 2026-12-22: same shaping as the driver's other trip lists (trip
+  // number, labelled times, vehicle null until assigned, no staff-only notes).
+  const data = sortedBookings
+    .slice((page - 1) * limit, page * limit)
+    .map((booking) => presentBookingForViewer(booking, user.role));
 
   return {
     data,
@@ -298,7 +302,7 @@ const getDriverNextTripFromDB = async (user: JwtPayload) => {
   const upcoming = {
     driverId: new Types.ObjectId(user.id),
     serviceDate: { $gte: format(new Date(), "yyyy-MM-dd") },
-    bookingStatus: { $nin: ["cancelled", "completed", "no-show"] },
+    bookingStatus: { $nin: ["cancelled", "completed", "no-show"] as const },
     ...(currentId ? { _id: { $ne: new Types.ObjectId(currentId) } } : {}),
   };
   // Only 3 trips are shown, and they come from at most the next 3 service

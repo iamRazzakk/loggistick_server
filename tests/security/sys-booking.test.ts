@@ -55,7 +55,8 @@ const findByIdAndUpdate = jest.fn();
 const bookingCreate = jest.fn(async (doc: any) => ({
   _id: BOOKING,
   ...doc,
-  toObject: () => doc,
+  // Like a saved document: the stored fields with their _id.
+  toObject: () => ({ _id: BOOKING, ...doc }),
 }));
 const countDocuments = jest.fn(async (_f?: any) => 7);
 const ratingAggregate = jest.fn(async (_p?: any) => [{ _id: null, avg: 4.5 }]);
@@ -117,8 +118,17 @@ const isDriverOnDuty = jest.fn(async () => true);
 jest.mock("../../src/app/modules/driverduty", () => ({
   isDriverOnDuty: (...a: any[]) => (isDriverOnDuty as any)(...a),
 }));
+const expiredDocumentDutyBlock = jest.fn(async (..._a: any[]): Promise<string | null> => null);
+jest.mock("../../src/app/modules/driverDocuments", () => ({
+  expiredDocumentDutyBlock: (...a: any[]) => expiredDocumentDutyBlock(...a),
+}));
+// QA 2026-12-22: assigning reads the driver's vehicle (none here).
+jest.mock("../../src/app/modules/vehicleassign", () => ({
+  VehicleAssign: { findOne: () => makeQuery(null) },
+}));
+let mockCounty: any = null;
 jest.mock("../../src/app/modules/serviceAndTariff", () => ({
-  County: { findById: () => makeQuery(null) },
+  County: { findById: () => makeQuery(mockCounty) },
 }));
 const assertRules = jest.fn(async (_i: any) => ({
   county: { _id: COUNTY, payersId: null },
@@ -690,54 +700,44 @@ describe("POST /booking — notifications", () => {
     }) as any;
   const staffEvents = () => helper.notifyStaff.mock.calls.map((c: any[]) => c[0].event);
 
-  it("a rider's booking notifies dispatch once, linked to the booking, rider excluded", async () => {
+  // QA-14 one pipeline (HLD 2026-12-22 §3B): the booking is announced by
+  // Notification Management only (rider, dispatch, driver), one notice each.
+  const notifyMock = () => jest.requireMock("../../src/app/modules/notify").notify as jest.Mock;
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+  };
+  const notified = () => notifyMock().mock.calls.map((c: any[]) => c[0]);
+  const notifyCall = (key: string) => notifyMock().mock.calls.find((c: any[]) => c[0] === key)?.[1];
+
+  it("a rider's booking: request + waiting for approval from Notification Management, no older notices", async () => {
     await BookingServices.createBookingIntoDB(rider as any, body());
-    expect(staffEvents()).toEqual(["booking.created"]);
-    expect(helper.notifyStaff.mock.calls[0][0]).toMatchObject({
-      event: "booking.created",
-      entityType: "booking",
-      entityId: BOOKING,
-      excludeUserIds: [RIDER],
-      data: expect.objectContaining({ bookingIds: [BOOKING], count: 1, pending: true }),
-    });
-    expect(helper.notifyStaff.mock.calls[0][0].description).toMatch(/waiting for approval/i);
+    await settle();
+    expect(staffEvents()).toEqual([]);
+    expect(helper.sendNotifications.mock.calls.filter((c: any[]) => c[0].event === "booking.confirmed")).toHaveLength(0);
+    expect(notified()).toEqual(["trip.requested", "trip.pending_review"]);
+    // One app / dashboard notice: "waiting for approval"; the request adds only its email.
+    expect(notifyCall("trip.requested")).toMatchObject({ channels: ["email"], excludeUserIds: [], causedBy: RIDER });
+    expect(notifyCall("trip.pending_review").channels).toBeUndefined();
+    expect(String(notifyCall("trip.pending_review").booking._id)).toBe(BOOKING);
   });
 
-  it("the rider gets a 'request received' notice with a dedupe key", async () => {
-    await BookingServices.createBookingIntoDB(rider as any, body());
-    const toRider = helper.sendNotifications.mock.calls
-      .map((c: any[]) => c[0])
-      .filter((n: any) => n.event === "booking.confirmed");
-    expect(toRider).toHaveLength(1);
-    expect(toRider[0]).toMatchObject({
-      receiver: expect.anything(),
-      recipientRole: "USER",
-      text: "Booking request received",
-      referenceId: BOOKING,
-      screen: "booking",
-      dedupeKey: `booking.confirmed:${BOOKING}:received`,
-    });
-    expect(String(toRider[0].receiver)).toBe(RIDER);
-  });
-
-  it("a dispatcher's booking for a rider: dispatch told (creator excluded), rider told 'confirmed'", async () => {
+  it("a dispatcher's booking for a rider: one request notice, the dispatcher is who did it (excluded)", async () => {
     const dispatcher = { id: "64b7f0c2a1b2c3d4e5f6a002", role: "DISPATCHER" };
     await BookingServices.createBookingIntoDB(dispatcher as any, body({ userId: OTHER_RIDER }));
-    expect(helper.notifyStaff.mock.calls[0][0].excludeUserIds).toEqual([dispatcher.id]);
-    expect(helper.notifyStaff.mock.calls[0][0].data.pending).toBe(false);
-    const toRider = helper.sendNotifications.mock.calls
-      .map((c: any[]) => c[0])
-      .find((n: any) => n.event === "booking.confirmed");
-    expect(toRider).toMatchObject({ text: "Booking confirmed" });
-    expect(String(toRider.receiver)).toBe(OTHER_RIDER);
+    await settle();
+    expect(staffEvents()).toEqual([]);
+    expect(notified()).toEqual(["trip.requested"]);
+    expect(notifyCall("trip.requested")).toMatchObject({ actorId: dispatcher.id });
+    expect(notifyCall("trip.requested").channels).toBeUndefined();
+    expect(helper.sendNotifications).not.toHaveBeenCalled();
   });
 
   it("a round trip without a return time also raises a will-call notice", async () => {
     await BookingServices.createBookingIntoDB(rider as any, body({ tripType: "round-trip" }));
-    expect(staffEvents()).toEqual(["booking.created", "booking.will_call"]);
+    expect(staffEvents()).toEqual(["booking.will_call"]);
     // The will-call notice opens the return leg itself.
     const returnLeg = bookingCreate.mock.calls.map((c: any[]) => c[0]).find((d: any) => d.legRole === "return");
-    expect(helper.notifyStaff.mock.calls[1][0]).toMatchObject({
+    expect(helper.notifyStaff.mock.calls[0][0]).toMatchObject({
       entityType: "booking",
       entityId: String(returnLeg._id),
     });
@@ -748,7 +748,7 @@ describe("POST /booking — notifications", () => {
       rider as any,
       body({ tripType: "round-trip", returnTime: "16:00" }),
     );
-    expect(staffEvents()).toEqual(["booking.created"]);
+    expect(staffEvents()).toEqual([]);
   });
 
   it("a failing dispatch notice never fails the booking", async () => {
@@ -831,12 +831,35 @@ describe("driver assignment eligibility", () => {
     expect(isDriverOnDuty).not.toHaveBeenCalled();
   });
 
-  it("PATCH: an eligible driver still has to be on duty", async () => {
+  // QA 2026-12-19: dispatch may plan a future trip for an off-duty driver.
+  it("PATCH: an off-duty driver can be assigned to a later trip", async () => {
     bookingDoc = makeDoc({ bookingStatus: "confirmed", driverId: undefined });
     isDriverOnDuty.mockResolvedValueOnce(false);
     await expect(
       BookingServices.updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER } as any, admin),
-    ).rejects.toMatchObject({ statusCode: 400 });
+    ).resolves.toBeTruthy();
+  });
+
+  it("PATCH: off duty + pickup in under 2 hours is refused", async () => {
+    const soon = new Date(Date.now() + 30 * 60_000);
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(soon);
+    const hm = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(soon);
+    bookingDoc = makeDoc({ bookingStatus: "confirmed", driverId: undefined, serviceDate: day, pickupTime: hm });
+    isDriverOnDuty.mockResolvedValueOnce(false);
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER } as any, admin),
+    ).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/less than 2 hours/) });
+  });
+
+  it("PATCH: off duty with an expired required document is refused", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "confirmed", driverId: undefined });
+    isDriverOnDuty.mockResolvedValueOnce(false);
+    expiredDocumentDutyBlock.mockResolvedValueOnce("Your License has expired.");
+    await expect(
+      BookingServices.updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER } as any, admin),
+    ).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/expired required document/) });
   });
 });
 
@@ -845,14 +868,17 @@ describe("PATCH /booking/:id — who is told", () => {
   const update = (payload: any, user: any) =>
     BookingServices.updateBookingInDB(BOOKING, payload, user);
 
-  it("a rider cancelling tells dispatch (booking.cancelled, linked)", async () => {
+  it("a rider cancelling tells dispatch once, through Notification Management", async () => {
     bookingDoc = makeDoc({ bookingStatus: "confirmed" });
     await update({ bookingStatus: "cancelled" }, rider);
-    const cancelled = helper.notifyStaff.mock.calls
-      .map((c: any[]) => c[0])
-      .filter((n: any) => n.event === "booking.cancelled");
+    for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+    const notifyMock = jest.requireMock("../../src/app/modules/notify").notify as jest.Mock;
+    const cancelled = notifyMock.mock.calls.filter((c: any[]) => c[0] === "trip.cancelled_by_rider");
     expect(cancelled).toHaveLength(1);
-    expect(cancelled[0]).toMatchObject({ entityType: "booking", entityId: BOOKING });
+    expect(String(cancelled[0][1].booking._id)).toBe(BOOKING);
+    // Not also the older staff notice.
+    const legacy = helper.notifyStaff.mock.calls.filter((c: any[]) => c[0].event === "booking.cancelled");
+    expect(legacy).toHaveLength(0);
   });
 
   // QA-08: the push goes out from emitBookingStatus (one place, every
@@ -1300,5 +1326,48 @@ describe("Will Call activation (QA-10)", () => {
     const w = JSON.stringify((findOneAndUpdate.mock.calls[0] ?? findByIdAndUpdate.mock.calls[0])?.[1] ?? {});
     expect(w).not.toContain("activated");
     expect(w).not.toContain("outbound");
+  });
+});
+
+// QA 2026-12-19: the cancel dialog shows the same fee the cancel then charges.
+describe("cancel preview", () => {
+  const FEES = {
+    freeCancellationWindowHours: 2,
+    lateCancellationPassenger: 10,
+    lateCancellationFundingSource: 25,
+    noShowPassenger: 15,
+    noShowFundingSource: 30,
+  };
+  afterEach(() => {
+    mockCounty = null;
+  });
+
+  it("late cancel: preview and the cancel agree; the quote is kept", async () => {
+    const soon = new Date(Date.now() + 30 * 60_000);
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(soon);
+    const hm = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(soon);
+    mockCounty = { cancellationNoShow: FEES, timezone: "America/New_York" };
+    bookingDoc = makeDoc({
+      bookingStatus: "confirmed", serviceDate: day, pickupTime: hm, countyId: COUNTY,
+      totalPrice: 47.38, passengerCoPay: 10, organizationContribution: 37.38,
+    });
+    const preview = await BookingServices.getCancelPreviewFromDB(BOOKING, admin as any);
+    expect(preview.cancel).toMatchObject({ freeCancel: false, passengerCoPay: 10, organizationContribution: 25, totalPrice: 35 });
+    expect(preview.noShow).toMatchObject({ passengerCoPay: 15, organizationContribution: 30, totalPrice: 45 });
+
+    await BookingServices.updateBookingInDB(BOOKING, { bookingStatus: "cancelled" } as any, admin as any);
+    const written = (findOneAndUpdate.mock.calls.slice(-1)[0] as any[])[1];
+    const set = written.$set ?? written;
+    expect(set).toMatchObject({ passengerCoPay: 10, organizationContribution: 25, totalPrice: 35 });
+    expect(set.originalQuote).toMatchObject({ totalPrice: 47.38, passengerCoPay: 10, organizationContribution: 37.38 });
+  });
+
+  it("cancel well ahead is free", async () => {
+    mockCounty = { cancellationNoShow: FEES, timezone: "America/New_York" };
+    bookingDoc = makeDoc({ bookingStatus: "confirmed", countyId: COUNTY, passengerCoPay: 10, organizationContribution: 37.38 });
+    const preview = await BookingServices.getCancelPreviewFromDB(BOOKING, admin as any);
+    expect(preview.cancel).toMatchObject({ freeCancel: true, totalPrice: 0, freeWindowHours: 2 });
   });
 });

@@ -41,6 +41,13 @@ export const NOTIFICATION_ENTITY_TYPES = [
   "driver_application",
   "driver",
   "broadcast",
+  // QA-14
+  "rider",
+  "user",
+  "report",
+  "vehicle",
+  "funding_source",
+  "system",
 ] as const;
 export type NotificationEntityType = (typeof NOTIFICATION_ENTITY_TYPES)[number];
 
@@ -55,13 +62,22 @@ export type INotification = {
   type?: "user" | "admin";
   /** Role of the receiver when it was sent (ADMIN / DISPATCHER / DRIVER / USER). */
   recipientRole?: string;
-  event?: NotificationEvent;
+  /** A NotificationEvent, or a QA-14 catalog key (notify module). */
+  event?: NotificationEvent | (string & {});
   entityType?: NotificationEntityType;
   entityId?: string;
   /** Where a click goes (dashboard path or app route). */
   link?: string;
   /** Same key + same receiver is stored once (retries, double clicks). */
   dedupeKey?: string;
+  /** QA-14: passive (bell only), normal, urgent (stays until acknowledged). */
+  urgency?: "passive" | "normal" | "urgent";
+  ackRequired?: boolean;
+  acknowledgedAt?: Date;
+  acknowledgedBy?: Types.ObjectId;
+  /** QA 2026-12-19: closed by the system (e.g. trip cancelled), not acknowledged by a person. */
+  resolvedAt?: Date;
+  resolvedReason?: string;
   createdAt?: Date;
 };
 

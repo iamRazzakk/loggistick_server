@@ -174,7 +174,7 @@ const updateVehicleAssignIntoDB = async (
   const vehicleAssign = await VehicleAssign.findByIdAndUpdate(
     id,
     { $set: update },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   ).catch(duplicateToConflict);
 
   if (!vehicleAssign) {

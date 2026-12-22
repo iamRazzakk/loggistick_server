@@ -12,7 +12,7 @@ const createFaqIntoDB = async (payload: IFaq) => {
 };
 
 const getAllFaqsFromDB = async (role?: TFaqRole) => {
-  const filter = role ? { role: String(role) } : {};
+  const filter = role ? { role } : {};
   const result = await Faq.find(filter).lean();
   if (!result) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to get FAQs");
@@ -30,7 +30,7 @@ const getSingleFaqFromDB = async (id: string) => {
 
 const updateFaqInDB = async (id: string, payload: Partial<IFaq>) => {
   const data = await Faq.findByIdAndUpdate(id, payload, {
-    new: true,
+    returnDocument: "after",
   }).lean();
   if (!data) {
     throw new ApiError(StatusCodes.NOT_FOUND, "FAQ not found");

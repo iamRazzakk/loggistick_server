@@ -62,7 +62,7 @@ describe("trip reason zone permissions", () => {
     const r = await check("Personal", HOME_A, AWAY);
     expect(r.zone).toBe("outside");
     expect(r.violations).toEqual([
-      'Booking not permitted. Personal trips outside Chesterfield are not allowed under this Funding Source policy.',
+      'Personal trips are only available inside Chesterfield County. Choose a Medical Appointment trip, or keep the pickup and drop-off inside Chesterfield County.',
     ]);
   });
 
@@ -106,6 +106,6 @@ describe("trip reason zone permissions", () => {
         tripReason: "Personal",
         countyId: COUNTY_ID,
       }),
-    ).rejects.toThrow('Booking not permitted. Personal trips outside Chesterfield are not allowed under this Funding Source policy.');
+    ).rejects.toThrow('Personal trips are only available inside Chesterfield County. Choose a Medical Appointment trip, or keep the pickup and drop-off inside Chesterfield County.');
   });
 });

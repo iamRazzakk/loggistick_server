@@ -105,7 +105,7 @@ const readNotificationIntoDB = async (user: JwtPayload, id: string) => {
   const result = await Notification.findOneAndUpdate(
     { _id: id, receiver: user.id },
     { $set: { read: true } },
-    { new: true },
+    { returnDocument: "after" },
   );
   return result;
 };

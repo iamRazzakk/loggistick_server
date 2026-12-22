@@ -104,6 +104,39 @@ const userSchema = new Schema<IUser, UserModal>(
       ref: "Role",
       default: null,
     },
+    // QA-17 data scope: which Funding Sources' data a staff user sees.
+    // Missing or all: true = every Funding Source (see helpers/dataScope).
+    dataScope: {
+      type: new Schema(
+        {
+          all: { type: Boolean, default: true },
+          payerIds: { type: [{ type: Schema.Types.ObjectId, ref: "Payers" }], default: [] },
+          countyIds: { type: [{ type: Schema.Types.ObjectId, ref: "County" }], default: [] },
+          includePrivatePay: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      required: false,
+    },
+    // Phase 3: dashboard MFA (authenticator app). Secrets are encrypted
+    // (helpers/totp.ts); recovery codes are SHA-256. Never sent to clients.
+    mfa: {
+      type: new Schema(
+        {
+          enabled: { type: Boolean, default: false },
+          enabledAt: { type: Date },
+          secret: { type: String, select: false },
+          pendingSecret: { type: String, select: false },
+          recoveryCodes: { type: [String], select: false, default: undefined },
+          lastUsedStep: { type: Number, select: false },
+        },
+        { _id: false },
+      ),
+      required: false,
+    },
+    // When the person last set their own password (reset link, invite or
+    // change). Lets scripts tell an emailed password from a chosen one.
+    passwordChangedAt: { type: Date },
     // QA-18: roles held besides `role`. Today only DISPATCHER: a rider or
     // driver who also works on the dashboard, with the same email.
     extraRoles: {
@@ -232,6 +265,20 @@ const userSchema = new Schema<IUser, UserModal>(
       required: false,
       default: true,
     },
+    // QA-14: per channel and category, e.g. { sms: { reminder: false } }.
+    // Missing = on (SMS also needs smsConsent).
+    notificationPrefs: {
+      type: Schema.Types.Mixed,
+      required: false,
+      default: undefined,
+    },
+    // QA-14: consent to text messages (a reply STOP revokes it).
+    smsConsent: {
+      granted: { type: Boolean, default: false },
+      at: { type: Date },
+      source: { type: String },
+      revokedAt: { type: Date },
+    },
     stripeCustomerId: {
       type: String,
       required: false,
@@ -249,7 +296,19 @@ const userSchema = new Schema<IUser, UserModal>(
   {
     timestamps: true,
     versionKey: false,
-    toJSON: { virtuals: true },
+    toJSON: {
+      virtuals: true,
+      // Never send MFA secrets or recovery-code hashes, even when selected.
+      transform: (_doc, ret: Record<string, any>) => {
+        if (ret.mfa) {
+          delete ret.mfa.secret;
+          delete ret.mfa.pendingSecret;
+          delete ret.mfa.recoveryCodes;
+          delete ret.mfa.lastUsedStep;
+        }
+        return ret;
+      },
+    },
     toObject: { virtuals: true },
   },
 );
@@ -294,7 +353,7 @@ userSchema.statics.isMatchPassword = async (
 };
 
 //check user
-userSchema.pre("save", async function (next) {
+userSchema.pre("save", async function () {
   //check user (new accounts / email changes only; an existing user saving
   // itself would otherwise find its own email and fail)
   if (this.isNew || this.isModified("email")) {
@@ -312,6 +371,5 @@ userSchema.pre("save", async function (next) {
       Number(config.bcrypt_salt_rounds),
     );
   }
-  next();
 });
 export const User = model<IUser, UserModal>("User", userSchema);

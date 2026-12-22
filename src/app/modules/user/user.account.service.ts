@@ -12,7 +12,8 @@ import { emailQueue } from "../../../queue/email.queue";
 import { redisService } from "../../../redis/redis.service";
 import { USER_ROLES } from "../../../enums/user";
 import { isRiderFullyCovered } from "../funding_sources";
-import { claimForUser, verifyForSignup } from "../riderEligibility";
+import { claimForUser, notifyEligibilityApproved, verifyForSignup } from "../riderEligibility";
+import { notify } from "../notify";
 import { SIGNUP_FIELDS, DRIVER_DATA_FIELDS, PROFILE_UPDATE_FIELDS, pickFields } from "./user.fields";
 import { getStaffAccessFromDB } from "./user.dispatcher.service";
 import { holdsRole, rolesOf } from "./user.roles";
@@ -73,6 +74,19 @@ export const createUserToDB = async (payload: Partial<IUser>): Promise<IUser> =>
       StatusCodes.CONFLICT,
       "This Authorization ID is already linked to another account. Please contact your program office.",
     );
+  }
+
+  // QA-14 N-01 (staff dashboard; the welcome email is the code email below)
+  // and N-03 when the rider matched the approved passenger list.
+  if (createUser.role === USER_ROLES.USER) {
+    void notify("account.rider_registered", {
+      userId: createUser._id,
+      countyId: createUser.county,
+      entityType: "rider",
+      entityId: createUser._id,
+      vars: { name: [createUser.firstName, createUser.lastName].filter(Boolean).join(" ") },
+    });
+    if (eligibility) await notifyEligibilityApproved(eligibility._id, createUser._id, eligibility.countyId);
   }
 
   //send email (6-digit code from a CSPRNG; Math.random is predictable)
@@ -205,8 +219,11 @@ export const updateProfileToDB = async (
   }
 
   const updateDoc = await User.findOneAndUpdate({ _id: id }, safePayload, {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
   });
+  // QA-14 N-03 (deduplicated per record + rider, so a repeat save is quiet).
+  if (eligibility && updateDoc)
+    await notifyEligibilityApproved(eligibility._id, isExistUser._id, eligibility.countyId);
   return updateDoc;
 };

@@ -4,8 +4,8 @@ import catchAsync from "../../../shared/catchAsync";
 import sendResponse from "../../../shared/sendResponse";
 import { StatusCodes } from "http-status-codes";
 const dashboardOverview = catchAsync(
-  async (_req: Request, res: Response, _next: NextFunction) => {
-    const result = await DashboardServices.dashboardOverviewFromDB();
+  async (req: Request, res: Response, _next: NextFunction) => {
+    const result = await DashboardServices.dashboardOverviewFromDB(req.user);
     sendResponse(res, {
       statusCode: StatusCodes.OK,
       success: true,
@@ -17,7 +17,7 @@ const dashboardOverview = catchAsync(
 
 const activeTrips = catchAsync(
   async (req: Request, res: Response, _next: NextFunction) => {
-    const result = await DashboardServices.activeTripsFromDB(req.query);
+    const result = await DashboardServices.activeTripsFromDB(req.query, req.user);
     sendResponse(res, {
       statusCode: StatusCodes.OK,
       success: true,
@@ -30,7 +30,7 @@ const activeTrips = catchAsync(
 
 const pendingTrips = catchAsync(
   async (req: Request, res: Response, _next: NextFunction) => {
-    const result = await DashboardServices.pendingTripsFromDB(req.query);
+    const result = await DashboardServices.pendingTripsFromDB(req.query, req.user);
     sendResponse(res, {
       statusCode: StatusCodes.OK,
       success: true,
@@ -42,8 +42,8 @@ const pendingTrips = catchAsync(
 );
 
 const getAdminTripDistribution = catchAsync(
-  async (_req: Request, res: Response, _next: NextFunction) => {
-    const result = await DashboardServices.getAdminTripDistributionFromDB();
+  async (req: Request, res: Response, _next: NextFunction) => {
+    const result = await DashboardServices.getAdminTripDistributionFromDB(req.user);
     sendResponse(res, {
       statusCode: StatusCodes.OK,
       success: true,
@@ -54,8 +54,8 @@ const getAdminTripDistribution = catchAsync(
 );
 
 const getAdminDashboardOverview = catchAsync(
-  async (_req: Request, res: Response, _next: NextFunction) => {
-    const result = await DashboardServices.getAdminDashboardOverviewFromDB();
+  async (req: Request, res: Response, _next: NextFunction) => {
+    const result = await DashboardServices.getAdminDashboardOverviewFromDB(req.user);
     sendResponse(res, {
       statusCode: StatusCodes.OK,
       success: true,
@@ -71,6 +71,7 @@ const getRiderAndUserTripHistory = catchAsync(
     const result = await DashboardServices.getRiderAndUserTripHistoryFromDB(
       req.query,
       id,
+      req.user,
     );
     sendResponse(res, {
       statusCode: StatusCodes.OK,
@@ -83,8 +84,8 @@ const getRiderAndUserTripHistory = catchAsync(
 );
 
 const getRecent5PendingBookings = catchAsync(
-  async (_req: Request, res: Response, _next: NextFunction) => {
-    const result = await DashboardServices.getRecent5PendingBookingsFromDB();
+  async (req: Request, res: Response, _next: NextFunction) => {
+    const result = await DashboardServices.getRecent5PendingBookingsFromDB(req.user);
     sendResponse(res, {
       statusCode: StatusCodes.OK,
       success: true,

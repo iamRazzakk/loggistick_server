@@ -13,6 +13,7 @@ import {
   sendPushNotification,
 } from "../../../helpers/notificationsHelper";
 import { User } from "../user";
+import { notify } from "../notify";
 import {
   CATEGORY_SIDES,
   DEFAULT_CATEGORIES,
@@ -69,7 +70,7 @@ export const getPolicy = async (): Promise<IDocumentPolicy> => {
   const policy = await DocumentPolicy.findOneAndUpdate(
     { key: "default" },
     { $setOnInsert: { key: "default" } },
-    { new: true, upsert: true, setDefaultsOnInsert: true },
+    { returnDocument: "after", upsert: true, setDefaultsOnInsert: true },
   ).lean<IDocumentPolicy>();
   return policy as IDocumentPolicy;
 };
@@ -90,7 +91,7 @@ const updatePolicy = async (input: Record<string, unknown>, actor: Actor) => {
     }
     set.expiredAction = input.expiredAction;
   }
-  return DocumentPolicy.findOneAndUpdate({ key: "default" }, { $set: set }, { new: true, upsert: true, setDefaultsOnInsert: true }).lean();
+  return DocumentPolicy.findOneAndUpdate({ key: "default" }, { $set: set }, { returnDocument: "after", upsert: true, setDefaultsOnInsert: true }).lean();
 };
 
 // ---------- categories ----------
@@ -164,7 +165,7 @@ const createCategory = async (input: Record<string, unknown>, actor: Actor) => {
     return DocumentCategory.findByIdAndUpdate(
       existing._id,
       { $set: { ...fields, archived: false, updatedBy: actorId(actor) }, $unset: { archivedAt: "" } },
-      { new: true },
+      { returnDocument: "after" },
     ).lean();
   }
   const last = await DocumentCategory.findOne().sort({ order: -1 }).select("order").lean();
@@ -175,7 +176,7 @@ const createCategory = async (input: Record<string, unknown>, actor: Actor) => {
     system: false,
     archived: false,
     captureLicenseFields: false,
-    updatedBy: actorId(actor),
+    updatedBy: actorId(actor) ?? undefined,
   });
   return created.toObject();
 };
@@ -190,7 +191,7 @@ const updateCategory = async (id: string, input: Record<string, unknown>, actor:
       throw new ApiError(StatusCodes.BAD_REQUEST, "The driver's license is always required with front and back sides");
     }
   }
-  return DocumentCategory.findByIdAndUpdate(category._id, { $set: { ...fields, updatedBy: actorId(actor) } }, { new: true }).lean();
+  return DocumentCategory.findByIdAndUpdate(category._id, { $set: { ...fields, updatedBy: actorId(actor) } }, { returnDocument: "after" }).lean();
 };
 
 /** Removes a category from the upload list; uploaded documents stay. */
@@ -201,7 +202,7 @@ const archiveCategory = async (id: string, actor: Actor) => {
   return DocumentCategory.findByIdAndUpdate(
     category._id,
     { $set: { archived: true, archivedAt: new Date(), updatedBy: actorId(actor) } },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 };
 
@@ -360,6 +361,18 @@ const uploadDocument = async (
     // Staff review new files of drivers already working (applicants are
     // reviewed when their application arrives).
     const driver = await User.findById(driverId).select("firstName lastName applicationStatus").lean();
+    // QA-14 N-78: the driver gets a confirmation (staff part is the notice below).
+    void notify("driver_document.uploaded", {
+      driverId,
+      entityType: "driver",
+      entityId: driverId,
+      actorId: actor?.id && String(actor.id) !== String(driverId) ? actor.id : undefined,
+      vars: {
+        documentName: cat.name,
+        driverName: [driver?.firstName, driver?.lastName].filter(Boolean).join(" ").trim() || "A driver",
+      },
+      dedupeKey: `driver_document.uploaded:${created._id}`,
+    });
     if (driver?.applicationStatus === "approved") {
       const name = [driver.firstName, driver.lastName].filter(Boolean).join(" ").trim() || "A driver";
       await notifyStaff({
@@ -422,7 +435,7 @@ const reviewDocument = async (docId: string, payload: { decision?: unknown; reas
       ...(note ? {} : { $unset: { reviewNote: "" } }),
       $push: { history: { at: new Date(), by, role: reviewer?.role, action: decision, note: note || undefined } },
     },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
   if (!doc) throw new ApiError(StatusCodes.NOT_FOUND, "Document not found, or it was replaced by a newer upload");
 
@@ -477,6 +490,26 @@ const reviewDocument = async (docId: string, payload: { decision?: unknown; reas
     } catch (error) {
       errorLogger.error(`Failed to queue document review email ${doc._id}`, error);
     }
+  }
+  // QA-14 N-79/80: approval email + staff dashboard (push, and the email of a
+  // rejection / replacement request, are sent above).
+  try {
+    const driver = await User.findById(doc.driver).select("firstName lastName").lean();
+    void notify("driver_document.reviewed", {
+      driverId: doc.driver,
+      entityType: "driver",
+      entityId: driverId,
+      actorId: reviewer?.id,
+      vars: {
+        reason: decision === "replacement_requested" ? "sent back for a new upload" : decision,
+        documentName: doc.categoryName,
+        driverName: [driver?.firstName, driver?.lastName].filter(Boolean).join(" ").trim() || "A driver",
+      },
+      ...(decision === "approved" ? {} : { channels: ["push", "sms", "dashboard"] as ("push" | "sms" | "dashboard")[] }),
+      dedupeKey: `driver_document.reviewed:${doc._id}:${doc.history.length}`,
+    });
+  } catch (error) {
+    errorLogger.error(`Failed to send document review notice ${doc._id}`, error);
   }
   return publicDocument(doc);
 };
@@ -545,6 +578,45 @@ export const expiredDocumentDutyBlock = async (driverId: string): Promise<string
   if (!expired.length) return null;
   const names = [...new Set(expired.map((doc) => doc.categoryName))].join(", ");
   return `Your ${names} has expired. Upload a new one before going on duty.`;
+};
+
+/**
+ * QA 2026-12-22: required documents of a driver that expire within `days`
+ * (still valid today), for the assign warning. Earliest first.
+ */
+export const expiringRequiredDocuments = async (
+  driverId: string,
+  days = 7,
+  now = Date.now(),
+): Promise<{ name: string; expiresOn: Date }[]> => {
+  const requiredKeys = (await listCategories(false)).filter((c) => c.required).map((c) => c.key);
+  if (!requiredKeys.length) return [];
+  const docs = await DriverDocument.find({
+    driver: objectId(driverId, "driver id"),
+    superseded: false,
+    categoryKey: { $in: requiredKeys },
+    status: "approved",
+    expirationDate: { $ne: null, $gte: new Date(now), $lte: new Date(now + days * 24 * 60 * 60 * 1000) },
+  })
+    .select("categoryKey categoryName expirationDate")
+    .sort({ expirationDate: 1 })
+    .lean();
+  // A newer approved copy of the same document that is still valid later wins.
+  const seen = new Set<string>();
+  const out: { name: string; expiresOn: Date }[] = [];
+  for (const doc of docs as { categoryKey: string; categoryName: string; expirationDate: Date }[]) {
+    if (seen.has(doc.categoryKey)) continue;
+    seen.add(doc.categoryKey);
+    const newer = await DriverDocument.exists({
+      driver: objectId(driverId, "driver id"),
+      superseded: false,
+      categoryKey: doc.categoryKey,
+      status: "approved",
+      $or: [{ expirationDate: null }, { expirationDate: { $gt: new Date(doc.expirationDate) } }],
+    });
+    if (!newer) out.push({ name: doc.categoryName, expiresOn: doc.expirationDate });
+  }
+  return out;
 };
 
 // ---------- daily expiry job ----------
@@ -639,6 +711,15 @@ const sendExpiryMessages = async (doc: any, expired: boolean, daysLeft: number) 
     entityId: driverId,
     sender: doc.driver,
     dedupeKey: `driver_document.expiring:${doc._id}:${expired ? "expired" : daysLeft}`,
+  });
+  // QA-14 N-81..N-86: driver SMS and admin email / urgency (in-app, push,
+  // driver email and the staff dashboard notice are sent above).
+  void notify(expired ? "driver_document.expired" : "driver_document.expiring", {
+    driverId: doc.driver,
+    entityType: "driver",
+    entityId: driverId,
+    vars: { documentName: doc.categoryName, driverName: name, days: daysLeft, date: dateText },
+    dedupeKey: `${expired ? "driver_document.expired" : "driver_document.expiring"}:${doc._id}:${expired ? "expired" : daysLeft}`,
   });
 };
 

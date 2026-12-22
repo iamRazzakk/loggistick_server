@@ -13,6 +13,7 @@ import {
 } from "../../../helpers/notificationsHelper";
 import { NotificationEvent } from "../notification";
 import { activationBlockers } from "../driverDocuments";
+import { notify } from "../notify";
 
 /**
  * Never sent to the dashboard. Dispatchers can read this list, and these are
@@ -57,6 +58,13 @@ const DECISION_COPY: Record<
     body: (note) =>
       `Please update your driver application and submit it again. We need: ${note}`,
   },
+};
+
+/** QA-14 {{reason}} text of each decision. */
+const DECISION_REASON: Record<ApplicationDecision, string> = {
+  approved: "approved",
+  rejected: "rejected",
+  info_requested: "more information requested",
 };
 
 const cleanNote = (value: unknown) =>
@@ -135,7 +143,7 @@ const updateDriverApplicationsStatusToDB = async (
   const driver = await User.findOneAndUpdate(
     { _id: id, role: USER_ROLES.DRIVER },
     update,
-    { new: true, runValidators: true, projection: DRIVER_HIDDEN_FIELDS },
+    { returnDocument: "after", runValidators: true, projection: DRIVER_HIDDEN_FIELDS },
   ).lean();
   if (!driver) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Driver not found");
@@ -205,6 +213,19 @@ const updateDriverApplicationsStatusToDB = async (
     errorLogger.error(`Failed to queue driver ${decision} email`, error);
   }
 
+  // QA-14 N-06/07/08: SMS to the driver + staff dashboard (email/push above).
+  void notify("driver_application.decided", {
+    userId: driver._id,
+    entityType: "driver_application",
+    entityId: id,
+    actorId: reviewer?.id,
+    vars: {
+      name,
+      reason: DECISION_REASON[decision],
+    },
+    dedupeKey: `driver_application.decided:${id}:${decision}:${Date.now()}`,
+  });
+
   return driver;
 };
 
@@ -266,7 +287,7 @@ const getAllDriverFromDB = async (query: Record<string, any>) => {
     .sort()
     .paginate();
   const [data, meta] = await Promise.all([
-    qb.modelQuery.lean().exec(),
+    qb.modelQuery.lean<Record<string, any>[]>().exec(),
     qb.getPaginationInfo(),
   ]);
 

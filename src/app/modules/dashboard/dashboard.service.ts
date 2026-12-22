@@ -1,26 +1,40 @@
 import { endOfMonth, format } from "date-fns";
 import { USER_ROLES } from "../../../enums/user";
 import QueryBuilder from "../../builder/queryBuilder";
-import { Booking } from "../booking";
+import { Booking, pendingReviewFilter } from "../booking";
 import { User } from "../user";
 import { DASHBOARD_SEARCHABLE_FIELDS } from "./dashboard.constants";
 import { Vehicle } from "../vehicle";
 import { Payment } from "../payment";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
+import { JwtPayload } from "jsonwebtoken";
+import {
+  DataScope,
+  addScopeToFilter,
+  andInScope,
+  fundingSourceFilter,
+  getDataScope,
+} from "../../../helpers/dataScope";
+import { assertRiderInScope, riderScopeFilter } from "../user";
 
-const dashboardOverviewFromDB = async () => {
+/** QA-17: a booking filter limited to the user's Funding Sources. */
+const scoped = (filter: Record<string, unknown>, scope: DataScope | null) =>
+  addScopeToFilter({ ...filter }, scope);
+
+const dashboardOverviewFromDB = async (user?: JwtPayload) => {
   const today = format(new Date(), "yyyy-MM-dd");
+  const scope = await getDataScope(user);
 
   const [todayTrip, totalUsers, todayCompleted, actionRequired] =
     await Promise.all([
-      Booking.countDocuments({ serviceDate: today }),
-      User.countDocuments({ role: USER_ROLES.USER }),
-      Booking.countDocuments({
-        serviceDate: today,
-        bookingStatus: "completed",
-      }),
-      Booking.countDocuments({ bookingStatus: "pending" }),
+      Booking.countDocuments(scoped({ serviceDate: today }, scope)),
+      User.countDocuments({ role: USER_ROLES.USER, ...(await riderScopeFilter(scope)) }),
+      Booking.countDocuments(
+        scoped({ serviceDate: today, bookingStatus: "completed" }, scope),
+      ),
+      // Same Pending Review rule as the Bookings queue, so the counts agree.
+      Booking.countDocuments(scoped(pendingReviewFilter(), scope)),
     ]);
 
   const successRate =
@@ -34,7 +48,7 @@ const dashboardOverviewFromDB = async () => {
   };
 };
 
-const activeTripsFromDB = async (query: Record<string, any>) => {
+const activeTripsFromDB = async (query: Record<string, any>, user?: JwtPayload) => {
   // bookingStatus is fixed: a ?bookingStatus= filter would replace it and turn
   // this into a list of every booking.
   const { bookingStatus: _bookingStatus, ...restQuery } = query;
@@ -53,6 +67,7 @@ const activeTripsFromDB = async (query: Record<string, any>) => {
       userId: "firstName lastName middleName profile",
       driverId: "firstName lastName middleName profile",
     });
+  qb.modelQuery = andInScope(qb.modelQuery, await getDataScope(user));
 
   const [meta, data] = await Promise.all([
     qb.getPaginationInfo(),
@@ -83,15 +98,16 @@ const toPositiveInt = (value: unknown, fallback: number) => {
  * `$or` of whole documents: O(P) memory, a query that grows with P (and
  * breaks at the 16 MB BSON limit), and O(P × N) matching.
  */
-const pendingTripsFromDB = async (query: Record<string, any>) => {
+const pendingTripsFromDB = async (query: Record<string, any>, user?: JwtPayload) => {
   const page = Math.min(toPositiveInt(query.page, 1), 1000);
   const limit = Math.min(toPositiveInt(query.limit, 10), MAX_PAGE_SIZE);
 
   const [result] = await Booking.aggregate([
     {
       $match: {
-        bookingStatus: "pending",
+        ...pendingReviewFilter(),
         $or: [{ userId: { $ne: null } }, { driverId: { $ne: null } }],
+        ...fundingSourceFilter(await getDataScope(user)),
       },
     },
     { $sort: { createdAt: -1, _id: -1 } },
@@ -119,7 +135,8 @@ const pendingTripsFromDB = async (query: Record<string, any>) => {
 };
 
 // admin dashboard
-const getAdminDashboardOverviewFromDB = async () => {
+const getAdminDashboardOverviewFromDB = async (user?: JwtPayload) => {
+  const scope = await getDataScope(user);
   // Totals: vehicles, drivers. Monthly (current calendar month, server
   // time zone): trips and revenue.
   const now = new Date();
@@ -133,10 +150,12 @@ const getAdminDashboardOverviewFromDB = async () => {
     await Promise.all([
       Vehicle.countDocuments(),
       User.countDocuments({ role: USER_ROLES.DRIVER }),
-      Booking.countDocuments({
-        serviceDate: { $regex: `^${monthPrefix}` },
-        bookingStatus: { $ne: "cancelled" },
-      }),
+      Booking.countDocuments(
+        scoped(
+          { serviceDate: { $regex: `^${monthPrefix}` }, bookingStatus: { $ne: "cancelled" } },
+          scope,
+        ),
+      ),
       // A payment becomes "paid" by an update, so updatedAt is when it was paid.
       Payment.aggregate([
         {
@@ -145,6 +164,21 @@ const getAdminDashboardOverviewFromDB = async () => {
             updatedAt: { $gte: monthStart, $lt: nextMonthStart },
           },
         },
+        // QA-17: revenue of the user's Funding Sources only (through the booking).
+        ...(scope
+          ? [
+              {
+                $lookup: {
+                  from: "bookings",
+                  localField: "bookingId",
+                  foreignField: "_id",
+                  as: "b",
+                  pipeline: [{ $project: { countyId: 1 } }],
+                },
+              },
+              { $match: fundingSourceFilter(scope, "b.0.countyId") },
+            ]
+          : []),
         { $group: { _id: null, totalRevenue: { $sum: "$price" } } },
       ]).then((result) => result[0]?.totalRevenue ?? 0),
     ]);
@@ -156,7 +190,8 @@ const getAdminDashboardOverviewFromDB = async () => {
   };
 };
 // trip distribution base on 12 months jan to dec
-const getAdminTripDistributionFromDB = async () => {
+const getAdminTripDistributionFromDB = async (user?: JwtPayload) => {
+  const scope = await getDataScope(user);
   const months = [
     "January",
     "February",
@@ -183,8 +218,8 @@ const getAdminTripDistributionFromDB = async () => {
         $lte: format(endOfMonth(start), "yyyy-MM-dd"),
       };
       const [oneWayTrips, roundTripTrips] = await Promise.all([
-        Booking.countDocuments({ tripType: "one-way", serviceDate: range }),
-        Booking.countDocuments({ tripType: "round-trip", serviceDate: range }),
+        Booking.countDocuments(scoped({ tripType: "one-way", serviceDate: range }, scope)),
+        Booking.countDocuments(scoped({ tripType: "round-trip", serviceDate: range }, scope)),
       ]);
       return { month, oneWayTrips, roundTripTrips };
     }),
@@ -197,11 +232,14 @@ const getAdminTripDistributionFromDB = async () => {
 const getRiderAndUserTripHistoryFromDB = async (
   query: Record<string, any>,
   id: string,
+  user?: JwtPayload,
 ) => {
   // Strict 24-hex: a bad id was a CastError (500) inside the $or.
   if (typeof id !== "string" || !/^[0-9a-f]{24}$/i.test(id)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Invalid user id");
   }
+  const scope = await getDataScope(user);
+  await assertRiderInScope(scope, id);
   const qb = new QueryBuilder(
     Booking.find({
       $or: [{ userId: id }, { driverId: id }],
@@ -214,6 +252,7 @@ const getRiderAndUserTripHistoryFromDB = async (
       userId: "firstName lastName middleName profile",
       driverId: "firstName lastName middleName profile",
     });
+  qb.modelQuery = andInScope(qb.modelQuery, scope);
 
   const [meta, data] = await Promise.all([
     qb.getPaginationInfo(),
@@ -227,8 +266,10 @@ const getRiderAndUserTripHistoryFromDB = async (
 };
 
 // get recent 5 pending bookings
-const getRecent5PendingBookingsFromDB = async () => {
-  const bookings = await Booking.find({ bookingStatus: "pending" })
+const getRecent5PendingBookingsFromDB = async (user?: JwtPayload) => {
+  const bookings = await Booking.find(
+    scoped(pendingReviewFilter(), await getDataScope(user)),
+  )
     .sort({ createdAt: -1 })
     .limit(5);
   return bookings;

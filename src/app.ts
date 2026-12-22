@@ -6,7 +6,8 @@ import { Morgan } from "./shared/morgan";
 import globalErrorHandler from "./app/middlewares/globalErrorHandler";
 
 import helmet from "helmet";
-import { apiLimiter } from "./services/rate-limiter";
+import { apiLimiter, mapsLimiter } from "./services/rate-limiter";
+import { MapsRoutes } from "./app/modules/maps";
 import router from "./app/routes";
 import sanitizeMongo from "./app/middlewares/sanitizeMongo";
 import sanitizeInput from "./app/middlewares/sanitizeInput";
@@ -65,6 +66,10 @@ app.use(express.static("public", STATIC_OPTIONS));
 // express-session removed: nothing reads req.session, and it ran with a
 // hard-coded secret.
 
+// Dashboard Google Maps proxy (address search, reverse geocode, routes): many
+// small calls while a dispatcher types or scrolls a trip list, so it has its own
+// limit instead of eating the general 200 / 15 min budget.
+app.use("/api/v1/maps", mapsLimiter, MapsRoutes);
 app.use("/api/v1", apiLimiter, router);
 
 app.get("/", (_req: Request, res: Response) => {

@@ -46,8 +46,11 @@ const idOf = (value: unknown) => {
   return String(nested ?? value);
 };
 
-export const tripNumber = (bookingId: unknown) =>
-  idOf(bookingId).slice(-6).toUpperCase();
+/** QA 2026-12-19: the canonical trip number everywhere: "LOGISS-30D91E". */
+export const tripNumber = (bookingId: unknown) => {
+  const short = idOf(bookingId).slice(-6).toUpperCase();
+  return short ? `LOGISS-${short}` : "";
+};
 
 /** Trip date as the client wants it everywhere: MM/DD/YYYY. */
 export const shortDate = (serviceDate?: string) => {

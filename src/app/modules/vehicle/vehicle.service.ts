@@ -7,6 +7,57 @@ import { redisService } from "../../../redis/redis.service";
 import { attachAssignedDriver } from "../../../helpers/vehicleAssignHelper";
 import { VEHICLES_CACHE_KEY, VEHICLES_CACHE_TTL } from "./vehicle.constants";
 import { VehicleAssign } from "../vehicleassign";
+import { notify } from "../notify";
+import { businessToday } from "../../../util/businessTime";
+import { errorLogger } from "../../../shared/logger";
+
+/** Trips a driver still has to drive (assigned, not finished). */
+export const OPEN_TRIP_STATUSES = ["assigned", "confirmed", "in-progress", "trip-started"] as const;
+
+/**
+ * QA-14 N-90 / N-38: a vehicle went out of service. Its drivers and staff
+ * hear about it, with the upcoming open trips of those drivers. Never throws.
+ */
+const notifyOutOfService = async (vehicle: Partial<IVehicle> & { _id: unknown }) => {
+  try {
+    const assigns = await VehicleAssign.find({ vehicleId: String(vehicle._id) }).select("driverId").lean();
+    const driverIds = [...new Set(assigns.map((a) => String(a.driverId)))];
+    let count = 0;
+    if (driverIds.length) {
+      // Loaded on use: keeps the booking module out of this import graph.
+      const { Booking } = await import("../booking");
+      count = await Booking.countDocuments({
+        driverId: { $in: driverIds },
+        bookingStatus: { $in: OPEN_TRIP_STATUSES },
+        serviceDate: { $gte: businessToday() },
+      });
+    }
+    const label = [vehicle.manufacturer, vehicle.model].filter(Boolean).join(" ").trim() || "Vehicle";
+    const plate = vehicle.licensePlateNumber ? ` (${vehicle.licensePlateNumber})` : "";
+    const vars = { vehicle: `${label}${plate}`, count };
+    const at = Date.now();
+    // Staff once, each assigned driver once.
+    void notify("vehicle.out_of_service", {
+      entityType: "vehicle",
+      entityId: vehicle._id,
+      only: ["dispatch", "admin"],
+      vars,
+      dedupeKey: `vehicle.out_of_service:${String(vehicle._id)}:${at}`,
+    });
+    for (const driverId of driverIds) {
+      void notify("vehicle.out_of_service", {
+        driverId,
+        entityType: "vehicle",
+        entityId: vehicle._id,
+        only: ["driver"],
+        vars,
+        dedupeKey: `vehicle.out_of_service:${String(vehicle._id)}:${at}:${driverId}`,
+      });
+    }
+  } catch (error) {
+    errorLogger.error(`Vehicle out-of-service notice failed for ${String(vehicle._id)}`, error);
+  }
+};
 
 /** Strict 24-hex check (Types.ObjectId.isValid accepts any 12-char string). */
 const assertVehicleId = (id: unknown) => {
@@ -124,15 +175,21 @@ const updateVehicleInDB = async (id: string, payload: IVehicle) => {
   for (const field of VEHICLE_UPDATE_FIELDS) {
     if (payload?.[field] !== undefined) update[field] = payload[field];
   }
+  // QA-14: only a change from in service to out of service is announced.
+  const wasActive =
+    update.isActive === false
+      ? (await Vehicle.findById(id).select("isActive").lean())?.isActive !== false
+      : false;
   const data = await Vehicle.findByIdAndUpdate(
     id,
     { $set: update },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   ).lean();
   await redisService.del(VEHICLES_CACHE_KEY);
   if (!data) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Vehicle not found");
   }
+  if (wasActive && data.isActive === false) await notifyOutOfService(data as VehicleDoc);
   return data;
 };
 

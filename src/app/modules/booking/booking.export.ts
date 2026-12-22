@@ -15,6 +15,9 @@ export type TripHistoryBooking = {
   pickupLocation?: number[];
   dropOffLocation?: number[];
   stopAddress?: number[];
+  pickupAddress?: string;
+  dropOffAddress?: string;
+  stopAddressText?: string;
   tripType?: string;
   tripReason?: string;
   passengerSeats?: number;
@@ -41,6 +44,8 @@ export type TripHistoryBooking = {
   billingMileageSource?: string;
   cancellationOutcome?: string;
   noShowOutcome?: string;
+  cancellationReason?: string;
+  noShowReason?: string;
   bookingStatus?: string;
   adminStatus?: string;
   price?: number;
@@ -64,18 +69,54 @@ const text = (value?: string | number | null) => value ?? "";
 const localIso = (value?: Date | string) =>
   value ? format(new Date(value), "yyyy-MM-dd'T'HH:mm:ssXXX") : "";
 
+/**
+ * QA 2026-12-19: the street address as booked. Older trips without one show
+ * "lat, lng" (stored GeoJSON is [lng, lat], which exported backwards).
+ */
+const place = (address?: string, point?: number[]) => {
+  const named = String(address ?? "").trim();
+  if (named) return named;
+  if (Array.isArray(point) && point.length >= 2) {
+    const [lng, lat] = point.map(Number);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) return `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+  }
+  return "";
+};
+
+/** Trip number as staff and riders see it: "LOGISS-30D91E". */
+const tripNumber = (id: unknown) => {
+  const raw = String(id ?? "");
+  return raw ? `LOGISS-${raw.slice(-6).toUpperCase()}` : "";
+};
+
 const dayList = (value?: string | string[]) =>
   joinList(Array.isArray(value) ? value : value ? [value] : []);
 
-const fundingSource = (booking: TripHistoryBooking): NamedRecord =>
-  booking.payerSource?.name || booking.payerSource?.type
-    ? booking.payerSource
-    : null;
+/**
+ * The Funding Source is the trip's County record (what was picked at booking).
+ * `payerSource` is the billing payer linked to it, whose name can differ
+ * (e.g. an old "(Demo)" payer) — it is only the fallback for trips with no county.
+ */
+const countyName = (booking: TripHistoryBooking) => {
+  const county = booking.countyId;
+  return county && typeof county === "object" && "name" in county
+    ? String((county as { name?: unknown }).name ?? "").trim()
+    : "";
+};
+
+const fundingSourceName = (booking: TripHistoryBooking) =>
+  countyName(booking) || booking.payerSource?.name || "";
 
 const COLUMNS: TripColumn[] = [
   {
     header: "Booking Id",
     key: "bookingId",
+    width: 18,
+    pick: (booking) => tripNumber(booking._id),
+  },
+  {
+    header: "Record Id",
+    key: "recordId",
     width: 28,
     pick: (booking) => String(booking._id),
   },
@@ -101,31 +142,31 @@ const COLUMNS: TripColumn[] = [
     header: "Funding Source",
     key: "payerSource",
     width: 20,
-    pick: (booking) => fundingSource(booking)?.name ?? "",
+    pick: (booking) => fundingSourceName(booking),
   },
   {
     header: "Funding Source Type",
     key: "payerType",
     width: 18,
-    pick: (booking) => fundingSource(booking)?.type ?? "",
+    pick: (booking) => booking.payerSource?.type ?? "",
   },
   {
     header: "Pickup",
     key: "pickupLocation",
     width: 22,
-    pick: (booking) => joinList(booking.pickupLocation),
+    pick: (booking) => place(booking.pickupAddress, booking.pickupLocation),
   },
   {
     header: "Drop Off",
     key: "dropOffLocation",
     width: 22,
-    pick: (booking) => joinList(booking.dropOffLocation),
+    pick: (booking) => place(booking.dropOffAddress, booking.dropOffLocation),
   },
   {
     header: "Stop",
     key: "stopAddress",
     width: 22,
-    pick: (booking) => joinList(booking.stopAddress),
+    pick: (booking) => place(booking.stopAddressText, booking.stopAddress),
   },
   {
     header: "Trip Type",
@@ -322,6 +363,17 @@ const COLUMNS: TripColumn[] = [
     key: "noShowOutcome",
     width: 14,
     pick: (booking) => text(booking.noShowOutcome),
+  },
+  {
+    header: "Cancellation / No-show Reason",
+    key: "cancellationReason",
+    width: 32,
+    pick: (booking) =>
+      text(
+        booking.bookingStatus === "no-show"
+          ? booking.noShowReason
+          : booking.cancellationReason,
+      ),
   },
   {
     header: "Created At",

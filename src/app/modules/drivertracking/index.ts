@@ -12,3 +12,4 @@ export {
   FLUSH_DRIVER_TRACKING_JOB,
   TRACKING_FLUSH_EVERY_MS,
 } from "./drivertracking.constants";
+export { recordTripFix } from "./drivertracking.tripFix";

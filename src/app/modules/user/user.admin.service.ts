@@ -1,4 +1,6 @@
 /** Admin actions: create drivers, ban users, review driver applications. */
+import { getDataScope } from "../../../helpers/dataScope";
+import { assertRiderInScope } from "./user.scope";
 import { IUser } from "./user.interface";
 import { JwtPayload } from "jsonwebtoken";
 import { User } from "./user.model";
@@ -16,9 +18,11 @@ import {
 } from "./user.fields";
 import { USER_HIDDEN_FIELDS, isObjectIdString } from "./user.query";
 import { notifyStaff } from "../../../helpers/notificationsHelper";
+import { invalidateStaffRecipients } from "../../../helpers/staffRecipientCache";
+import { notify } from "../notify";
 import { errorLogger } from "../../../shared/logger";
 
-export const createDriverAsAdminIntoDB = async (payload: IUser) => {
+export const createDriverAsAdminIntoDB = async (payload: IUser, actor?: JwtPayload) => {
   // role is always DRIVER here — never taken from the body. QA-19: a password
   // in the body is ignored; the driver sets their own from the emailed link.
   const result = await User.create({
@@ -33,7 +37,7 @@ export const createDriverAsAdminIntoDB = async (payload: IUser) => {
   if (!result) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Failed to create driver");
   }
-  await sendAccountSetupLink(result, "driver");
+  await sendAccountSetupLink(result, "driver", { sentBy: actor ?? null, roleLabel: "Driver" });
   const driver = result.toObject();
   delete (driver as Partial<IUser>).password;
   return driver;
@@ -46,7 +50,7 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
   if (actor?.id && String(actor.id) === id) {
     throw new ApiError(StatusCodes.FORBIDDEN, "You can't ban your own account");
   }
-  const isExistUser = await User.findById(id).lean().select("isBanned role");
+  const isExistUser = await User.findById(id).lean().select("isBanned role extraRoles county firstName lastName email");
   if (!isExistUser) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
   }
@@ -55,6 +59,10 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
       StatusCodes.BAD_REQUEST,
       " Super admin can't be banned!",
     );
+  }
+  // QA-17: a rider outside the user's Funding Sources is not found.
+  if (isExistUser.role === USER_ROLES.USER) {
+    await assertRiderInScope(await getDataScope(actor), id);
   }
   // Dispatchers manage riders and drivers, not other staff.
   if (
@@ -69,11 +77,24 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
   const user = await User.findByIdAndUpdate(
     id,
     { isBanned: !isExistUser.isBanned },
-    { new: true, projection: USER_HIDDEN_FIELDS },
+    { returnDocument: "after", projection: USER_HIDDEN_FIELDS },
   ).lean();
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
   }
+  invalidateStaffRecipients(); // a banned staff member stops getting staff notices
+  // QA-14 N-11: the account owner and staff hear about the change.
+  const bannedName =
+    [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || user.email || "";
+  void notify(user.isBanned ? "account.suspended" : "account.reactivated", {
+    userId: user._id,
+    entityType: user.role === USER_ROLES.DRIVER ? "driver" : user.role === USER_ROLES.USER ? "rider" : "user",
+    entityId: user._id,
+    countyId: user.role === USER_ROLES.USER ? (user as { county?: unknown }).county : undefined,
+    actorId: actor?.id,
+    vars: { name: bannedName },
+    dedupeKey: `${user.isBanned ? "account.suspended" : "account.reactivated"}:${String(user._id)}:${Date.now()}`,
+  });
   // A banned driver leaves the dispatch pool at once.
   if (user.isBanned && user.role === USER_ROLES.DRIVER) {
     try {
@@ -177,7 +198,7 @@ export const updateDriverApplicationIntoDB = async (
       },
       ...(resubmitted ? { $unset: { infoRequestNote: "" } } : {}),
     },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   );
 
   if (!result) {
@@ -209,6 +230,14 @@ export const updateDriverApplicationIntoDB = async (
       sender: result._id,
       // One notice per submission (a later edit is a new submission).
       dedupeKey: `driver_application.submitted:${result._id}:${new Date(at).getTime()}`,
+    });
+    // QA-14 N-05: applicant confirmation + staff email (dashboard is the notice above).
+    void notify("driver_application.received", {
+      userId: result._id,
+      entityType: "driver_application",
+      entityId: result._id,
+      vars: { name },
+      dedupeKey: `driver_application.received:${result._id}:${new Date(at).getTime()}`,
     });
   }
   return result;

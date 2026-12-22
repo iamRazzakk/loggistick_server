@@ -118,6 +118,12 @@ export type PickupSuggestionInput = {
   appointmentTime: string;
   countyId?: string;
   userId?: string;
+  /**
+   * QA 2026-12-19: minutes of the route the user picked on the map (as its
+   * card shows them). When given, the suggestion uses exactly these, so the
+   * route card, suggestion and cutoff agree.
+   */
+  routeDurationMinutes?: number;
 };
 
 /**
@@ -165,9 +171,13 @@ export const suggestPickupTime = async (
   const at = (minutes: number) =>
     businessDateTimeToInstant(input.serviceDate, minutes, timeZone);
 
+  const picked = Number(input.routeDurationMinutes);
+  const usePicked = Number.isFinite(picked) && picked >= 1 && picked <= 24 * 60;
   const firstGuess = Math.max(0, appointmentMinutes - bufferMinutes - 30);
-  let route = await estimate(points, at(firstGuess));
-  if (route) {
+  let route = usePicked
+    ? { durationSeconds: Math.round(picked) * 60, distanceMeters: 0 }
+    : await estimate(points, at(firstGuess));
+  if (route && !usePicked) {
     const guess = pickupMinutesFor({
       appointmentMinutes,
       driveSeconds: route.durationSeconds,
@@ -218,6 +228,7 @@ export const suggestPickupTime = async (
     pickupTime: minutesToClock12(pickupMinutes),
     pickupTime24: minutesToClock24(pickupMinutes),
     driveMinutes: Math.ceil(route.durationSeconds / 60),
+    durationSource: usePicked ? "selected_route" : "estimate",
     distanceMiles: Math.round((route.distanceMeters / 1609.344) * 10) / 10,
     arrivalBufferMinutes: bufferMinutes,
     minimumNoticeHours: noticeHours,

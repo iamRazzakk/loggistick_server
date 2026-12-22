@@ -7,6 +7,13 @@
  * they are mounted by src/app/routes/index.ts.
  */
 export { User } from "./user.model";
+export {
+  InviteLog,
+  markInviteFailed,
+  markInviteSent,
+  markInvitesAccepted,
+} from "./user.inviteLog";
+export { assertRiderInScope, riderScopeFilter, staffVisibilityFilter } from "./user.scope";
 export { AUTH_PROVIDERS } from "./user.interface";
 export type { IUser } from "./user.interface";
 export { assignFcmToken, deviceTokensOf, removeInvalidFcmTokens } from "./fcmToken";

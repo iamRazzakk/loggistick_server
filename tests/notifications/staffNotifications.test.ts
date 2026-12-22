@@ -7,8 +7,27 @@ const notificationCreate = jest.fn(async (doc: any): Promise<any> => ({
   createdAt: new Date("2026-12-14T10:00:00Z"),
   ...doc,
 }));
+// Staff fan-out writes all rows with one unordered insertMany (HLD 2026-12-22
+// §3G); here each row goes through the same create mock, and failures are
+// reported the way MongoDB does (writeErrors + the rows that went in).
+const insertManyLikeMongo = async (docs: any[]) => {
+  const inserted: any[] = [];
+  const writeErrors: any[] = [];
+  for (const [index, doc] of docs.entries()) {
+    try {
+      inserted.push(await notificationCreate(doc));
+    } catch (error: any) {
+      writeErrors.push({ index, code: error?.code, errmsg: error?.message });
+    }
+  }
+  if (writeErrors.length) throw Object.assign(new Error("bulk write"), { writeErrors, insertedDocs: inserted });
+  return inserted;
+};
 jest.mock("../../src/app/modules/notification", () => ({
-  Notification: { create: (d: any) => notificationCreate(d) },
+  Notification: {
+    create: (d: any) => notificationCreate(d),
+    insertMany: (docs: any[]) => insertManyLikeMongo(docs),
+  },
 }));
 
 let staffRows: any[] = [];
@@ -19,6 +38,12 @@ const userFind = jest.fn((f: any) => ({
       staffRows.filter((r) => (f.role === "SUPER_ADMIN") === (r.role === "SUPER_ADMIN")),
   }),
 }));
+// QA-17 data scope is covered in tests/security/notifyDataScope.test.ts.
+jest.mock("../../src/helpers/dataScope", () => ({
+  getDataScope: async () => null,
+  isFundingSourceInScope: () => true,
+}));
+jest.mock("../../src/app/modules/booking", () => ({ Booking: {} }));
 jest.mock("../../src/app/modules/user", () => ({
   User: { find: (f: any) => userFind(f) },
   holdsRoleFilter: (role: string) => ({ $or: [{ role }, { extraRoles: role }] }),

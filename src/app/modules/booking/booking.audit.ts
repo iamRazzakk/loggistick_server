@@ -68,7 +68,7 @@ export const buildAuditEntry = async (
   user: JwtPayload | { id?: unknown; role?: string } | undefined,
   action: string,
   summary: string,
-  extra: { changes?: AuditChange[]; reason?: string; role?: string } = {},
+  extra: { changes?: AuditChange[]; reason?: string; role?: string; note?: string } = {},
 ): Promise<BookingAuditEntry> => {
   const role = extra.role ?? (user?.role as string | undefined);
   const reason = extra.reason?.trim();
@@ -84,6 +84,7 @@ export const buildAuditEntry = async (
     summary,
     ...(extra.changes?.length ? { changes: extra.changes.slice(0, 40) } : {}),
     ...(reason ? { reason: reason.slice(0, 1000) } : {}),
+    ...(extra.note?.trim() ? { note: extra.note.trim().slice(0, 500) } : {}),
   };
 };
 
@@ -118,6 +119,17 @@ const STATUS_WORDS: Record<string, string> = {
 const statusWord = (s?: string) => STATUS_WORDS[s ?? ""] ?? s ?? "unknown";
 
 /**
+ * Still waiting for approval (Pending Review): only such a trip can be
+ * declined ("rejected"). Closing any other trip is a cancel. A trip set back
+ * to Pending Review may still carry isApproved "approved" (older records).
+ */
+export const awaitingApproval = (
+  b: { isApproved?: unknown; bookingStatus?: unknown } | null | undefined,
+) =>
+  b?.isApproved === "pending" ||
+  (b?.bookingStatus === "pending" && b?.isApproved !== "rejected");
+
+/**
  * What one update did, in words. `before`/`after` are the booking before and
  * after the save; the most important change names the action.
  */
@@ -130,7 +142,9 @@ export const describeUpdate = (
   if (str(before.isApproved) !== str(after.isApproved)) {
     if (after.isApproved === "approved")
       return { action: "approved", summary: "Trip approved (Ready to Assign)" };
-    if (after.isApproved === "rejected")
+    // Only a pending trip is rejected; an approved one is being cancelled
+    // (the status check below names it).
+    if (after.isApproved === "rejected" && awaitingApproval(before))
       return { action: "rejected", summary: "Trip rejected" };
   }
   const driverBefore = str(before.driverId);
@@ -184,4 +198,5 @@ export const AUDITED_FIELDS = [
   "tripNote",
   "internalPrivateNote",
   "noShowReason",
+  "cancellationReason",
 ] as const;

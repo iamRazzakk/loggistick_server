@@ -17,11 +17,17 @@ import "./worker/driverduty.worker"; // Driver duty worker
 import "./worker/drivertracking.worker"; // Driver GPS tracking flush (every 5 min)
 import "./worker/driverDocuments.worker"; // Driver document expiry reminders (daily)
 import "./worker/report.worker"; // Report assigned worker
+import "./worker/notify.worker"; // QA-14 scheduled notices + SMS
 // redis client
 import "./config/redis.config";
-import { RedisClient } from "./config/redis.config";
+import redisClient, { RedisClient } from "./config/redis.config";
 import ApiError from "./errors/ApiErrors";
 import { StatusCodes } from "http-status-codes";
+import { createServer } from "http";
+import {
+  attachRedisAdapter,
+  SocketAdapterHandle,
+} from "./helpers/socketAdapter";
 
 //uncaught exception
 process.on("uncaughtException", (error) => {
@@ -30,6 +36,7 @@ process.on("uncaughtException", (error) => {
 });
 
 let server: any;
+let socketAdapter: SocketAdapterHandle | undefined;
 
 async function main() {
   try {
@@ -50,11 +57,9 @@ async function main() {
     const port =
       typeof config.port === "number" ? config.port : Number(config.port);
 
-    server = app.listen(port, config.ip_address as string, () => {
-      logger.info(
-        colors.yellow(`♻️  Application listening on port:${config.port}`),
-      );
-    });
+    // Socket.IO (with its Redis adapter and auth) is fully set up before the
+    // port opens, so no socket can connect before the auth middleware runs.
+    server = createServer(app);
 
     //socket
     const io = new Server(server, {
@@ -66,9 +71,19 @@ async function main() {
         : { origin: "*" },
     });
 
+    // Shares rooms across API instances; falls back to in-memory (one
+    // instance) with a warning when Redis is not configured or not reachable.
+    socketAdapter = await attachRedisAdapter(io, redisClient);
+
     socketHelper.socket(io);
     //@ts-ignore
     global.io = io;
+
+    server.listen(port, config.ip_address as string, () => {
+      logger.info(
+        colors.yellow(`♻️  Application listening on port:${config.port}`),
+      );
+    });
   } catch (error: any) {
     console.log(error.message);
     errorLogger.error(colors.red("🤢 Application startup failed"), {
@@ -99,5 +114,6 @@ process.on("SIGTERM", async () => {
   if (server) {
     server.close();
   }
+  await socketAdapter?.close();
   await RedisClient.disconnect();
 });

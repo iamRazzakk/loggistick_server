@@ -1,4 +1,11 @@
 /** Read-only booking lists and lookups. */
+import {
+  andInScope,
+  fundingSourceFilter,
+  getDataScope,
+  isFundingSourceInScope,
+} from "../../../helpers/dataScope";
+import { assertRiderInScope } from "../user";
 import { Booking } from "./booking.model";
 import { JwtPayload } from "jsonwebtoken";
 import QueryBuilder from "../../builder/queryBuilder";
@@ -7,9 +14,11 @@ import { format } from "date-fns";
 import { StatusCodes } from "http-status-codes";
 import ApiError from "../../../errors/ApiErrors";
 import { USER_ROLES } from "../../../enums/user";
+import { BookingStatus } from "../../../enums/BookingStatus";
 import {
   presentBookingForViewer,
   presentBookingsForViewer,
+  withBookingFields,
 } from "./booking.presenter";
 import { Driverrating } from "../driverrating";
 import {
@@ -77,14 +86,14 @@ export const buildMyBookingsQuery = (
     ...restQuery
   } = withoutOwnerKeys(query);
 
-  const CLOSED = ["completed", "cancelled", "no-show"];
+  const CLOSED = ["completed", "cancelled", "no-show"] as const;
   const base = {
     ...mine,
     serviceDate: { $gte: format(new Date(), "yyyy-MM-dd") },
     // ?bookingStatus= may only narrow to one open status, never re-open closed ones.
     bookingStatus:
-      typeof bookingStatus === "string" && bookingStatus && !CLOSED.includes(bookingStatus)
-        ? bookingStatus
+      typeof bookingStatus === "string" && bookingStatus && !(CLOSED as readonly string[]).includes(bookingStatus)
+        ? (bookingStatus as BookingStatus)
         : { $nin: CLOSED },
   };
   const qb = new QueryBuilder(Booking.find(base), {
@@ -146,7 +155,8 @@ export const getAllBookingsFromDB = async (
     .sort()
     .paginate()
     .populate(["userId", "driverId", "mobilityRequirements", "payerSource"], {
-      userId: "firstName lastName middleName profile",
+      // QA 2026-12-19: phone and date of birth for the trip editor (Phone / Age).
+      userId: "firstName lastName middleName profile contact dateOfBirth",
       driverId: "firstName lastName middleName profile contact",
       mobilityRequirements: "name price icon",
       payerSource: "name type",
@@ -157,6 +167,8 @@ export const getAllBookingsFromDB = async (
       select: "name programName",
     },
   ]);
+  // QA-17: only the Funding Sources the user may see (also in the count).
+  qb.modelQuery = andInScope(qb.modelQuery, await getDataScope(_user));
 
   const [data, meta] = await Promise.all([
     qb.modelQuery.lean().exec(),
@@ -193,7 +205,7 @@ export const getAllApprovedBookingsFromDB = async (
     .sort()
     .paginate();
   qb.modelQuery = qb.modelQuery.populate([
-    { path: "userId", select: "firstName lastName middleName profile" },
+    { path: "userId", select: "firstName lastName middleName profile contact dateOfBirth" },
     { path: "mobilityRequirements", select: "name price icon" },
     { path: "driverId", select: "firstName lastName middleName" },
     { path: "payerSource", select: "name type" },
@@ -202,6 +214,7 @@ export const getAllApprovedBookingsFromDB = async (
       select: "name programName",
     },
   ]);
+  qb.modelQuery = andInScope(qb.modelQuery, await getDataScope(user));
   const [data, meta] = await Promise.all([
     qb.modelQuery.lean().exec(),
     qb.getPaginationInfo(),
@@ -229,6 +242,8 @@ export const getBookingByIdFromDB = async (id: string, user: JwtPayload) => {
     .lean();
 
   if (!booking) return [];
+  // QA-17: outside the user's Funding Sources reads the same as missing.
+  if (!isFundingSourceInScope(await getDataScope(user), booking.countyId)) return [];
 
   const driver = booking.driverId as {
     _id?: Types.ObjectId;
@@ -297,6 +312,7 @@ export const getScheduledBookingsFromDB = async (
   if (user?.role === USER_ROLES.DRIVER) {
     filter.driverId = new Types.ObjectId(String(user.id));
   }
+  Object.assign(filter, fundingSourceFilter(await getDataScope(user)));
   const bookings = await Booking.find(filter)
     .sort({ serviceDate: 1, pickupTime: 1 })
     .limit(SCHEDULED_MAX_ROWS)
@@ -317,7 +333,7 @@ export const getScheduledBookingsFromDB = async (
       grouped.set(driverKey, { driver, bookings: [] });
     }
 
-    const { driverId: _omit, ...rest } = booking;
+    const { driverId: _omit, ...rest } = withBookingFields(booking);
     grouped.get(driverKey)!.bookings.push(rest);
   }
 
@@ -330,14 +346,21 @@ export const getScheduledBookingsFromDB = async (
 
 // single rider booking history
 
-export const getSingleRiderBookingHistoryFromDB = async (id: string) => {
+export const getSingleRiderBookingHistoryFromDB = async (id: string, user?: JwtPayload) => {
   assertObjectId(id, "rider id");
-  const bookings = await Booking.find({ userId: new Types.ObjectId(id) })
+  // QA-17: a rider outside the user's scope is not found; a rider with trips
+  // under two Funding Sources shows only the user's.
+  const scope = await getDataScope(user);
+  await assertRiderInScope(scope, id);
+  const bookings = await Booking.find({
+    userId: new Types.ObjectId(id),
+    ...fundingSourceFilter(scope),
+  })
     .populate([
       { path: "userId", select: "firstName lastName middleName profile" },
       { path: "driverId", select: "firstName lastName middleName profile" },
     ])
     .sort("-serviceDate")
     .lean();
-  return bookings;
+  return bookings.map((booking) => withBookingFields(booking));
 };

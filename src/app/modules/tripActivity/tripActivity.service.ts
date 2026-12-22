@@ -8,6 +8,8 @@ import {
   TripActivityType,
 } from "./tripActivity.interface";
 import { TripActivity } from "./tripActivity.model";
+import { Booking } from "../booking";
+import { fundingSourceFilter, getDataScope } from "../../../helpers/dataScope";
 
 const DROPPED_OFF = new Set(["trip-completed", "completed"]);
 
@@ -141,7 +143,7 @@ const toDate = (value: unknown, endOfDay = false) => {
  * searchTerm (trip #, rider or driver name), from / to (dates).
  * Only known keys are read, so no query param becomes a raw Mongo filter.
  */
-const getTripActivitiesFromDB = async (query: Record<string, unknown>) => {
+const getTripActivitiesFromDB = async (query: Record<string, unknown>, user?: JwtPayload) => {
   const page = positiveInt(query.page, 1);
   const limit = Math.min(positiveInt(query.limit, 20), MAX_LIMIT);
   const filter: Record<string, unknown> = {};
@@ -173,6 +175,16 @@ const getTripActivitiesFromDB = async (query: Record<string, unknown>) => {
       { riderName: regex },
       { driverName: regex },
     ];
+  }
+
+  // QA-17: staff limited to some Funding Sources only see those trips' steps.
+  const scope = await getDataScope(user);
+  if (scope) {
+    const bookingIds = await TripActivity.distinct("bookingId", filter);
+    const allowed = await Booking.distinct("_id", {
+      $and: [{ _id: { $in: bookingIds } }, fundingSourceFilter(scope)],
+    });
+    filter.$and = [{ bookingId: { $in: allowed } }];
   }
 
   const [data, total] = await Promise.all([

@@ -533,7 +533,35 @@ const dashboardAccessGranted = (values: {
   };
 };
 
+/**
+ * QA-14: any catalog notice (trip, payment, account...). Body text is plain:
+ * blank lines start a new paragraph. Escaped by withEscapedHtml.
+ */
+const notice = (values: { email: string; name: string; subject: string; body: string }) =>
+  documentEmail(
+    values.email,
+    values.subject,
+    values.name || "there",
+    values.body
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p, i) => (i === 0 ? dropGreeting(p) : p))
+      .filter(Boolean),
+  );
+
+/**
+ * QA 2026-12-19: the email heading already says "Hey, <name>!", and catalog
+ * bodies (shared with push/SMS) start with "Hi <name>, ..." — greeted twice.
+ * Drop that opening greeting in email only.
+ */
+const dropGreeting = (text: string) => {
+  const rest = text.replace(/^(hi|hello|hey|dear)\b[^,.!]{0,80}[,!]\s*/i, "");
+  return rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : text;
+};
+
 export const emailTemplate = {
+  notice: withEscapedHtml(notice),
   dashboardAccessGranted: withEscapedHtml(dashboardAccessGranted),
   createAccount: withEscapedHtml(createAccount),
   resetPassword: withEscapedHtml(resetPassword),

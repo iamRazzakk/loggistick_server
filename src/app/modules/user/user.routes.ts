@@ -143,6 +143,21 @@ router
     UserController.getAllDispatchers,
   );
 
+// Phase 3: take an invitation back (the link stops working).
+router.post(
+  "/dispatcher/:id/revoke-invite",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  requireDispatcherAction("edit", "/staff"),
+  UserController.revokeDispatcherInvite,
+);
+// Phase 3: invitation audit (sender, user, role, data access, time, status).
+router.get(
+  "/invites",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/staff"),
+  UserController.getInviteLogs,
+);
+
 router.post(
   "/dispatcher/:id/resend-invite",
   auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),

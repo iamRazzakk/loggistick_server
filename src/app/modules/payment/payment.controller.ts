@@ -7,7 +7,7 @@ import sendResponse from "../../../shared/sendResponse";
 import { sendDownload } from "../../../helpers/sendDownload";
 const getAllPayments = catchAsync(
   async (req: Request, res: Response, next: NextFunction) => {
-    const data = await PaymentServices.getAllPaymentsFromDB(req.query);
+    const data = await PaymentServices.getAllPaymentsFromDB(req.query, req.user);
     sendResponse(res, {
       statusCode: StatusCodes.OK,
       success: true,
@@ -20,7 +20,7 @@ const getAllPayments = catchAsync(
 
 const getPaymentOverView = catchAsync(
   async (req: Request, res: Response, next: NextFunction) => {
-    const data = await PaymentServices.getPaymentOverViewFromDB();
+    const data = await PaymentServices.getPaymentOverViewFromDB(req.user);
     sendResponse(res, {
       statusCode: StatusCodes.OK,
       success: true,
@@ -33,6 +33,7 @@ const exportAllPaymentsDataInExcelFormat = catchAsync(
   async (req: Request, res: Response) => {
     const file = await PaymentServices.exportAllPaymentsDataInExcelFormatFromDB(
       req.query,
+      req.user,
     );
     sendDownload(res, file);
   },

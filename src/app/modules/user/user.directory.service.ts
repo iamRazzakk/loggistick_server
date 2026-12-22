@@ -7,6 +7,8 @@ import { Booking } from "../booking";
 import { USER_ROLES } from "../../../enums/user";
 import QueryBuilder from "../../builder/queryBuilder";
 import { USER_HIDDEN_FIELDS, listPaging, safeListQuery } from "./user.query";
+import { DataScope, fundingSourceFilter, getDataScope } from "../../../helpers/dataScope";
+import { riderScopeFilter } from "./user.scope";
 
 // driver list
 const PUBLIC_DRIVER_FIELDS =
@@ -34,6 +36,7 @@ const FINISHED_TRIP_STATUSES = ["completed", "trip-completed"];
 const withTripCounts = async <T extends { _id: unknown }>(
   users: T[],
   by: "userId" | "driverId",
+  scope: DataScope | null = null,
 ) => {
   if (!users.length) return users;
   const counts = await Booking.aggregate<{ _id: Types.ObjectId; count: number }>([
@@ -41,6 +44,8 @@ const withTripCounts = async <T extends { _id: unknown }>(
       $match: {
         [by]: { $in: users.map((u) => u._id) },
         bookingStatus: { $in: FINISHED_TRIP_STATUSES },
+        // QA-17: only trips the viewer may see.
+        ...fundingSourceFilter(scope),
       },
     },
     { $group: { _id: `$${by}`, count: { $sum: 1 } } },
@@ -131,7 +136,11 @@ export const riderSearchFilter = (term: string) => {
 
 export const getAllRidersFromDB = async (
   query: Record<string, any>,
+  actor?: JwtPayload,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
+  // QA-17: staff limited to some Funding Sources see only those riders.
+  const scope = await getDataScope(actor);
+  const inScope = await riderScopeFilter(scope);
   const base = { role: USER_ROLES.USER };
   const safe = safeListQuery(query, STAFF_FILTER_FIELDS);
   const { searchTerm, ...rest } = safe;
@@ -148,15 +157,38 @@ export const getAllRidersFromDB = async (
     select: "name programName payersId",
     populate: { path: "payersId", select: "name" },
   });
+  if (Object.keys(inScope).length) qb.modelQuery = qb.modelQuery.and([inScope]);
   qb.paginate();
 
-  const [docs, meta] = await Promise.all([
+  const [docs, meta, statusCounts] = await Promise.all([
     qb.modelQuery.exec(),
     qb.getPaginationInfo(),
+    riderStatusCounts(qb.modelQuery.getFilter() as Record<string, unknown>),
   ]);
   const plain = docs.map((d) => d.toJSON() as IUser & { _id: Types.ObjectId });
-  const data = await withTripCounts(plain, "userId");
-  return { data, meta };
+  const data = await withTripCounts(plain, "userId", scope);
+  return { data, meta: { ...meta, statusCounts } };
+};
+
+/**
+ * Riders page KPI cards: counts for the whole filtered list (same scope,
+ * search and filters, no paging). Mirrors the dashboard's mapRiderStatus:
+ * banned = isBanned; active = not banned and verified (or approved).
+ * Riders have no "suspended" field on the server, so that count is 0.
+ */
+const riderStatusCounts = async (filter: Record<string, unknown>) => {
+  const notBanned = { isBanned: { $ne: true } };
+  const [banned, active] = await Promise.all([
+    User.countDocuments({ $and: [filter, { isBanned: true }] }),
+    User.countDocuments({
+      $and: [
+        filter,
+        notBanned,
+        { $or: [{ verified: true }, { applicationStatus: "approved" }] },
+      ],
+    }),
+  ]);
+  return { active, suspended: 0, banned };
 };
 
 // driver application list
@@ -167,7 +199,7 @@ export const getAllDriverApplicationsFromDB = async (
     verified: true,
     role: USER_ROLES.DRIVER,
     // Waiting on the driver for more information still shows in the queue.
-    applicationStatus: { $in: ["pending", "info_requested"] },
+    applicationStatus: { $in: ["pending", "info_requested"] as const },
     isAdminVerifiedDriver: false,
   };
   const qb = new QueryBuilder(

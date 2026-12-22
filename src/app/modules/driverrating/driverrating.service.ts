@@ -7,6 +7,36 @@ import { Booking } from "../booking";
 import ApiError from "../../../errors/ApiErrors";
 import { StatusCodes } from "http-status-codes";
 import { USER_ROLES } from "../../../enums/user";
+import { getNotifySettings, notify } from "../notify";
+import { errorLogger } from "../../../shared/logger";
+
+/**
+ * QA-14 N-93: staff hear about a rating at or below the admin's threshold.
+ * Never throws.
+ */
+const notifyIfLowRating = async (
+  rating: { _id: unknown; rating: number; comment?: string; tripId?: unknown },
+  actorId?: unknown,
+) => {
+  try {
+    const { timing } = await getNotifySettings();
+    if (rating.rating > timing.lowRatingThreshold) return;
+    const trip = await Booking.findById(rating.tripId)
+      .select("userId driverId countyId serviceDate pickupTime pickupAddress dropOffAddress")
+      .lean();
+    if (!trip) return;
+    void notify("driver.low_rating", {
+      booking: trip,
+      entityType: "booking",
+      entityId: trip._id,
+      actorId,
+      vars: { count: rating.rating, details: rating.comment ? `"${rating.comment.slice(0, 200)}"` : "" },
+      dedupeKey: `driver.low_rating:${String(rating._id)}:${rating.rating}`,
+    });
+  } catch (error) {
+    errorLogger.error(`Low rating notice failed for ${String(rating._id)}`, error);
+  }
+};
 
 /** Strict 24-hex check (Types.ObjectId.isValid accepts any 12-char string). */
 const isObjectId = (value: unknown): value is string =>
@@ -68,13 +98,15 @@ const createDriverRatingIntoDB = async (
     throw new ApiError(StatusCodes.CONFLICT, "This trip has already been rated");
   }
   try {
-    return await Driverrating.create({
+    const saved = await Driverrating.create({
       userId: new Types.ObjectId(user.id),
       driverId: trip.driverId,
       tripId: trip._id,
       rating,
       comment: toComment(payload.comment),
     });
+    await notifyIfLowRating(saved, user.id);
+    return saved;
   } catch (error: any) {
     if (error?.code === 11000) {
       throw new ApiError(StatusCodes.CONFLICT, "This trip has already been rated");
@@ -168,9 +200,10 @@ const updateDriverRatingIntoDB = async (
   if (typeof payload.comment === "string") update.comment = toComment(payload.comment);
 
   const driverRating = await Driverrating.findByIdAndUpdate(id, update, {
-    new: true,
+    returnDocument: "after",
     runValidators: true,
   });
+  if (driverRating && update.rating !== undefined) await notifyIfLowRating(driverRating, user.id);
   return driverRating;
 };
 

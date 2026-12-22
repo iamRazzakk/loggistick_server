@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requiredError } from "../../../shared/zodRequired";
 
 const objectId = z
   .string()
@@ -20,22 +21,22 @@ const homeAddressSchema = z.object({
 const createRiderZodSchema = z.object({
   body: z.object({
     firstName: z
-      .string({ required_error: "First name is required" })
+      .string(requiredError("First name is required"))
       .trim()
       .min(1, "First name is required")
       .max(60),
     middleName: z.string().trim().max(60).optional(),
     lastName: z
-      .string({ required_error: "Last name is required" })
+      .string(requiredError("Last name is required"))
       .trim()
       .min(1, "Last name is required")
       .max(60),
     email: z
-      .string({ required_error: "Email is required" })
+      .string(requiredError("Email is required"))
       .trim()
       .email("Invalid email address"),
     contact: z
-      .string({ required_error: "Contact is required" })
+      .string(requiredError("Contact is required"))
       .trim()
       .min(1, "Contact is required"),
     dateOfBirth: z
@@ -58,7 +59,7 @@ const createRiderZodSchema = z.object({
 const updateCoPayExemptZodSchema = z.object({
   params: z.object({ id: objectId }),
   body: z.object({
-    isCoPayExempt: z.boolean({ required_error: "isCoPayExempt is required" }),
+    isCoPayExempt: z.boolean(requiredError("isCoPayExempt is required")),
   }),
 });
 

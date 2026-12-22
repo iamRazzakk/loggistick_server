@@ -6,6 +6,8 @@ import { userRoom } from "../../../helpers/socketHelper";
 import { Chat } from "../chat";
 import { IMessage } from "./message.interface";
 import { Message } from "./message.model";
+import { getDataScope } from "../../../helpers/dataScope";
+import { assertRiderInScope } from "../user";
 
 /** Longest message text accepted. */
 const MAX_TEXT_LENGTH = 5000;
@@ -38,6 +40,14 @@ const getChatForUser = async (chatId: unknown, user: JwtPayload) => {
       StatusCodes.FORBIDDEN,
       "You are not a participant of this chat",
     );
+  }
+  // QA-17: staff limited to some Funding Sources open only chats with their
+  // riders (drivers are shared). Anything else answers 404.
+  if (!isParticipant) {
+    const scope = await getDataScope(user);
+    for (const id of participantIds) {
+      await assertRiderInScope(scope, id, "Chat not found");
+    }
   }
   return { chat, participantIds };
 };

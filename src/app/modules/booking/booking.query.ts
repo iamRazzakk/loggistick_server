@@ -64,8 +64,34 @@ const queryDay = (value: unknown, field: string) => {
   return day;
 };
 
+/** A trip in one of these statuses is closed, so it is not waiting for review. */
+const REVIEW_CLOSED_STATUSES = ["cancelled", "completed", "no-show", "trip-completed"];
+
+/**
+ * Every trip in the Pending Review state (Bookings queue, its header count and
+ * the dashboard "action required" counts).
+ *
+ * The queue used to match only `isApproved: "pending"`. A trip that staff set
+ * back to "Pending Review" got `bookingStatus: "pending"` but kept
+ * `isApproved: "approved"`, so it was in neither the queue nor Ready to Assign
+ * (`confirmed`/`assigned` + approved): invisible, with no approve, decline or
+ * cancel control. Now either half of the state puts an open trip here. A
+ * declined trip (`isApproved: "rejected"`) never does.
+ */
+export const pendingReviewFilter = (): Record<string, unknown> => ({
+  $and: [
+    { isApproved: { $ne: "rejected" } },
+    {
+      $or: [
+        { bookingStatus: "pending" },
+        { isApproved: "pending", bookingStatus: { $nin: REVIEW_CLOSED_STATUSES } },
+      ],
+    },
+  ],
+});
+
 export const buildPendingBookingFilter = async (searchTerm?: string) => {
-  const filter: Record<string, unknown> = { isApproved: "pending" };
+  const filter: Record<string, unknown> = pendingReviewFilter();
   const term = String(searchTerm ?? "").trim();
   if (!term) return filter;
 
@@ -95,11 +121,33 @@ export const buildPendingBookingFilter = async (searchTerm?: string) => {
   return filter;
 };
 
+/**
+ * Trip number as staff type it: "#LOGISS-8A3A4C", "LOGISS-8A3A4C", "#8A3A4C"
+ * or "8A3A4C" all mean the last 6 of the trip id.
+ */
+export const tripNumberSearchTerm = (term: string) =>
+  term.trim().replace(/^#/, "").replace(/^LOGISS-?/i, "").trim();
+
+/** Closed without a ride: kept in Trip History even with no driver. */
+const CLOSED_WITHOUT_RIDE = ["cancelled", "no-show"];
+
 export const buildTripHistoryFilter = async (query: Record<string, any>) => {
   const filter: Record<string, unknown> = {
-    driverId: { $exists: true, $ne: null },
     bookingStatus: { $ne: "pending" },
   };
+  // A trip that had a driver, or one that was cancelled / marked no-show.
+  // PREVIOUS IMPLEMENTATION: `driverId: { $exists: true, $ne: null }` only, so
+  // a trip cancelled before a driver was assigned (e.g. a future trip) was
+  // never found in Trip History, not even by its trip number.
+  // `?unassign=true` replaces this with `driverId: null` (see the services).
+  filter.$and = [
+    {
+      $or: [
+        { driverId: { $exists: true, $ne: null } },
+        { bookingStatus: { $in: CLOSED_WITHOUT_RIDE } },
+      ],
+    },
+  ];
   const driverId = String(query.driverId ?? "").trim();
   if (driverId && Types.ObjectId.isValid(driverId)) {
     filter.driverId = new Types.ObjectId(driverId);
@@ -193,8 +241,9 @@ export const buildTripHistoryFilter = async (query: Record<string, any>) => {
       filter._id = { $in: validIds };
     }
   }
-  const term = String(query.searchTerm ?? "").trim();
-  if (!term) return filter;
+  const rawTerm = String(query.searchTerm ?? "").trim();
+  if (!rawTerm) return filter;
+  const term = tripNumberSearchTerm(rawTerm) || rawTerm;
   const or: Record<string, unknown>[] = [];
   // 2–6 hex chars anywhere in the last 6 of the trip _id
   if (/^[a-f0-9]{2,6}$/i.test(term)) {

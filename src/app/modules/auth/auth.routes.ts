@@ -91,4 +91,50 @@ router.delete(
   AuthController.deleteUser,
 );
 
+// ---------------------------------------------------------------------------
+// Phase 3: MFA for dashboard staff. No page permission needed: every staff
+// account manages its own sign-in security.
+// ---------------------------------------------------------------------------
+const staffAuth = auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER);
+/** Setup at login (MFA_REQUIRED) carries an MFA setup token instead of a session. */
+const staffOrSetupToken = (req: Request, res: Response, next: NextFunction) =>
+  typeof req.body?.mfaToken === "string" && req.body.mfaToken ? next() : staffAuth(req, res, next);
+
+router.post(
+  "/mfa/verify",
+  authLimiter,
+  validateRequest(AuthValidation.mfaVerifyZodSchema),
+  AuthController.mfaVerify,
+);
+router.get("/mfa/status", staffAuth, AuthController.mfaStatus);
+router.post(
+  "/mfa/setup",
+  authLimiter,
+  validateRequest(AuthValidation.mfaSetupZodSchema),
+  staffOrSetupToken,
+  AuthController.mfaSetup,
+);
+router.post(
+  "/mfa/enable",
+  authLimiter,
+  validateRequest(AuthValidation.mfaEnableZodSchema),
+  staffOrSetupToken,
+  AuthController.mfaEnable,
+);
+router.post(
+  "/mfa/disable",
+  authLimiter,
+  staffAuth,
+  validateRequest(AuthValidation.mfaCodeZodSchema),
+  AuthController.mfaDisable,
+);
+router.post(
+  "/mfa/recovery-codes",
+  authLimiter,
+  staffAuth,
+  validateRequest(AuthValidation.mfaCodeZodSchema),
+  AuthController.mfaRecoveryCodes,
+);
+router.post("/mfa/reset/:userId", auth(USER_ROLES.SUPER_ADMIN), AuthController.mfaReset);
+
 export const AuthRoutes = router;

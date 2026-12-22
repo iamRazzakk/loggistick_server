@@ -10,6 +10,50 @@ import { randomUUID } from "crypto";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { reportAssignedQueue } from "../../../queue/email.queue";
 import { USER_ROLES } from "../../../enums/user";
+import {
+  DataScope,
+  fundingSourceFilter,
+  getDataScope,
+} from "../../../helpers/dataScope";
+import { notify } from "../notify";
+import { errorLogger } from "../../../shared/logger";
+
+/** QA-14 N-94: words that make a report urgent (accident, injury, SOS…). */
+const URGENT_REPORT = /\b(accident|collision|crash|injur(?:y|ies|ed)|hurt|emergency|sos|911)\b/i;
+export const isUrgentReport = (reason: string, filedByDriver: boolean) =>
+  filedByDriver || URGENT_REPORT.test(reason);
+
+const nameOfUser = async (id: unknown) => {
+  if (!isObjectId(String(id ?? ""))) return "";
+  const u = await User.findById(String(id)).select("firstName lastName email").lean<{
+    firstName?: string;
+    lastName?: string;
+    email?: string;
+  }>();
+  return [u?.firstName, u?.lastName].filter(Boolean).join(" ").trim() || u?.email || "";
+};
+
+/**
+ * QA-17: a report belongs to a Funding Source through its trip. Staff limited
+ * to some Funding Sources only see, change or file reports on those trips; any
+ * other report answers 404, so its existence is not revealed.
+ */
+const assertTripInScope = async (scope: DataScope | null, tripId: unknown, message: string) => {
+  if (!scope) return;
+  const inScope = tripId
+    ? await Booking.exists({ $and: [{ _id: tripId }, fundingSourceFilter(scope)] })
+    : null;
+  if (!inScope) throw new ApiError(StatusCodes.NOT_FOUND, message);
+};
+
+const reportScopeFilter = async (scope: DataScope | null): Promise<Record<string, unknown>> => {
+  if (!scope) return {};
+  const reportedTripIds = await Reports.distinct("tripId");
+  const tripIds = await Booking.distinct("_id", {
+    $and: [{ _id: { $in: reportedTripIds } }, fundingSourceFilter(scope)],
+  });
+  return { tripId: { $in: tripIds } };
+};
 
 /** Strict 24-hex check (Types.ObjectId.isValid accepts any 12-char string). */
 const isObjectId = (value: unknown): value is string =>
@@ -51,8 +95,9 @@ const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
   if (!isObjectId(tripId) || !isObjectId(reportedId)) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "Valid tripId and userId are required");
   }
-  const trip = await Booking.findById(tripId).select("userId driverId").lean();
+  const trip = await Booking.findById(tripId).select("userId driverId countyId").lean();
   if (!trip) throw new ApiError(StatusCodes.NOT_FOUND, "Trip not found");
+  await assertTripInScope(await getDataScope(user), tripId, "Trip not found");
 
   // A report is about one party of that trip (its rider or its driver)…
   const parties = [trip.userId, trip.driverId].filter(Boolean).map(String);
@@ -92,17 +137,40 @@ const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
       "Failed to create report",
     );
   }
+  // QA-14 N-92/94/96: reporter confirmation + staff; accidents, injuries,
+  // emergencies and driver incident reports are also urgent.
+  try {
+    const name = (await nameOfUser(user.id)) || "Someone";
+    const reason = String(doc.reason || "a problem");
+    const ctx = {
+      countyId: (trip as { countyId?: unknown }).countyId,
+      entityType: "report" as const,
+      entityId: report._id,
+      vars: { name, reason, details: "" },
+    };
+    void notify("report.submitted", {
+      ...ctx,
+      userId: user.id,
+      // Staff filing a report need no confirmation of their own.
+      actorId: isStaff ? user.id : undefined,
+    });
+    const byDriver = trip.driverId != null && String(trip.driverId) === String(user.id);
+    if (isUrgentReport(reason, byDriver)) void notify("report.urgent", ctx);
+  } catch (error) {
+    errorLogger.error(`Report notice failed for ${String(report._id)}`, error);
+  }
   return report;
 };
-const getAllReportsFromDB = async (query: Record<string, any>) => {
+const getAllReportsFromDB = async (query: Record<string, any>, user?: JwtPayload) => {
   const { tripType, ...restQuery } = query;
-  const filter: Record<string, unknown> = {};
+  const inScope = await reportScopeFilter(await getDataScope(user));
+  const filter: Record<string, unknown> = Object.keys(inScope).length ? { $and: [inScope] } : {};
   if (tripType) {
     // Only trips that have a report (R ids), not every booking of that type.
     const reportedTripIds = await Reports.distinct("tripId");
     const tripIds = await Booking.find({
       _id: { $in: reportedTripIds },
-      tripType: String(tripType),
+      tripType: String(tripType) as "one-way" | "round-trip",
     }).distinct("_id");
     filter.tripId = { $in: tripIds };
   }
@@ -153,16 +221,26 @@ const getMyReportsFromDB = async (
   ]);
   return { data, meta };
 };
-const getReportByIdFromDB = async (id: string) => {
+/** 404 when the report does not exist or its trip is outside the user's data. */
+const assertReportInScope = async (id: string, user?: JwtPayload) => {
+  const scope = await getDataScope(user);
+  if (!scope) return;
+  const report = await Reports.findById(id).select("tripId").lean<{ tripId?: unknown }>();
+  await assertTripInScope(scope, report?.tripId, "Report not found");
+};
+
+const getReportByIdFromDB = async (id: string, user?: JwtPayload) => {
   assertReportId(id);
+  await assertReportInScope(id, user);
   const report = await Reports.findById(id).populate("tripId");
   if (!report) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Report not found");
   }
   return report;
 };
-const updateReportInDB = async (id: string, body: Partial<IReports>) => {
+const updateReportInDB = async (id: string, body: Partial<IReports>, user?: JwtPayload) => {
   assertReportId(id);
+  await assertReportInScope(id, user);
   // Staff can change the workflow fields only — never who reported whom or
   // which trip it is about.
   const payload: Partial<IReports> = {};
@@ -197,7 +275,7 @@ const updateReportInDB = async (id: string, body: Partial<IReports>) => {
   const report = await Reports.findByIdAndUpdate(
     id,
     { $set: payload },
-    { new: true, runValidators: true },
+    { returnDocument: "after", runValidators: true },
   );
   if (!report) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Report not found");
@@ -237,11 +315,32 @@ const updateReportInDB = async (id: string, body: Partial<IReports>) => {
     await reportAssignedQueue.add("report-assigned", emailData);
   }
 
+  // QA-14 N-97/98: the reporter hears that the report's status changed.
+  if (payload.reportStatus !== undefined && payload.reportStatus !== reportData.reportStatus) {
+    try {
+      void notify("report.resolved", {
+        userId: reportData.reportedBy,
+        entityType: "report",
+        entityId: report._id,
+        actorId: user?.id,
+        vars: {
+          name: await nameOfUser(reportData.reportedBy),
+          reason: report.reason,
+          details: report.reportStatus,
+        },
+        dedupeKey: `report.resolved:${String(report._id)}:${report.reportStatus}:${Date.now()}`,
+      });
+    } catch (error) {
+      errorLogger.error(`Report status notice failed for ${String(report._id)}`, error);
+    }
+  }
+
   return report;
 };
 
-const deleteReportFromDB = async (id: string) => {
+const deleteReportFromDB = async (id: string, user?: JwtPayload) => {
   assertReportId(id);
+  await assertReportInScope(id, user);
   const report = await Reports.findByIdAndDelete(id);
   if (!report) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Report not found");

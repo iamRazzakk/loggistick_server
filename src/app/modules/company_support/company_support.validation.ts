@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { requiredError } from "../../../shared/zodRequired";
 
 const CompanySupportZodSchema = z.object({
   supportEmail: z
-    .string({ required_error: "Support email is required" })
+    .string(requiredError("Support email is required"))
     .email("Invalid email address")
     .optional(),
   helplineNumber: z.string().optional(),

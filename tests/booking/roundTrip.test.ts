@@ -56,8 +56,10 @@ describe("requestWillCallReturn", () => {
     toObject() { return { ...this }; },
     ...over,
   });
+  const notifyMock = jest.requireMock("../../src/app/modules/notify").notify as jest.Mock;
   beforeEach(() => {
     notifyStaff.mockClear();
+    notifyMock.mockClear();
     findOneAndUpdate.mockReset();
   });
 
@@ -66,9 +68,12 @@ describe("requestWillCallReturn", () => {
     findOneAndUpdate.mockResolvedValue(leg({ willCallStatus: "requested" }));
     await requestWillCallReturn({ id: RIDER, role: "USER" } as any, ID);
     expect(findOneAndUpdate.mock.calls[0][0]).toMatchObject({ willCallStatus: "awaiting" });
-    expect(notifyStaff).toHaveBeenCalledWith(
-      expect.objectContaining({ event: "booking.will_call", entityId: ID, entityType: "booking" }),
+    // QA-14 one pipeline: Notification Management sends it (not notifyStaff too).
+    expect(notifyMock).toHaveBeenCalledWith(
+      "trip.will_call_requested",
+      expect.objectContaining({ booking: expect.objectContaining({ _id: ID }) }),
     );
+    expect(notifyStaff).not.toHaveBeenCalled();
   });
 
   it("a repeated request sends nothing new", async () => {
@@ -76,6 +81,7 @@ describe("requestWillCallReturn", () => {
     findOneAndUpdate.mockResolvedValue(null);
     await requestWillCallReturn({ id: RIDER, role: "USER" } as any, ID);
     expect(notifyStaff).not.toHaveBeenCalled();
+    expect(notifyMock).not.toHaveBeenCalled();
   });
 
   it("someone else's trip, or a trip that is not Will Call, is refused", async () => {

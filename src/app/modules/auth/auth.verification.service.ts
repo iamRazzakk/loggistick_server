@@ -8,6 +8,7 @@ import { ResetToken } from "../resetToken";
 import { User } from "../user";
 import { jwtHelpers } from "../../../helpers/jwtHelper";
 import { notifyStaff } from "../../../helpers/notificationsHelper";
+import { notify } from "../notify";
 import { USER_ROLES } from "../../../enums/user";
 import {
   RESET_TOKEN_TTL_MS,
@@ -52,6 +53,14 @@ export const verifyEmailToDB = async (payload: IVerifyEmail) => {
         entityId: String(isExistUser._id),
         sender: isExistUser._id,
         dedupeKey: `driver_application.submitted:${String(isExistUser._id)}:signup`,
+      });
+      // QA-14 N-05: applicant confirmation + staff email (dashboard is the notice above).
+      void notify("driver_application.received", {
+        userId: isExistUser._id,
+        entityType: "driver_application",
+        entityId: isExistUser._id,
+        vars: { name },
+        dedupeKey: `driver_application.received:${String(isExistUser._id)}:signup`,
       });
     }
     message = "Email verify successfully";

@@ -1,4 +1,9 @@
 /** Booking updates: status flow, fare re-pricing, no-show and co-pay. */
+import {
+  assertFundingSourceAllowed,
+  assertRecordInScope,
+  getDataScope,
+} from "../../../helpers/dataScope";
 import { Booking } from "./booking.model";
 import { IBooking } from "./booking.interface";
 import { JwtPayload } from "jsonwebtoken";
@@ -16,9 +21,14 @@ import {
 } from "./pricing/fareAdjustments";
 import { getTripPrice } from "./pricing/tripQuote";
 import { assertContractRulesBeforePrice } from "./booking.contractRules";
-import { notifyStaff } from "../../../helpers/notificationsHelper";
 import { emitBookingStatus } from "./booking.events";
-import { AUDITED_FIELDS, buildAuditEntry, describeUpdate, pushAudit } from "./booking.audit";
+import {
+  AUDITED_FIELDS,
+  awaitingApproval,
+  buildAuditEntry,
+  describeUpdate,
+  pushAudit,
+} from "./booking.audit";
 import { notifyDriverRemoved } from "./booking.assignNotify";
 import {
   Audience,
@@ -46,7 +56,21 @@ import {
 } from "./booking.tripSequence";
 import { WILL_CALL } from "./booking.roundTrip";
 import { clockToMinutes } from "../appApi";
+import { businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTime";
+import { coveredByNotify, noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
+import {
+  ASSIGN_SEQ_INC,
+  assignmentFields,
+  assignWarnings,
+  driverChanges,
+  MutationWarnings,
+} from "./booking.assignment";
+import { manualPickupWarning, resolvePickupTimeSource } from "./booking.pickupTime";
+import { cancelRules } from "./booking.cancelRules";
 
+
+/** Off-duty drivers can be assigned only to trips at least this far ahead. */
+const OFF_DUTY_MIN_LEAD_MS = 2 * 60 * 60 * 1000;
 
 const PRICING_INPUTS = [
   "pickupLocation",
@@ -246,10 +270,14 @@ const assertNonStaffTransition = (
     );
   }
   if (!from.includes(existing.bookingStatus)) {
+    const stepError =
+      role === USER_ROLES.DRIVER &&
+      driverStepError(existing.bookingStatus, nextStatus);
+    // QA-14 N-52: repeated refused steps tell dispatch (refusal unchanged).
+    if (stepError) recordInvalidDriverStep(existing, existing.driverId, stepError);
     throw new ApiError(
       StatusCodes.FORBIDDEN,
-      (role === USER_ROLES.DRIVER &&
-        driverStepError(existing.bookingStatus, nextStatus)) ||
+      stepError ||
         `A ${existing.bookingStatus} trip can't be set to "${nextStatus}".`,
     );
   }
@@ -266,14 +294,150 @@ const loadBooking = async (id: string) => {
   }
 };
 
+/**
+ * Cancellation / no-show charges for a trip, before the charge outcome
+ * (who pays) is applied. Used by the cancel itself and by the cancel preview
+ * the dashboard shows before staff confirm (QA 2026-12-19).
+ */
+export const cancelCharges = async (
+  existing: IBooking,
+  opts: { chargeAsNoShow: boolean; organizationContribution?: number; passengerCoPay?: number },
+) => {
+  const chargeAsNoShow = opts.chargeAsNoShow;
+  let freeCancel = false;
+  let hoursBeforePickup: number | null = null;
+  let freeWindowHours: number | null = null;
+  // FS share only — do not fall back to totalPrice (that is org + copay).
+  let fundingSourceCharge =
+    opts.organizationContribution ??
+    existing.organizationContribution ??
+    0;
+  let passengerCopay = opts.passengerCoPay ?? existing.passengerCoPay ?? 0;
+
+  const countyId = (existing as IBooking & { countyId?: Types.ObjectId })
+    .countyId;
+  if (countyId) {
+    const county = await County.findById(countyId)
+      .select("cancellationNoShow timezone")
+      .lean();
+    const fees = county?.cancellationNoShow;
+    if (fees) {
+      if (chargeAsNoShow) {
+        if (fees.noShowPassenger != null) {
+          passengerCopay = fees.noShowPassenger;
+        }
+        if (fees.noShowFundingSource != null) {
+          fundingSourceCharge = fees.noShowFundingSource;
+        }
+      } else {
+        const windowHrs = fees.freeCancellationWindowHours ?? 2;
+        // PREVIOUS IMPLEMENTATION: Date.parse(`${serviceDate}T${pickupTime}`)
+        // was NaN for stored "10:30 AM" times (and server-zone for "HH:mm"),
+        // so every cancel counted as late and got the late-cancel fee.
+        const pickupMinutes = clockToMinutes(existing.pickupTime || "00:00");
+        const pickupMs =
+          pickupMinutes == null
+            ? null
+            : businessDateTimeToInstant(
+                String(existing.serviceDate ?? ""),
+                pickupMinutes,
+                timeZoneOf(county),
+              );
+        const hoursBefore =
+          pickupMs != null && Number.isFinite(pickupMs)
+            ? (pickupMs - Date.now()) / (1000 * 60 * 60)
+            : null;
+        freeWindowHours = windowHrs;
+        hoursBeforePickup = hoursBefore;
+        freeCancel = hoursBefore != null && hoursBefore >= windowHrs;
+        if (freeCancel) {
+          passengerCopay = 0;
+          fundingSourceCharge = 0;
+        } else {
+          if (fees.lateCancellationPassenger != null) {
+            passengerCopay = fees.lateCancellationPassenger;
+          }
+          if (fees.lateCancellationFundingSource != null) {
+            fundingSourceCharge = fees.lateCancellationFundingSource;
+          }
+        }
+      }
+    }
+  }
+  return { fundingSourceCharge, passengerCopay, freeCancel, hoursBeforePickup, freeWindowHours };
+};
+
+/**
+ * QA 2026-12-19: what cancelling (or a no-show) would charge right now, for
+ * the dashboard's cancel dialog. Same calculation as the cancel itself.
+ */
+export const getCancelPreviewFromDB = async (id: string, user: JwtPayload) => {
+  const existing = await loadBooking(id);
+  if (!existing) throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
+  assertRecordInScope(await getDataScope(user), existing.countyId, "Booking not found");
+
+  const preview = async (chargeAsNoShow: boolean) => {
+    const c = await cancelCharges(existing, { chargeAsNoShow });
+    const outcome = chargeAsNoShow
+      ? (existing.noShowOutcome ?? "both")
+      : (existing.cancellationOutcome ?? "both");
+    const fare = fareAfterChargeOutcome(c.fundingSourceCharge, c.passengerCopay, outcome);
+    return {
+      passengerCoPay: fare.passengerCoPay,
+      organizationContribution: fare.organizationContribution,
+      totalPrice: fare.totalPrice,
+      freeCancel: c.freeCancel,
+      hoursBeforePickup:
+        c.hoursBeforePickup == null ? null : Math.round(c.hoursBeforePickup * 10) / 10,
+      freeWindowHours: c.freeWindowHours,
+    };
+  };
+  return {
+    cancel: await preview(false),
+    noShow: await preview(true),
+    // QA 2026-12-22: the Funding Source's rules in words, no-show separate.
+    rules: await cancelRules(existing),
+  };
+};
+
+/**
+ * Request-only fields (never saved as sent): the pickup-time hints and the
+ * optional cancel / no-show note. Taken off the payload before anything else.
+ */
+const takeRequestExtras = (payload: IBooking) => {
+  const body = payload as unknown as Record<string, unknown>;
+  const extras = {
+    pickupTimeSource: body.pickupTimeSource,
+    suggestedPickupTime: body.suggestedPickupTime,
+    routeDurationMinutes: body.routeDurationMinutes,
+    note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : "",
+  };
+  for (const key of ["pickupTimeSource", "suggestedPickupTime", "routeDurationMinutes", "note"]) {
+    delete body[key];
+  }
+  // Unassign: the dashboard sends driverId null (or "").
+  if (body.driverId === "") body.driverId = null;
+  return extras;
+};
+
 export const updateBookingInDB = async (
   id: string,
   payload: IBooking,
   user: JwtPayload,
+  /** QA 2026-12-22: filled with plain-sentence warnings for the response. */
+  warnings: MutationWarnings = [],
 ) => {
+  const requestExtras = takeRequestExtras(payload);
   const existing = await loadBooking(id);
   if (!existing) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
+  }
+  // QA-17: staff limited to some Funding Sources can't touch other trips
+  // (404, like a missing one) or move a trip to a Funding Source outside theirs.
+  const scope = await getDataScope(user);
+  assertRecordInScope(scope, existing.countyId, "Booking not found");
+  if (scope && (payload as { countyId?: unknown }).countyId !== undefined) {
+    assertFundingSourceAllowed(scope, (payload as { countyId?: unknown }).countyId);
   }
 
   // Riders/drivers may only update their own trip, only the fields above, and
@@ -310,6 +474,7 @@ export const updateBookingInDB = async (
   // Arrived / Drop off: the driver's fresh GPS must be at the place. No fresh
   // GPS does not block (flagged for review below); dispatch can correct.
   const reviewFlags: string[] = [];
+  const gpsFlags: string[] = [];
   if (user.role === USER_ROLES.DRIVER && payload.bookingStatus) {
     let tolerance = DEFAULT_GPS_TOLERANCE_M;
     if (existing.countyId) {
@@ -331,6 +496,7 @@ export const updateBookingInDB = async (
           position.why === "stale_gps" ? "recent" : ""
         } GPS: location not verified`.replace("  ", " "),
       );
+      gpsFlags.push(reviewFlags[reviewFlags.length - 1]);
     }
     if (payload.bookingStatus === "trip-completed" && existing.driverPicupAt) {
       const pickedUp = new Date(String(existing.driverPicupAt).replace(" ", "T")).getTime();
@@ -386,19 +552,69 @@ export const updateBookingInDB = async (
   }
 
   // Only staff can (re)assign a driver, so only staff reach the duty lookup.
+  let assignedOnDuty = true;
   if (payload.driverId) {
     await assertAssignableDriver(payload.driverId);
-    const onDuty = await isDriverOnDuty(String(payload.driverId));
+    const driverId = String(payload.driverId);
+    // QA 2026-12-19: dispatch plans trips ahead, so an off-duty driver may be
+    // assigned (the dashboard warns). Still refused when the driver can't go
+    // on duty (expired required document) or the pickup is too soon for an
+    // off-duty driver to see it.
+    const onDuty = await isDriverOnDuty(driverId);
+    assignedOnDuty = onDuty;
     if (!onDuty) {
-      throw new ApiError(
-        StatusCodes.BAD_REQUEST,
-        "This driver is currently off duty. Please assign another driver who is on duty.",
-      );
+      const { expiredDocumentDutyBlock } = await import("../driverDocuments");
+      if (await expiredDocumentDutyBlock(driverId)) {
+        throw new ApiError(
+          StatusCodes.BAD_REQUEST,
+          "This driver has an expired required document and can't take trips until a new one is approved.",
+        );
+      }
+      const serviceDate = String(payload.serviceDate ?? existing.serviceDate ?? "");
+      const pickupMin = clockToMinutes(String(payload.pickupTime ?? existing.pickupTime ?? ""));
+      const pickupAt =
+        pickupMin == null ? null : businessDateTimeToInstant(serviceDate, pickupMin);
+      if (pickupAt != null && Number.isFinite(pickupAt) && pickupAt - Date.now() < OFF_DUTY_MIN_LEAD_MS) {
+        throw new ApiError(
+          StatusCodes.BAD_REQUEST,
+          "This driver is off duty and the pickup is less than 2 hours away. Assign a driver who is on duty.",
+        );
+      }
     }
   }
 
   for (const key of LOCKED_FARE_FIELDS) {
     delete payload[key];
+  }
+
+  // QA 2026-12-22 (C): a new driver (or none) brings their vehicle (or none),
+  // and every assign / unassign / reassign counts up assignSeq.
+  delete (payload as Partial<IBooking>).vehicleId;
+  delete (payload as Partial<IBooking>).vehicle;
+  delete (payload as Partial<IBooking>).assignSeq;
+  delete (payload as Partial<IBooking>).pickupTimeSource;
+  const driverChanging =
+    STAFF.has(user.role) && driverChanges(existing.driverId, payload.driverId);
+  if (driverChanging) {
+    Object.assign(payload, await assignmentFields(payload.driverId));
+    // Unassigned: an "assigned" trip goes back to waiting for a driver.
+    if (!payload.driverId && payload.bookingStatus === undefined && existing.bookingStatus === "assigned") {
+      payload.bookingStatus = "confirmed" as IBooking["bookingStatus"];
+    }
+  }
+
+  // QA 2026-12-22 (D): staff-typed pickup times are kept on route changes.
+  if (
+    STAFF.has(user.role) &&
+    existing.legRole !== "return" &&
+    (payload.pickupTime !== undefined || requestExtras.pickupTimeSource !== undefined)
+  ) {
+    payload.pickupTimeSource = resolvePickupTimeSource({
+      pickupTimeSource: requestExtras.pickupTimeSource,
+      suggestedPickupTime: requestExtras.suggestedPickupTime,
+      pickupTime: payload.pickupTime,
+      current: existing.pickupTimeSource,
+    });
   }
 
   // Arrived / pickup / drop-off times are normally stamped by the server when
@@ -413,7 +629,8 @@ export const updateBookingInDB = async (
   }
 
   const now = format(new Date(), "yyyy-MM-dd HH:mm:ss");
-  if (payload.bookingStatus === "confirmed") {
+  // Unassign + "confirmed" = back to waiting for a driver, not an arrival.
+  if (payload.bookingStatus === "confirmed" && !driverChanging) {
     payload.driverArrivedAt = now;
   }
   if (payload.bookingStatus === "trip-started") {
@@ -427,10 +644,49 @@ export const updateBookingInDB = async (
   // Server-set audit fields; clients may only send noShowReason.
   delete (payload as Partial<IBooking>).ruleOverrides;
   delete (payload as Partial<IBooking>).auditTrail;
+  // Server-kept record of the quote (set on cancel / no-show below).
+  delete (payload as Partial<IBooking>).originalQuote;
   delete (payload as Partial<IBooking>).bookingChannel;
   delete payload.noShowAt;
   delete payload.noShowBy;
   delete (payload as Partial<IBooking>).cancelledBy;
+
+  // Cancel and decline are separate. Only a trip still waiting for approval
+  // can be declined (isApproved "rejected"). Older dashboards also sent
+  // { isApproved: "rejected", bookingStatus: "cancelled" } to cancel an
+  // approved trip, which stored "rejected" and logged "Is Approved:
+  // approved -> rejected": that is a cancel, and the approval stays as it was.
+  if (payload.isApproved === "rejected" && !awaitingApproval(existing)) {
+    delete (payload as Partial<IBooking>).isApproved;
+  }
+
+  // Why it was cancelled / declined: kept on the trip (trip history, audit).
+  {
+    const reasonPayload = payload as Partial<IBooking>;
+    const reason =
+      typeof reasonPayload.cancellationReason === "string"
+        ? reasonPayload.cancellationReason.trim()
+        : "";
+    if (payload.bookingStatus === "cancelled" && reason) {
+      reasonPayload.cancellationReason = reason;
+    } else {
+      delete reasonPayload.cancellationReason;
+    }
+  }
+
+  // "Pending Review" is one state: bookingStatus "pending" AND isApproved
+  // "pending". Staff moving a trip back to Pending Review (status dropdown)
+  // only sent bookingStatus, so it kept isApproved "approved" and dropped out
+  // of both the Pending queue and Ready to Assign. Put the approval back to
+  // pending too, so approve re-checks the rules and decline is a real decline.
+  if (
+    STAFF.has(user.role) &&
+    payload.bookingStatus === "pending" &&
+    payload.isApproved === undefined &&
+    existing.isApproved !== "pending"
+  ) {
+    payload.isApproved = "pending";
+  }
 
   const isNoShow = payload.bookingStatus === "no-show";
   if (isNoShow) {
@@ -492,6 +748,13 @@ export const updateBookingInDB = async (
         }),
       );
     }
+    // QA-14: completed -> rating request (N-91), trip timers.
+    void noticeTripUpdated({
+      before: existing.toObject(),
+      after: payment.booking,
+      actor: user,
+      payload: payload as unknown as Record<string, unknown>,
+    });
     return {
       checkoutUrl: payment.checkoutUrl,
       paymentStatus: payment.booking.paymentStatus,
@@ -515,8 +778,12 @@ export const updateBookingInDB = async (
   });
   // Approving re-checks the contract (e.g. the passenger was suspended
   // or the source rules changed after the request came in).
+  // Also when a trip leaves Pending Review by status alone (older trips that
+  // were set back to pending kept isApproved "approved").
   const approving =
-    payload.isApproved === "approved" && existing.isApproved !== "approved";
+    (payload.isApproved === "approved" && existing.isApproved !== "approved") ||
+    (existing.bookingStatus === "pending" &&
+      (payload.bookingStatus === "confirmed" || payload.bookingStatus === "assigned"));
   let ruleOverride: { overridden: boolean; violations: string[] } | null = null;
   if (rulesChanged || approving) {
     const merged = { ...existingRecord, ...payload } as IBooking & {
@@ -597,60 +864,35 @@ export const updateBookingInDB = async (
       ? (existing.noShowOutcome ?? "both")
       : (payload.cancellationOutcome ?? existing.cancellationOutcome ?? "both");
 
-    // FS share only — do not fall back to totalPrice (that is org + copay).
-    let fundingSourceCharge =
-      payload.organizationContribution ??
-      existing.organizationContribution ??
-      0;
-    let passengerCopay = payload.passengerCoPay ?? existing.passengerCoPay ?? 0;
-
-    const countyId = (existing as IBooking & { countyId?: Types.ObjectId })
-      .countyId;
-    if (countyId) {
-      const county = await County.findById(countyId)
-        .select("cancellationNoShow")
-        .lean();
-      const fees = county?.cancellationNoShow;
-      if (fees) {
-        if (chargeAsNoShow) {
-          if (fees.noShowPassenger != null) {
-            passengerCopay = fees.noShowPassenger;
-          }
-          if (fees.noShowFundingSource != null) {
-            fundingSourceCharge = fees.noShowFundingSource;
-          }
-        } else {
-          const windowHrs = fees.freeCancellationWindowHours ?? 2;
-          const pickupMs = Date.parse(
-            `${existing.serviceDate}T${existing.pickupTime || "00:00"}`,
-          );
-          const hoursBefore =
-            Number.isFinite(pickupMs) && !Number.isNaN(pickupMs)
-              ? (pickupMs - Date.now()) / (1000 * 60 * 60)
-              : null;
-          const freeCancel = hoursBefore != null && hoursBefore >= windowHrs;
-          if (freeCancel) {
-            passengerCopay = 0;
-            fundingSourceCharge = 0;
-          } else {
-            if (fees.lateCancellationPassenger != null) {
-              passengerCopay = fees.lateCancellationPassenger;
-            }
-            if (fees.lateCancellationFundingSource != null) {
-              fundingSourceCharge = fees.lateCancellationFundingSource;
-            }
-          }
-        }
-      }
-    }
+    // QA 2026-12-19: one calculation for the cancel and its preview.
+    const { fundingSourceCharge, passengerCopay } = await cancelCharges(existing, {
+      chargeAsNoShow,
+      organizationContribution: payload.organizationContribution,
+      passengerCoPay: payload.passengerCoPay,
+    });
 
     const adjusted = fareAfterChargeOutcome(
       fundingSourceCharge,
       passengerCopay,
       outcome,
     );
-    if (passengerCopay > 0 && existing.paymentStatus === "paid") {
+    // Stay "paid" only if the rider already paid at least this much; a $0
+    // trip is "paid" with nothing collected, so a new fee is still owed.
+    if (
+      adjusted.passengerCoPay > 0 &&
+      existing.paymentStatus === "paid" &&
+      (existing.passengerCoPay ?? 0) >= adjusted.passengerCoPay
+    ) {
       adjusted.paymentStatus = "paid";
+    }
+    // QA 2026-12-19: keep the quote (first time only) before the fare changes.
+    if (!existing.originalQuote) {
+      payload.originalQuote = {
+        totalPrice: existing.totalPrice ?? 0,
+        passengerCoPay: existing.passengerCoPay ?? 0,
+        organizationContribution: existing.organizationContribution ?? 0,
+        recordedAt: new Date(),
+      };
     }
     Object.assign(payload, adjusted);
     if (!isNoShow) payload.cancelledBy = new Types.ObjectId(user.id);
@@ -660,6 +902,7 @@ export const updateBookingInDB = async (
   // the passenger co-pay is charged now instead of at "Pay now".
   const isDriverArrival =
     payload.bookingStatus === "confirmed" &&
+    !driverChanging &&
     Boolean(existing.driverId) &&
     ["assigned", "in-progress"].includes(existing.bookingStatus);
 
@@ -677,8 +920,8 @@ export const updateBookingInDB = async (
   // checks above were made against `existing`; a lost update would bypass them.
   let booking = await Booking.findOneAndUpdate(
     { _id: id, bookingStatus: existing.bookingStatus },
-    payload,
-    { new: true, runValidators: true },
+    driverChanging ? { ...payload, ...ASSIGN_SEQ_INC } : payload,
+    { returnDocument: "after", runValidators: true },
   );
   if (!booking) {
     throw new ApiError(
@@ -712,14 +955,22 @@ export const updateBookingInDB = async (
     booking.toObject() as unknown as Record<string, unknown>,
     Object.keys(payload),
   );
+  // QA 2026-12-22 (F): optional staff note on a cancel / no-show.
+  const closingNote =
+    requestExtras.note &&
+    (booking.bookingStatus === "cancelled" || booking.bookingStatus === "no-show") &&
+    booking.bookingStatus !== existing.bookingStatus
+      ? requestExtras.note
+      : undefined;
   await SystemLogServices.createSystemLogIntoDB({
     actor: user,
     action: "UPDATE",
     module: "booking",
     entityType: "Booking",
     entityId: booking._id.toString(),
-    description: `Updated booking ${booking._id.toString()}`,
+    description: `Updated booking ${booking._id.toString()}${closingNote ? `. Note: ${closingNote}` : ""}`,
     changes,
+    ...(closingNote ? { metadata: { note: closingNote } } : {}),
   });
   // Trip audit trail: who did what, from which app, and what changed.
   {
@@ -746,13 +997,40 @@ export const updateBookingInDB = async (
     if (auditChanges.length || action !== "edited") {
       await pushAudit(
         booking._id.toString(),
-        await buildAuditEntry(user, action, summary, { changes: auditChanges, reason }),
+        await buildAuditEntry(user, action, summary, { changes: auditChanges, reason, note: closingNote }),
       );
     }
     for (const flag of reviewFlags) {
       await pushAudit(booking._id.toString(), await buildAuditEntry(user, "review_flag", flag));
     }
   }
+  // QA 2026-12-22: warnings for the one toast (never block the save).
+  if (driverChanging && booking.driverId) {
+    warnings.push(
+      ...(await assignWarnings({
+        bookingId: booking._id,
+        driverId: booking.driverId,
+        serviceDate: booking.serviceDate,
+        pickupTime: booking.pickupTime,
+        onDuty: assignedOnDuty,
+      })),
+    );
+  }
+  if (
+    STAFF.has(user.role) &&
+    booking.pickupTimeSource === "manual" &&
+    !CLOSED_STATUSES.includes(booking.bookingStatus) &&
+    ["pickupTime", "appointmentTime", "serviceDate", ...ROUTE_POINT_FIELDS].some(
+      (key) => (payload as unknown as Record<string, unknown>)[key] !== undefined,
+    )
+  ) {
+    const late = await manualPickupWarning(
+      booking.toObject(),
+      requestExtras.routeDurationMinutes,
+    );
+    if (late) warnings.push(late);
+  }
+
   // Dashboard "Recent Activity": on the way / arrived / onboard / dropped off.
   await TripActivityServices.recordTripActivity({
     before: existing,
@@ -778,7 +1056,7 @@ export const updateBookingInDB = async (
     ? "no-show"
     : approvalChanged && booking.isApproved === "approved"
       ? "approved"
-      : approvalChanged && booking.isApproved === "rejected"
+      : approvalChanged && booking.isApproved === "rejected" && awaitingApproval(existing)
         ? "rejected"
         : booking.bookingStatus === "confirmed" && !isDriverArrival
           ? "approved"
@@ -816,33 +1094,29 @@ export const updateBookingInDB = async (
         ),
     );
 
-  // Live update for the rider's and driver's apps, also saved in their
-  // notification lists (see emitBookingStatus).
+  // Live update for the rider's and driver's apps (screens reload). The
+  // notice itself (list entry + push) comes from noticeTripUpdated below for
+  // every change the Notification Management catalog covers (QA-14: one
+  // notice per person); other changes keep this notice. The dispatch
+  // dashboard hears about a rider's cancel from the catalog too.
   if (statusChanged || paymentChanged || driverChanged || detailsChanged) {
     await emitBookingStatus(
       booking.toObject(),
       { rider: riderCopy, driver: driverCopy },
       actorId,
+      {
+        coveredByNotify: coveredByNotify({
+          before: existing.toObject(),
+          after: booking.toObject(),
+          actor: user,
+          isDriverArrival,
+          isNoShow,
+        }),
+      },
     );
   }
-
-  // Push: emitBookingStatus above sends it with the list entry (QA-08), to
-  // everyone who gets one, for every status / driver / detail change.
-  const cancelledNow =
-    booking.bookingStatus === "cancelled" &&
-    existing.bookingStatus !== "cancelled";
-  // Dispatch dashboard: the rider cancelled their own trip.
-  if (cancelledNow && user.role === USER_ROLES.USER) {
-    await notifyStaff({
-      event: "booking.cancelled",
-      text: `${ctx.riderName || "A rider"} cancelled trip #${ctx.tripNo}`,
-      description: `Trip on ${ctx.date}${ctx.time ? ` at ${ctx.time}` : ""} was cancelled by the rider.`,
-      entityType: "booking",
-      entityId: booking._id.toString(),
-      sender: actorId,
-    });
-  }
-  // The driver who was taken off the trip (reassigned or unassigned).
+  // The driver who was taken off the trip (reassigned or unassigned): live
+  // event only, notify("trip.driver_removed") sends the notice.
   if (
     previousDriverId &&
     previousDriverId !== driverId &&
@@ -850,5 +1124,17 @@ export const updateBookingInDB = async (
   ) {
     await notifyDriverRemoved(booking, previousDriverId, actorId, ctx);
   }
+  // QA-14 notices (next to the ones above; legacy channels are skipped).
+  void noticeTripUpdated({
+    before: existing.toObject(),
+    after: booking.toObject(),
+    actor: user,
+    payload: payload as unknown as Record<string, unknown>,
+    isDriverArrival,
+    isNoShow,
+    gpsFlags,
+    overridden: Boolean(ruleOverride?.overridden),
+    overrideReason: extras.adminOverrideReason,
+  });
   return presentBookingForViewer(booking.toObject(), user.role);
 };

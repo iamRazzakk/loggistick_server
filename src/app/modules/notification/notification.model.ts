@@ -2,7 +2,6 @@ import { model, Schema } from "mongoose";
 import {
   INotification,
   NOTIFICATION_ENTITY_TYPES,
-  NOTIFICATION_EVENTS,
   NotificationModel,
 } from "./notification.interface";
 
@@ -45,11 +44,18 @@ const notificationSchema = new Schema<INotification, NotificationModel>(
       required: false,
     },
     recipientRole: { type: String, required: false },
-    event: { type: String, enum: NOTIFICATION_EVENTS, required: false },
+    // Older events, or a QA-14 catalog key (notify module).
+    event: { type: String, required: false },
     entityType: { type: String, enum: NOTIFICATION_ENTITY_TYPES, required: false },
     entityId: { type: String, required: false },
     link: { type: String, required: false },
     dedupeKey: { type: String, required: false },
+    urgency: { type: String, enum: ["passive", "normal", "urgent"], required: false },
+    ackRequired: { type: Boolean, required: false },
+    acknowledgedAt: { type: Date, required: false },
+    acknowledgedBy: { type: Schema.Types.ObjectId, ref: "User", required: false },
+    resolvedAt: { type: Date, required: false },
+    resolvedReason: { type: String, required: false },
   },
   {
     timestamps: true,

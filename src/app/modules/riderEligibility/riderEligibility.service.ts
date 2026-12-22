@@ -1,11 +1,14 @@
 import { StatusCodes } from "http-status-codes";
 import { AnyBulkWriteOperation, Types } from "mongoose";
+import { USER_ROLES } from "../../../enums/user";
 import { JwtPayload } from "jsonwebtoken";
 import ApiError from "../../../errors/ApiErrors";
 import { businessToday } from "../../../util/businessTime";
 import { County } from "../serviceAndTariff";
 import { User } from "../user";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
+import { notify } from "../notify";
+import { logger } from "../../../shared/logger";
 import {
   EligibilityStatus,
   IRiderEligibility,
@@ -71,8 +74,55 @@ export const fundingSourceLabel = (county: {
   name?: string;
   payersId?: unknown;
 }) => {
+  // The Funding Source's own name, as the dashboard lists it. The linked
+  // payer is a billing record (several Funding Sources can share one, e.g. a
+  // demo payer), so its name is only a fallback (QA 2026-12-18).
   const payer = county.payersId as { name?: string } | null | undefined;
-  return (payer && typeof payer === "object" && payer.name) || county.name || "this Funding Source";
+  return county.name?.trim() || (payer && typeof payer === "object" && payer.name) || "this Funding Source";
+};
+
+// ── QA-14 notices ───────────────────────────────────────────────────────────
+
+type Named = { firstName?: string; lastName?: string; email?: string };
+const personName = (u?: Named | null) =>
+  [u?.firstName, u?.lastName].map((s) => s?.trim()).filter(Boolean).join(" ") || u?.email || "";
+
+const noticeNames = async (countyId: unknown, userId: unknown) => {
+  const [county, user] = await Promise.all([
+    countyId && Types.ObjectId.isValid(String(countyId))
+      ? County.findById(String(countyId)).select("name").lean<{ name?: string }>()
+      : null,
+    userId && Types.ObjectId.isValid(String(userId))
+      ? User.findById(String(userId)).select("firstName lastName email").lean<Named>()
+      : null,
+  ]);
+  return { fundingSource: county?.name ?? "", name: personName(user) };
+};
+
+/**
+ * QA-14 N-03: a rider was linked to an active approved passenger record
+ * (sign-up match, staff link or import auto-match). Never throws.
+ */
+export const notifyEligibilityApproved = async (
+  recordId: unknown,
+  userId: unknown,
+  countyId: unknown,
+  actor?: unknown,
+) => {
+  try {
+    const vars = await noticeNames(countyId, userId);
+    void notify("account.eligibility_approved", {
+      userId,
+      countyId,
+      entityType: "rider",
+      entityId: userId,
+      actorId: actor,
+      vars,
+      dedupeKey: `account.eligibility_approved:${String(recordId)}:${String(userId)}`,
+    });
+  } catch (error) {
+    logger.warn(`Eligibility approved notice not sent: ${(error as Error)?.name}`);
+  }
 };
 
 // ── Admin: list / add / edit / status ───────────────────────────────────────
@@ -281,6 +331,23 @@ const changeStatus = async (
   rec.status = to;
   rec.updatedBy = by;
   await rec.save();
+  // QA-14 N-102: the linked rider and staff hear that the approval was suspended / revoked.
+  if ((to === "suspended" || to === "revoked") && rec.linkedUserId) {
+    try {
+      const names = await noticeNames(rec.countyId, rec.linkedUserId);
+      void notify("eligibility.suspended", {
+        userId: rec.linkedUserId,
+        countyId: rec.countyId,
+        entityType: "rider",
+        entityId: rec.linkedUserId,
+        actorId: actor?.id,
+        vars: { ...names, reason: to },
+        dedupeKey: `eligibility.suspended:${String(rec._id)}:${to}:${Date.now()}`,
+      });
+    } catch (error) {
+      logger.warn(`Eligibility suspended notice not sent: ${(error as Error)?.name}`);
+    }
+  }
   return rec.toObject();
 };
 
@@ -436,6 +503,27 @@ const importFile = async (
     .select("_id")
     .lean();
   const linked = await linkExistingRiders(String(county._id), touched.map((t) => t._id));
+  // QA-14 N-99/100: admins (and scoped dispatchers) hear about the import.
+  try {
+    const importer = actorId(actor)
+      ? await User.findById(actorId(actor)).select("firstName lastName email").lean<Named>()
+      : null;
+    void notify("eligibility.imported", {
+      countyId: county._id,
+      entityType: "funding_source",
+      entityId: county._id,
+      actorId: actor?.id,
+      vars: {
+        name: personName(importer) || "Staff",
+        count: summary.create + summary.update,
+        fundingSource: county.name || base.fundingSource,
+        details: summary.error ? `${summary.error} rejected` : "",
+      },
+      dedupeKey: `eligibility.imported:${String(county._id)}:${now.getTime()}`,
+    });
+  } catch (error) {
+    logger.warn(`Eligibility import notice not sent: ${(error as Error)?.name}`);
+  }
   return { ...base, committed: true, summary: { ...summary, linked }, rows };
 };
 
@@ -452,7 +540,7 @@ export const linkExistingRiders = async (countyId: string, ids: Types.ObjectId[]
     // A rider whose Funding Source was never filled in also counts (the
     // record says which one it is); a rider of another Funding Source does not.
     const candidates = await User.find({
-      role: "USER",
+      role: USER_ROLES.USER,
       $or: [{ county: new Types.ObjectId(countyId) }, { county: null }],
       authorizationID: new RegExp(`^\\s*${escapeRegex(rec.authorizationId.trim())}\\s*$`, "i"),
     })
@@ -475,6 +563,7 @@ export const linkExistingRiders = async (countyId: string, ids: Types.ObjectId[]
     );
     if (res.modifiedCount) {
       linked++;
+      await notifyEligibilityApproved(rec._id, match[0]._id, rec.countyId);
       if (!match[0].county)
         await User.updateOne({ _id: match[0]._id, county: null }, { $set: { county: rec.countyId } });
     }
@@ -546,7 +635,7 @@ const reconcileCandidates = async (id: string, search?: string) => {
   if (rec.email) or.push({ email: rec.email.trim().toLowerCase() });
   const phoneKey = phoneKeyOf(rec.phone);
   if (phoneKey.length === 10) or.push({ contact: new RegExp(`${phoneKey}$`) });
-  const filter: Record<string, unknown> = { role: "USER", $or: or };
+  const filter: Record<string, unknown> = { role: USER_ROLES.USER, $or: or };
 
   const words = String(search ?? "").trim().slice(0, 100).split(/\s+/).filter(Boolean).slice(0, 5);
   if (words.length) {
@@ -623,7 +712,7 @@ const linkRider = async (id: string, userId: string, reason: string | undefined,
       "This record is already linked to another rider. Unlink it first.",
     );
   }
-  const user = await User.findOne({ _id: new Types.ObjectId(userId), role: "USER" })
+  const user = await User.findOne({ _id: new Types.ObjectId(userId), role: USER_ROLES.USER })
     .select(RIDER_MATCH_FIELDS)
     .lean<RiderForMatch>();
   if (!user) throw new ApiError(StatusCodes.NOT_FOUND, "Rider not found.");
@@ -655,6 +744,7 @@ const linkRider = async (id: string, userId: string, reason: string | undefined,
   const after = { county: String(rec.countyId), authorizationID: rec.authorizationId };
   if (before.county !== after.county || before.authorizationID !== after.authorizationID)
     await User.updateOne({ _id: user._id }, { $set: { county: rec.countyId, authorizationID: rec.authorizationId } });
+  if (effectiveStatusOf(rec) === "active") await notifyEligibilityApproved(rec._id, user._id, rec.countyId, actor?.id);
 
   if (actor) {
     await SystemLogServices.createSystemLogIntoDB({

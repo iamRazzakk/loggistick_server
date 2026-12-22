@@ -18,11 +18,12 @@ import {
   getTripHistoryFromDB,
   getTripHistoryInExcelFromDB,
 } from "./booking.tripHistory.service";
-import { updateBookingInDB } from "./booking.update.service";
+import { getCancelPreviewFromDB, updateBookingInDB } from "./booking.update.service";
 import { requestWillCallReturn } from "./booking.willCall";
 
 
 export const BookingServices = {
+  getCancelPreviewFromDB,
   createBookingIntoDB,
   getAllMyBookingsFromDB,
   getAllBookingsFromDB,

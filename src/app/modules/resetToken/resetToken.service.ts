@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { Types } from "mongoose";
 import { ResetToken } from "./resetToken.model";
 
 /**
@@ -12,9 +13,10 @@ export const issueResetToken = async (
 ): Promise<string> => {
   const raw = crypto.randomBytes(32).toString("hex");
   const hash = crypto.createHash("sha256").update(raw).digest("hex");
-  await ResetToken.deleteMany({ user: userId });
+  const user = userId as Types.ObjectId;
+  await ResetToken.deleteMany({ user });
   await ResetToken.create({
-    user: userId,
+    user,
     token: hash,
     expireAt: new Date(Date.now() + ttlMs),
   });

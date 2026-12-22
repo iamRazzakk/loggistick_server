@@ -291,7 +291,7 @@ describe("PATCH /applications/:id", () => {
   it("runs validators and hides sensitive fields in the response", async () => {
     await decide({ applicationStatus: "approved" });
     const options = findOneAndUpdate.mock.calls[0][2];
-    expect(options).toMatchObject({ new: true, runValidators: true });
+    expect(options).toMatchObject({ returnDocument: "after", runValidators: true });
     for (const field of SENSITIVE) {
       expect(String(options.projection)).toContain(`-${field}`);
     }

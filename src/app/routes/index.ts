@@ -1,5 +1,6 @@
 import express from "express";
 import { UserRoutes } from "../modules/user/user.routes";
+import { NotifyRoutes } from "../modules/notify/notify.routes";
 import { AuthRoutes } from "../modules/auth/auth.routes";
 import { VehicleRoutes } from "../modules/vehicle/vehicle.route";
 import { FundingSourcesRoutes } from "../modules/funding_sources/funding_sources.route";
@@ -77,6 +78,7 @@ const apiRoutes = [
   { path: "/recent-addresses", route: RecentAddressRoutes },
   { path: "/rider-eligibility", route: RiderEligibilityRoutes },
   { path: "/driver-documents", route: DriverDocumentRoutes },
+  { path: "/notify", route: NotifyRoutes },
 ];
 
 apiRoutes.forEach((route) => router.use(route.path, route.route));

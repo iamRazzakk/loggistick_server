@@ -41,6 +41,27 @@ const createDispatcherAsAdmin = catchAsync(
 );
 
 // new invitation link for a dispatcher (QA-19)
+const revokeDispatcherInvite = catchAsync(async (req: Request, res: Response) => {
+  const result = await UserService.revokeDispatcherInviteIntoDB(String(req.params.id), req.user);
+  sendResponse(res, {
+    success: true,
+    statusCode: StatusCodes.OK,
+    message: "Invitation revoked",
+    data: result,
+  });
+});
+
+const getInviteLogs = catchAsync(async (req: Request, res: Response) => {
+  const result = await UserService.getInviteLogsFromDB(req.query, req.user);
+  sendResponse(res, {
+    success: true,
+    statusCode: StatusCodes.OK,
+    message: "Invitations retrieved successfully",
+    pagination: result.meta,
+    data: result.data,
+  });
+});
+
 const resendDispatcherInvite = catchAsync(
   async (req: Request, res: Response) => {
     const result = await UserService.resendDispatcherInviteIntoDB(
@@ -91,7 +112,7 @@ const updateDispatcherAccess = catchAsync(
 
 // dispatcher list
 const getAllDispatchers = catchAsync(async (req: Request, res: Response) => {
-  const result = await UserService.getAllDispatchersFromDB(req.query);
+  const result = await UserService.getAllDispatchersFromDB(req.query, req.user);
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.OK,
@@ -160,7 +181,7 @@ const getAllDrivers = catchAsync(async (req: Request, res: Response) => {
 
 // rider list
 const getAllRiders = catchAsync(async (req: Request, res: Response) => {
-  const result = await UserService.getAllRidersFromDB(req.query);
+  const result = await UserService.getAllRidersFromDB(req.query, req.user);
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.OK,
@@ -186,7 +207,7 @@ const getAllDriverApplications = catchAsync(
 
 // create driver as admin
 const createDriverAsAdmin = catchAsync(async (req: Request, res: Response) => {
-  const result = await UserService.createDriverAsAdminIntoDB(req.body);
+  const result = await UserService.createDriverAsAdminIntoDB(req.body, req.user);
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.CREATED,
@@ -247,6 +268,8 @@ const removeFcmToken = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const UserController = {
+  revokeDispatcherInvite,
+  getInviteLogs,
   updateFcmToken,
   removeFcmToken,
   createUser,

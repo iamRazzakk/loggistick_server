@@ -3,6 +3,7 @@ import { CountiesController } from "./counties.controller";
 import { CountiesValidation } from "./counties.validation";
 import validateRequest from "../../../middlewares/validateRequest";
 import auth from "../../../middlewares/auth";
+import optionalStaffAuth from "../../../middlewares/optionalStaffAuth";
 import checkDispatcherRoute from "../../../middlewares/checkDispatcherRoute";
 import { USER_ROLES } from "../../../../enums/user";
 import { getUploadFields } from "../../../middlewares/fileUploaderHandlar";
@@ -28,6 +29,9 @@ router
     //   USER_ROLES.DISPATCHER,
     //   USER_ROLES.DRIVER,
     // ),
+    // Public (the rider app lists names at sign-up); a staff session is read
+    // only to limit the list to that user's data scope (QA-17).
+    optionalStaffAuth,
     CountiesController.getAllCounties,
   );
 

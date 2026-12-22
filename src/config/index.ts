@@ -38,6 +38,14 @@ export default {
     downloadUrl:
       process.env.APP_DOWNLOAD_URL || "https://loggistick.com/download",
   },
+  mfa: {
+    // Phase 3: authenticator-app codes for dashboard staff (helpers/totp.ts).
+    issuer: process.env.MFA_ISSUER || "LOGISS RIDES",
+    // 32 bytes, hex or base64. Encrypts stored MFA secrets.
+    encryptionKey: process.env.MFA_ENCRYPTION_KEY,
+    // "true": Super Admins and dispatchers must set up MFA at their next login.
+    required: process.env.MFA_REQUIRED === "true",
+  },
   dashboard: {
     // Invitation and login links in staff emails (QA-19).
     url: (process.env.DASHBOARD_URL || "https://dashboard.logissllc.com").replace(/\/+$/, ""),
@@ -61,6 +69,19 @@ export default {
     accountSid: process.env.TWILIO_ACCOUNT_SID,
     authToken: process.env.TWILIO_AUTH_TOKEN,
     twilioNumber: process.env.TWILIO_NUMBER,
+    // QA-14: a Messaging Service (A2P 10DLC campaign) instead of one number.
+    messagingServiceSid: process.env.TWILIO_MESSAGING_SERVICE_SID,
+  },
+  // QA-14: text messages stay off until a provider is set up and SMS_ENABLED=true.
+  sms: {
+    enabled: process.env.SMS_ENABLED === "true",
+    provider: process.env.SMS_PROVIDER || "twilio",
+    // Public URL Twilio posts STOP / START replies to (signature check).
+    inboundUrl: process.env.SMS_INBOUND_URL,
+  },
+  // QA-14: dispatch mailbox for staff notices (e.g. dispatch@logissllc.com).
+  notify: {
+    dispatchEmail: process.env.DISPATCH_EMAIL,
   },
 
   googleMapApi: {

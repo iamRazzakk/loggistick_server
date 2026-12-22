@@ -12,6 +12,8 @@ export type PushNotificationJobData = {
   tokens?: string[];
   /** How many times this push was already re-sent. */
   retry?: number;
+  /** QA-14 delivery rows to mark sent / failed. */
+  deliveryIds?: string[];
 };
 
 export const pushNotificationQueue = new Queue<PushNotificationJobData>(

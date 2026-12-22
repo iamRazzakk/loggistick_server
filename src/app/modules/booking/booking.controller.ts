@@ -11,6 +11,23 @@ import { evaluateContractRules } from "./booking.contractRules";
 import { suggestPickupTime } from "./booking.pickupSuggestion";
 import { parseSelectedRouteMiles } from "./pricing/tripPricing";
 import { getDrivingRouteLine } from "./pricing/routeLine";
+import { JwtPayload } from "jsonwebtoken";
+import { assertFundingSourceAllowed, getDataScope } from "../../../helpers/dataScope";
+import { assertRiderInScope } from "../user";
+
+/**
+ * QA-17: staff limited to some Funding Sources may not price or pre-check a
+ * trip for another Funding Source (403) or for a rider outside their data (404).
+ */
+const assertQuoteInScope = async (user: JwtPayload | undefined, countyId: unknown, userId: unknown) => {
+  const scope = await getDataScope(user);
+  if (!scope) return scope;
+  if (countyId != null && countyId !== "") assertFundingSourceAllowed(scope, countyId);
+  if (userId != null && userId !== "" && String(userId) !== String(user?.id)) {
+    await assertRiderInScope(scope, String(userId));
+  }
+  return scope;
+};
 
 const isLngLat = (value: unknown): value is [number, number] =>
   Array.isArray(value) &&
@@ -21,12 +38,14 @@ const isLngLat = (value: unknown): value is [number, number] =>
   Math.abs(value[1]) <= 90;
 
 const createBooking = catchAsync(async (req: Request, res: Response) => {
-  const booking = await BookingServices.createBookingIntoDB(req.user, req.body);
+  const warnings: string[] = [];
+  const booking = await BookingServices.createBookingIntoDB(req.user, req.body, warnings);
   sendResponse(res, {
     statusCode: StatusCodes.CREATED,
     success: true,
     message: "Booking created successfully",
     data: booking,
+    warnings,
   });
 });
 
@@ -123,17 +142,22 @@ const requestWillCallReturn = catchAsync(async (req: Request, res: Response) => 
   });
 });
 
+// Assign, unassign, edit, cancel and no-show all come here; `warnings` are
+// plain sentences for the dashboard's one toast (QA 2026-12-22).
 const updateBooking = catchAsync(async (req: Request, res: Response) => {
+  const warnings: string[] = [];
   const booking = await BookingServices.updateBookingInDB(
     req.params.id,
     req.body,
     req.user,
+    warnings,
   );
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,
     message: "Booking updated successfully",
     data: booking,
+    warnings,
   });
 });
 
@@ -164,6 +188,17 @@ const getBookingById = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+// QA 2026-12-19: the fee a cancel / no-show would charge, shown before confirming.
+const getCancelPreview = catchAsync(async (req: Request, res: Response) => {
+  const data = await BookingServices.getCancelPreviewFromDB(req.params.id, req.user);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Cancellation preview",
+    data,
+  });
+});
+
 const getScheduledBookings = catchAsync(async (req: Request, res: Response) => {
   const bookings = await BookingServices.getScheduledBookingsFromDB(
     req.query,
@@ -181,6 +216,7 @@ const getSingleRiderBookingHistory = catchAsync(
   async (req: Request, res: Response) => {
     const bookings = await BookingServices.getSingleRiderBookingHistoryFromDB(
       req.params.id,
+      req.user,
     );
     sendResponse(res, {
       statusCode: StatusCodes.OK,
@@ -205,6 +241,7 @@ const calculateTotalTripPrice = catchAsync(
     const adminOverride = !isRider && Boolean(req.body.adminOverride);
     const userId = isRider ? req.user?.id : (req.body.userId ?? req.user?.id);
     const serviceDate = req.body.serviceDate;
+    const scope = isRider ? null : await assertQuoteInScope(req.user, countyId, req.body.userId);
     const actualGpsMileage =
       req.body.actualGpsMileage == null
         ? undefined
@@ -229,6 +266,7 @@ const calculateTotalTripPrice = catchAsync(
       // The map route pick is staff-only, like the county and the override.
       isRider ? undefined : parseSelectedRouteMiles(req.body.selectedRouteMiles),
       typeof req.body.pickupTime === "string" ? req.body.pickupTime : undefined,
+      scope ? (id) => assertFundingSourceAllowed(scope, id) : undefined,
     );
     sendResponse(res, {
       statusCode: StatusCodes.OK,
@@ -256,6 +294,7 @@ const checkContractRules = catchAsync(async (req: Request, res: Response) => {
   }
   const isRider = req.user?.role === USER_ROLES.USER;
   const userId = isRider ? req.user?.id : req.body.userId;
+  const scope = isRider ? null : await assertQuoteInScope(req.user, req.body.countyId, userId);
   const { county, zone, violations } = await evaluateContractRules({
     pickup,
     dropoff,
@@ -268,6 +307,8 @@ const checkContractRules = catchAsync(async (req: Request, res: Response) => {
     passengerSeats:
       req.body.passengerSeats == null ? undefined : Number(req.body.passengerSeats),
   });
+  // The Funding Source may come from the rider or the pickup point: check it too.
+  if (scope) assertFundingSourceAllowed(scope, county._id);
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,
@@ -305,6 +346,8 @@ const suggestPickup = catchAsync(async (req: Request, res: Response) => {
     appointmentTime: String(req.body.appointmentTime ?? ""),
     countyId: isRider ? undefined : req.body.countyId,
     userId: isRider ? req.user?.id : req.body.userId,
+    routeDurationMinutes:
+      req.body.routeDurationMinutes == null ? undefined : Number(req.body.routeDurationMinutes),
   });
   sendResponse(res, {
     statusCode: StatusCodes.OK,
@@ -341,6 +384,7 @@ export const BookingController = {
   getRouteLine,
   checkContractRules,
   suggestPickup,
+  getCancelPreview,
   createBooking,
   getAllMyBookings,
   getAllBookings,

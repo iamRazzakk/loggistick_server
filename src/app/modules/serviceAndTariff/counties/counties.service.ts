@@ -20,6 +20,70 @@ import {
   assertGeometryFitsDocument,
   simplifyGeofences,
 } from "./counties.simplify.utils";
+import { notify } from "../../notify";
+import { User } from "../../user";
+import { errorLogger } from "../../../../shared/logger";
+
+/** Readable names of policy fields for the QA-14 N-103 notice. */
+const POLICY_FIELD_LABELS: Record<string, string> = {
+  geofences: "service area",
+  coversAreasGeoJSON: "service area",
+  priceMethod: "price method",
+  pricingRules: "pricing rules",
+  zonePricing: "zone pricing",
+  programRules: "program rules",
+  eligibility: "eligibility",
+  isActive: "active",
+};
+
+/** Top-level fields whose stored value changed (JSON compare). */
+export const changedCountyFields = (
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  keys: string[],
+) => {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  const labels = keys
+    .filter((key) => !["updatedAt", "createdAt", "__v", "_id"].includes(key))
+    .filter((key) => !same(before[key], after[key]))
+    .map((key) => POLICY_FIELD_LABELS[key] ?? key);
+  return [...new Set(labels)];
+};
+
+/**
+ * QA-14 N-103: admins hear that a Funding Source policy changed (which
+ * fields, by whom). Never throws; nothing is sent when nothing changed.
+ */
+const notifyPolicyChanged = async (
+  county: { _id: unknown; name?: string },
+  changes: string[],
+  actor?: { id?: unknown; [key: string]: unknown },
+) => {
+  if (!changes.length) return;
+  try {
+    const who = actor?.id
+      ? await User.findById(String(actor.id)).select("firstName lastName email").lean<{
+          firstName?: string;
+          lastName?: string;
+          email?: string;
+        }>()
+      : null;
+    void notify("funding_source.policy_changed", {
+      countyId: county._id,
+      entityType: "funding_source",
+      entityId: county._id,
+      actorId: actor?.id,
+      vars: {
+        name: [who?.firstName, who?.lastName].filter(Boolean).join(" ").trim() || who?.email || "Staff",
+        fundingSource: county.name ?? "",
+        changes: changes.join(", "),
+      },
+      dedupeKey: `funding_source.policy_changed:${String(county._id)}:${Date.now()}`,
+    });
+  } catch (error) {
+    errorLogger.error(`Policy change notice failed for ${String(county._id)}`, error);
+  }
+};
 
 const prepareCountyPayload = (payload: Partial<ICounty>): Partial<ICounty> => {
   const next = { ...payload };
@@ -325,7 +389,11 @@ const buildCountyUpdate = (
   return update;
 };
 
-const updateCountiesFromDB = async (id: string, payload: Partial<ICounty>) => {
+const updateCountiesFromDB = async (
+  id: string,
+  payload: Partial<ICounty>,
+  actor?: { id?: unknown; [key: string]: unknown },
+) => {
   assertCountyId(id);
   const existing = await County.findById(id).lean();
   if (!existing) {
@@ -373,7 +441,7 @@ const updateCountiesFromDB = async (id: string, payload: Partial<ICounty>) => {
     County.findByIdAndUpdate(
       id,
       Object.keys(unset).length ? { ...update, $unset: unset } : update,
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     ),
   );
 
@@ -382,6 +450,13 @@ const updateCountiesFromDB = async (id: string, payload: Partial<ICounty>) => {
   }
 
   await clearCountyCaches(id, [existing?.payersId, result.payersId]);
+
+  const after = (typeof result.toObject === "function" ? result.toObject() : result) as unknown as Record<string, unknown>;
+  await notifyPolicyChanged(
+    result,
+    changedCountyFields(stored, after, [...Object.keys(update), ...Object.keys(unset)]),
+    actor,
+  );
 
   return result;
 };
@@ -393,7 +468,7 @@ const deleteCountiesFromDB = async (id: string) => {
   const result = await County.findByIdAndUpdate(
     id,
     { isActive: false },
-    { new: true },
+    { returnDocument: "after" },
   );
 
   if (!result) {
@@ -465,13 +540,14 @@ const findCountyByLocationFromDB = async (lng: number, lat: number) => {
 const updateCountiesAdminFromDB = async (
   id: string,
   payload: Partial<ICounty>,
+  actor?: { id?: unknown; [key: string]: unknown },
 ) => {
-  const existing = await County.findById(id).select("payersId").lean();
+  const existing = await County.findById(id).lean();
 
   const prepared = prepareCountyPayload(payload);
   const result = await withGeofenceErrors(() =>
     County.findByIdAndUpdate(id, prepared, {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     }),
   );
@@ -481,6 +557,15 @@ const updateCountiesAdminFromDB = async (
   }
 
   await clearCountyCaches(id, [existing?.payersId, result.payersId]);
+
+  if (existing) {
+    const after = (typeof result.toObject === "function" ? result.toObject() : result) as unknown as Record<string, unknown>;
+    await notifyPolicyChanged(
+      result,
+      changedCountyFields(existing as unknown as Record<string, unknown>, after, Object.keys(prepared ?? {})),
+      actor,
+    );
+  }
 
   return result;
 };

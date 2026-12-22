@@ -1,11 +1,10 @@
 import { z } from "zod";
+import { requiredError } from "../../../shared/zodRequired";
 
 const faqBodySchema = z.object({
-  question: z.string({ required_error: "Question is required" }),
-  ans: z.string({ required_error: "Answer is required" }),
-  role: z.enum(["DISPATCHER", "USER"], {
-    required_error: "Role is required",
-  }),
+  question: z.string(requiredError("Question is required")),
+  ans: z.string(requiredError("Answer is required")),
+  role: z.enum(["DISPATCHER", "USER"], requiredError("Role is required")),
 });
 
 const createFaqZodSchema = z.object({

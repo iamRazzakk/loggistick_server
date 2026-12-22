@@ -23,6 +23,8 @@ it("create and edit save the clean text", () => {
   expect(update.parse({ pickupAddress: "400, 400 Southlake Blvd" })).toMatchObject({
     pickupAddress: "400 Southlake Blvd",
   });
-  const create = (BookingValidations.createBookingZodSchema.shape.body as any)._def.schema;
+  // Zod 4: superRefine keeps the object schema (Zod 3 wrapped it in _def.schema).
+  const body = BookingValidations.createBookingZodSchema.shape.body as any;
+  const create = body.shape ? body : body._def.schema;
   expect(create.shape.dropOffAddress.parse("7201, 7201 Stafford Park Dr")).toBe("7201 Stafford Park Dr");
 });

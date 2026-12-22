@@ -22,6 +22,17 @@ import {
 } from "../../../helpers/dispatcherRouteCache";
 import { assertCanGrant } from "../../../helpers/permissionGrant";
 import {
+  IDataScopeSetting,
+  assertCanGrantDataScope,
+  getDataScope,
+  normalizeDataScopeSetting,
+} from "../../../helpers/dataScope";
+import { County } from "../serviceAndTariff";
+import { Payers } from "../serviceAndTariff";
+import { staffVisibilityFilter } from "./user.scope";
+
+export { staffVisibilityFilter };
+import {
   findInvalidDispatcherRoutes,
   pagesOfPermissions,
 } from "../../../util/permissionRouteList";
@@ -30,6 +41,37 @@ import { Role } from "../role";
 import { SystemLogServices } from "../systemLog";
 import QueryBuilder from "../../builder/queryBuilder";
 import { DISPATCHER_HIDDEN_FIELDS, safeListQuery } from "./user.query";
+import { ResetToken } from "../resetToken";
+import {
+  INVITE_STATUSES,
+  InviteLog,
+  OPEN_INVITE_STATUSES,
+  displayInviteStatus,
+  markInvitesRevoked,
+} from "./user.inviteLog";
+import { notify } from "../notify";
+
+/**
+ * QA-14 N-13: the person and the admins hear that dashboard access changed.
+ * `changes` is a short text (role / page count / data scope names), no secrets.
+ */
+const notifyAccessChanged = (
+  user: { _id?: unknown; firstName?: string; lastName?: string; email?: string } | null | undefined,
+  userId: unknown,
+  changes: string,
+  actor: JwtPayload,
+) => {
+  const name =
+    [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || user?.email || "";
+  void notify("account.role_changed", {
+    userId,
+    entityType: "user",
+    entityId: userId,
+    actorId: actor?.id,
+    vars: { name, changes },
+    dedupeKey: `account.role_changed:${String(userId)}:${Date.now()}`,
+  });
+};
 
 const normalizeAllowedRoutes = (routes: string[] | undefined): string[] => {
   if (!routes) {
@@ -58,9 +100,16 @@ const normalizeAllowedRoutes = (routes: string[] | undefined): string[] => {
 // dispatcher list
 export const getAllDispatchersFromDB = async (
   query: Record<string, any>,
+  actor?: JwtPayload,
 ): Promise<{ data: Partial<IUser>[]; meta: any }> => {
   // In $and: search() sets its own $or, which must not replace this one.
-  const base = { $and: [holdsRoleFilter(USER_ROLES.DISPATCHER)] };
+  const visible = await staffVisibilityFilter(actor);
+  const base = {
+    $and: [
+      holdsRoleFilter(USER_ROLES.DISPATCHER),
+      ...(Object.keys(visible).length ? [visible] : []),
+    ],
+  };
   const qb = new QueryBuilder(
     User.find(base)
       .select(DISPATCHER_HIDDEN_FIELDS)
@@ -78,6 +127,69 @@ export const getAllDispatchersFromDB = async (
     qb.getPaginationInfo(),
   ]);
   return { data, meta };
+};
+
+/** Check a requested data scope: real ids, not wider than the actor's own. */
+const grantableDataScope = async (
+  input: IDataScopeSetting | undefined,
+  actor: JwtPayload,
+): Promise<IDataScopeSetting> => {
+  const setting = normalizeDataScopeSetting(input);
+  if (setting.all) {
+    // Only someone who sees everything may give "all data".
+    if (actor?.role !== USER_ROLES.SUPER_ADMIN && (await getDataScope(actor))) {
+      throw new ApiError(
+        StatusCodes.FORBIDDEN,
+        "You can't give access to data outside your own data scope.",
+      );
+    }
+    return setting;
+  }
+  const [counties, payers] = await Promise.all([
+    setting.countyIds!.length ? County.countDocuments({ _id: { $in: setting.countyIds } }) : 0,
+    setting.payerIds!.length ? Payers.countDocuments({ _id: { $in: setting.payerIds } }) : 0,
+  ]);
+  if (counties !== setting.countyIds!.length || payers !== setting.payerIds!.length) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "Unknown organization or Funding Source in the data scope.");
+  }
+  await assertCanGrantDataScope(actor, setting);
+  return setting;
+};
+
+/** A scoped inviter's own stored scope (their invitees start there); undefined = all data. */
+const defaultDataScopeFor = async (actor: JwtPayload): Promise<IDataScopeSetting | undefined> => {
+  if (!(await getDataScope(actor))) return undefined;
+  const me = await User.findById(String(actor.id)).select("dataScope").lean();
+  return (me as { dataScope?: IDataScopeSetting } | null)?.dataScope;
+};
+
+/** Short text for the system log: "all data" or the ids. */
+const describeDataScope = (setting?: IDataScopeSetting | null) =>
+  !setting || setting.all !== false
+    ? "all data"
+    : {
+        organizations: (setting.payerIds ?? []).map(String),
+        fundingSources: (setting.countyIds ?? []).map(String),
+        privatePay: Boolean(setting.includePrivatePay),
+      };
+
+/** Invite audit text: "All data" or the organization / Funding Source names. */
+export const dataScopeLabel = async (setting?: IDataScopeSetting | null): Promise<string> => {
+  if (!setting || setting.all !== false) return "All data";
+  const [payers, counties] = await Promise.all([
+    setting.payerIds?.length
+      ? Payers.find({ _id: { $in: setting.payerIds } }).select("name").lean<{ name?: string }[]>()
+      : [],
+    setting.countyIds?.length
+      ? County.find({ _id: { $in: setting.countyIds } }).select("name").lean<{ name?: string }[]>()
+      : [],
+  ]);
+  const parts = [
+    payers.length ? `Organizations: ${payers.map((p) => p.name).join(", ")}` : "",
+    counties.length ? `Funding Sources: ${counties.map((c) => c.name).join(", ")}` : "",
+    setting.includePrivatePay ? "Private pay" : "",
+  ].filter(Boolean);
+  return parts.join("; ") || "No data";
 };
 
 // A dispatcher can only hand out pages they have themselves.
@@ -102,7 +214,15 @@ const loadGrantableRole = async (roleId: unknown, actor: JwtPayload) => {
  */
 export const getStaffAccessFromDB = async (userId: string) => {
   const permissions = await resolveDispatcherPermissions(userId);
-  return { permissions, accessScope: pagesOfPermissions(permissions) };
+  const scope = await getDataScope({ id: userId, role: USER_ROLES.DISPATCHER });
+  return {
+    permissions,
+    accessScope: pagesOfPermissions(permissions),
+    // QA-17: null = all data; otherwise the Funding Sources this user sees.
+    dataScope: scope
+      ? { countyIds: scope.countyIds.map(String), includePrivatePay: scope.includePrivatePay }
+      : null,
+  };
 };
 
 /** What the dashboard gets back: never the password hash. */
@@ -117,6 +237,7 @@ const publicDispatcher = (user: any) => ({
   extraRoles: user.extraRoles ?? [],
   roleId: user.roleId ?? null,
   accessScope: user.accessScope,
+  dataScope: user.dataScope ?? { all: true, payerIds: [], countyIds: [], includePrivatePay: false },
 });
 
 const APP_ACCOUNT_LABEL: Record<string, string> = {
@@ -131,7 +252,12 @@ const APP_ACCOUNT_LABEL: Record<string, string> = {
  */
 const grantDashboardAccess = async (
   account: { _id: unknown; email?: string; role?: string },
-  access: { roleId: Types.ObjectId | null; roleName: string | null; accessScope: string[] },
+  access: {
+    roleId: Types.ObjectId | null;
+    roleName: string | null;
+    accessScope: string[];
+    dataScope: IDataScopeSetting;
+  },
   actor: JwtPayload,
 ) => {
   const updated = await User.findByIdAndUpdate(
@@ -140,9 +266,10 @@ const grantDashboardAccess = async (
       $addToSet: { extraRoles: USER_ROLES.DISPATCHER },
       roleId: access.roleId,
       accessScope: access.accessScope,
+      dataScope: access.dataScope,
     },
-    { new: true },
-  ).select("firstName lastName middleName email contact role extraRoles roleId accessScope");
+    { returnDocument: "after" },
+  ).select("firstName lastName middleName email contact role extraRoles roleId accessScope dataScope");
   if (!updated) throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
   setDispatcherRoutes(String(account._id));
   await SystemLogServices.createSystemLogIntoDB({
@@ -156,14 +283,21 @@ const grantDashboardAccess = async (
       { field: "extraRoles", before: [], after: [USER_ROLES.DISPATCHER] },
       { field: "role", before: null, after: access.roleName },
       { field: "accessScope", before: [], after: access.accessScope },
+      { field: "dataScope", before: null, after: describeDataScope(access.dataScope) },
     ],
   });
   await sendDashboardAccessNotice(updated, access.roleName || "Dispatcher");
+  notifyAccessChanged(
+    updated,
+    account._id,
+    `dashboard access given (${access.roleName || `${access.accessScope.length} page(s)`}; data: ${await dataScopeLabel(access.dataScope)})`,
+    actor,
+  );
   return publicDispatcher(updated);
 };
 
 export const createDispatcherAsAdminIntoDB = async (
-  payload: Partial<IUser> & { assignExisting?: boolean },
+  payload: Partial<IUser> & { assignExisting?: boolean; dataScope?: IDataScopeSetting },
   actor: JwtPayload,
 ) => {
   // QA-17: a role, or (old way) a list of pages.
@@ -173,6 +307,11 @@ export const createDispatcherAsAdminIntoDB = async (
   }
   const accessScope = role ? [] : normalizeAllowedRoutes(payload.accessScope);
   if (!role) await assertScopeWithinActor(actor, accessScope);
+  // QA-17: a scoped user's invitees default to the inviter's own scope.
+  const dataScope = await grantableDataScope(
+    payload.dataScope ?? (await defaultDataScopeFor(actor)),
+    actor,
+  );
 
   // QA-18: one email = one account. If the email is a rider or driver, offer
   // (and with assignExisting, do) dashboard access on that same account.
@@ -199,7 +338,12 @@ export const createDispatcherAsAdminIntoDB = async (
     }
     return grantDashboardAccess(
       existing,
-      { roleId: (role?._id as Types.ObjectId) ?? null, roleName: role?.name ?? null, accessScope },
+      {
+        roleId: (role?._id as Types.ObjectId) ?? null,
+        roleName: role?.name ?? null,
+        accessScope,
+        dataScope,
+      },
       actor,
     );
   }
@@ -215,6 +359,7 @@ export const createDispatcherAsAdminIntoDB = async (
     password: unusablePassword(),
     accessScope,
     roleId: role?._id ?? null,
+    dataScope,
     verified: true,
     contact: payload.contact,
     dateOfBirth: new Date(),
@@ -231,9 +376,14 @@ export const createDispatcherAsAdminIntoDB = async (
     changes: [
       { field: "role", before: null, after: role?.name ?? null },
       { field: "accessScope", before: [], after: accessScope },
+      { field: "dataScope", before: null, after: describeDataScope(dataScope) },
     ],
   });
-  await sendAccountSetupLink(result, "dashboard");
+  await sendAccountSetupLink(result, "dashboard", {
+    sentBy: actor,
+    roleLabel: role?.name ?? result.middleName ?? "Dispatcher",
+    dataScopeLabel: await dataScopeLabel(dataScope),
+  });
 
   return publicDispatcher(result);
 };
@@ -241,10 +391,10 @@ export const createDispatcherAsAdminIntoDB = async (
 /** New invitation link (the old one stops working). */
 export const resendDispatcherInviteIntoDB = async (dispatcherId: string, actor: JwtPayload) => {
   const dispatcher = await User.findOne({
-    _id: dispatcherId,
+    $and: [{ _id: dispatcherId }, await staffVisibilityFilter(actor)],
     ...holdsRoleFilter(USER_ROLES.DISPATCHER),
   })
-    .select("email firstName lastName middleName isBanned")
+    .select("email firstName lastName middleName isBanned dataScope")
     .lean();
   if (!dispatcher) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Dispatcher doesn't exist!");
@@ -252,7 +402,10 @@ export const resendDispatcherInviteIntoDB = async (dispatcherId: string, actor: 
   if (dispatcher.isBanned) {
     throw new ApiError(StatusCodes.BAD_REQUEST, "This account is suspended.");
   }
-  await sendAccountSetupLink(dispatcher as SetupLinkTarget, "dashboard");
+  await sendAccountSetupLink(dispatcher as SetupLinkTarget, "dashboard", {
+    sentBy: actor,
+    dataScopeLabel: await dataScopeLabel(dispatcher.dataScope as IDataScopeSetting | undefined),
+  });
   await SystemLogServices.createSystemLogIntoDB({
     actor,
     action: "UPDATE",
@@ -264,6 +417,89 @@ export const resendDispatcherInviteIntoDB = async (dispatcherId: string, actor: 
     changes: [{ field: "invitation", before: null, after: "sent again" }],
   });
   return { email: dispatcher.email, expiresInHours: INVITE_TTL_HOURS };
+};
+
+/**
+ * Phase 3: take an invitation back. The set-password link stops working at
+ * once; the account stays (send a new invite later, or remove its access).
+ */
+export const revokeDispatcherInviteIntoDB = async (dispatcherId: string, actor: JwtPayload) => {
+  const dispatcher = await User.findOne({
+    $and: [{ _id: dispatcherId }, await staffVisibilityFilter(actor)],
+    ...holdsRoleFilter(USER_ROLES.DISPATCHER),
+  })
+    .select("email")
+    .lean();
+  if (!dispatcher) {
+    throw new ApiError(StatusCodes.NOT_FOUND, "Dispatcher doesn't exist!");
+  }
+  const open = await InviteLog.countDocuments({
+    user: dispatcher._id,
+    status: { $in: OPEN_INVITE_STATUSES },
+    expiresAt: { $gt: new Date() },
+  });
+  if (!open) {
+    throw new ApiError(StatusCodes.BAD_REQUEST, "This user has no open invitation.");
+  }
+  await ResetToken.deleteMany({ user: dispatcher._id });
+  const revoked = await markInvitesRevoked(dispatcher._id, actor);
+  await SystemLogServices.createSystemLogIntoDB({
+    actor,
+    action: "UPDATE",
+    module: "users",
+    entityType: "User",
+    entityId: String(dispatcher._id),
+    description: `Invitation to ${dispatcher.email} revoked`,
+    changes: [{ field: "invitation", before: "open", after: "revoked" }],
+  });
+  return { email: dispatcher.email, revoked };
+};
+
+/**
+ * Phase 3 invite audit: newest first. Query: userId, status (incl. "expired"),
+ * kind, page, limit (≤ 100). Staff limited to some data see invitations of the
+ * staff they can see, and the ones they sent.
+ */
+export const getInviteLogsFromDB = async (query: Record<string, unknown>, actor: JwtPayload) => {
+  const page = Math.max(1, Math.floor(Number(query.page)) || 1);
+  const limit = Math.min(100, Math.max(1, Math.floor(Number(query.limit)) || 20));
+  const and: Record<string, unknown>[] = [];
+
+  if (typeof query.userId === "string" && Types.ObjectId.isValid(query.userId)) {
+    and.push({ user: new Types.ObjectId(query.userId) });
+  }
+  if (typeof query.kind === "string" && ["dashboard", "rider", "driver"].includes(query.kind)) {
+    and.push({ kind: query.kind });
+  }
+  const status = typeof query.status === "string" ? query.status : "";
+  if (status === "expired") {
+    and.push({ status: { $in: OPEN_INVITE_STATUSES }, expiresAt: { $lte: new Date() } });
+  } else if ((INVITE_STATUSES as readonly string[]).includes(status)) {
+    and.push({ status });
+    if (OPEN_INVITE_STATUSES.includes(status as never)) and.push({ expiresAt: { $gt: new Date() } });
+  }
+
+  const visible = await staffVisibilityFilter(actor);
+  if (Object.keys(visible).length) {
+    const staffIds = await User.distinct("_id", { $and: [visible, holdsRoleFilter(USER_ROLES.DISPATCHER)] });
+    and.push({ $or: [{ user: { $in: staffIds }, kind: "dashboard" }, { sentBy: new Types.ObjectId(String(actor.id)) }] });
+  }
+
+  const filter = and.length ? { $and: and } : {};
+  const [rows, total] = await Promise.all([
+    InviteLog.find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .select("-emailJobId")
+      .lean(),
+    InviteLog.countDocuments(filter),
+  ]);
+  const now = new Date();
+  return {
+    meta: { page, limit, total, totalPage: Math.max(1, Math.ceil(total / limit)) },
+    data: rows.map((row) => ({ ...row, status: displayInviteStatus(row, now) })),
+  };
 };
 
 /** Old endpoint: set a page list (clears any role). */
@@ -281,22 +517,27 @@ export const updateDispatcherRoutesIntoDB = (
  */
 export const updateDispatcherAccessIntoDB = async (
   dispatcherId: string,
-  payload: { roleId?: string | null; accessScope?: string[] },
+  payload: { roleId?: string | null; accessScope?: string[]; dataScope?: IDataScopeSetting },
   actor: JwtPayload,
 ) => {
   if (String(actor?.id) === String(dispatcherId)) {
     throw new ApiError(StatusCodes.FORBIDDEN, "You can't change your own access.");
   }
+  // QA-17: a scoped user can't reach staff outside their data scope (404, like a missing user).
   const existing = await User.findOne({
-    _id: dispatcherId,
+    $and: [{ _id: dispatcherId }, await staffVisibilityFilter(actor)],
     ...holdsRoleFilter(USER_ROLES.DISPATCHER),
   })
-    .select("email roleId accessScope")
+    .select("email roleId accessScope dataScope")
     .populate("roleId", "name")
     .lean();
   if (!existing) throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
 
-  let update: { roleId: Types.ObjectId | null; accessScope: string[] };
+  let update: {
+    roleId: Types.ObjectId | null;
+    accessScope: string[];
+    dataScope?: IDataScopeSetting;
+  };
   let roleName: string | null = null;
   if (payload.roleId) {
     const role = await loadGrantableRole(payload.roleId, actor);
@@ -310,15 +551,23 @@ export const updateDispatcherAccessIntoDB = async (
     await assertScopeWithinActor(actor, routes);
     update = { roleId: null, accessScope: routes };
   }
+  // Data scope is optional here: left out, it stays as it is.
+  if (payload.dataScope !== undefined) {
+    update.dataScope = await grantableDataScope(payload.dataScope, actor);
+  }
 
   const updated = await User.findOneAndUpdate(
     { _id: dispatcherId, ...holdsRoleFilter(USER_ROLES.DISPATCHER) },
     update,
-    { new: true },
-  ).select("firstName lastName middleName email role roleId accessScope");
+    { returnDocument: "after" },
+  ).select("firstName lastName middleName email role roleId accessScope dataScope");
   setDispatcherRoutes(dispatcherId);
 
-  const before = existing as { roleId?: { name?: string } | null; accessScope?: string[] };
+  const before = existing as {
+    roleId?: { name?: string } | null;
+    accessScope?: string[];
+    dataScope?: IDataScopeSetting;
+  };
   await SystemLogServices.createSystemLogIntoDB({
     actor,
     action: "UPDATE",
@@ -329,8 +578,22 @@ export const updateDispatcherAccessIntoDB = async (
     changes: [
       { field: "role", before: before.roleId?.name ?? null, after: roleName },
       { field: "accessScope", before: before.accessScope ?? [], after: update.accessScope },
+      ...(update.dataScope
+        ? [
+            {
+              field: "dataScope",
+              before: describeDataScope(before.dataScope),
+              after: describeDataScope(update.dataScope),
+            },
+          ]
+        : []),
     ],
   });
+  const changeParts = [
+    roleName ? `role set to ${roleName}` : `page access set (${update.accessScope.length} page(s))`,
+    update.dataScope ? `data: ${await dataScopeLabel(update.dataScope)}` : "",
+  ].filter(Boolean);
+  notifyAccessChanged(updated, dispatcherId, changeParts.join("; "), actor);
   return updated;
 };
 
@@ -343,8 +606,11 @@ export const removeDashboardAccessFromDB = async (userId: string, actor: JwtPayl
   if (String(actor?.id) === String(userId)) {
     throw new ApiError(StatusCodes.FORBIDDEN, "You can't change your own access.");
   }
-  const existing = await User.findOne({ _id: userId, extraRoles: USER_ROLES.DISPATCHER })
-    .select("email role roleId accessScope")
+  const existing = await User.findOne({
+    $and: [{ _id: userId }, await staffVisibilityFilter(actor)],
+    extraRoles: USER_ROLES.DISPATCHER,
+  })
+    .select("email firstName lastName role roleId accessScope")
     .populate("roleId", "name")
     .lean();
   if (!existing) {
@@ -372,5 +638,6 @@ export const removeDashboardAccessFromDB = async (userId: string, actor: JwtPayl
       { field: "accessScope", before: before.accessScope ?? [], after: [] },
     ],
   });
+  notifyAccessChanged(existing, userId, "dashboard access removed (app account kept)", actor);
   return { _id: userId, email: existing.email };
 };

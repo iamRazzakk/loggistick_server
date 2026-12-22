@@ -1,12 +1,9 @@
 import { z } from "zod";
+import { requiredError } from "../../../../shared/zodRequired";
 
 const mobilityZodSchema = z.object({
-  name: z.string({
-    required_error: "Name is required",
-  }),
-  price: z.coerce.number({
-    required_error: "Price is required",
-  }),
+  name: z.string(requiredError("Name is required")),
+  price: z.coerce.number(requiredError("Price is required")),
   //   icon: z
   //     .string({
   //       required_error: "Icon is required",

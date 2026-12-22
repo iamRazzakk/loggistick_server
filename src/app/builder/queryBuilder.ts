@@ -1,4 +1,4 @@
-import { FilterQuery, Query } from "mongoose";
+import { QueryFilter, Query } from "mongoose";
 
 const escapeRegex = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -93,7 +93,7 @@ class QueryBuilder<T> {
                 $regex: safeTerm,
                 $options: "i",
               },
-            }) as FilterQuery<T>,
+            }) as QueryFilter<T>,
         ),
       });
     }
@@ -136,7 +136,7 @@ class QueryBuilder<T> {
       if (key in base) delete safeFilter[key];
     }
 
-    this.modelQuery = this.modelQuery.find(safeFilter as FilterQuery<T>);
+    this.modelQuery = this.modelQuery.find(safeFilter as QueryFilter<T>);
     return this;
   }
 

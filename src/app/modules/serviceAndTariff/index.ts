@@ -7,6 +7,7 @@
  * they are mounted by src/app/routes/index.ts.
  */
 export { County } from "./counties/counties.model";
+export { Payers } from "./payers/payers.model";
 export type { ICounty } from "./counties/counties.interface";
 export { countyPointGeoFilter } from "./counties/counties.geofence.utils";
 export { deactivateCountiesOfFundingSource } from "./counties/counties.service";

@@ -72,7 +72,13 @@ const userFind = jest.fn(() => ({ select: () => ({ lean: async () => users, then
 jest.mock("../../src/app/modules/user", () => ({
   User: {
     find: (...a: any[]) => (userFind as any)(...a),
-    findById: () => ({ select: async () => ({ _id: A }) }),
+    findById: () => ({
+      select: () => {
+        const row = Promise.resolve({ _id: A }) as any;
+        row.lean = async () => ({ _id: A, role: "SUPER_ADMIN" });
+        return row;
+      },
+    }),
     updateMany: jest.fn(async () => ({})),
   },
   deviceTokensOf: (rows: any[]) => [

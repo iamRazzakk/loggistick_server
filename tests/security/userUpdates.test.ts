@@ -14,6 +14,13 @@ const findOne = jest.fn((_q: any) => ({
 const findByIdAndUpdate = jest.fn((_id: any, upd: any) => ({
   select: async () => ({ _id: _id, ...existingAccount, ...upd, extraRoles: ["DISPATCHER"] }),
 }));
+// Phase 3 invite audit rows (covered in tests/security/inviteAudit.test.ts).
+jest.mock("../../src/app/modules/user/user.inviteLog", () => ({
+  ...jest.requireActual("../../src/app/modules/user/user.inviteLog"),
+  recordInviteQueued: jest.fn(async () => ({ _id: "invite-log-1", updateOne: jest.fn(async () => ({})) })),
+  markInvitesAccepted: jest.fn(async () => ({})),
+  markInvitesRevoked: jest.fn(async () => 0),
+}));
 jest.mock("../../src/app/modules/user/user.model", () => ({
   User: {
     findOne: (q: any) => findOne(q),
@@ -21,6 +28,8 @@ jest.mock("../../src/app/modules/user/user.model", () => ({
     findOneAndUpdate: (...a: any[]) => (findOneAndUpdate as any)(...a),
     create: (...a: any[]) => (create as any)(...a),
     isExistUserById: (...a: any[]) => isExistUserById(...a),
+    // QA-17 data scope lookup: these test staff were made before scopes (all data).
+    findById: () => ({ select: () => ({ lean: async () => ({}) }) }),
   },
 }));
 const emailAdd = jest.fn();
@@ -242,6 +251,8 @@ describe("QA-18 one email, more than one role", () => {
       $addToSet: { extraRoles: "DISPATCHER" },
       roleId: null,
       accessScope: ["/drivers"],
+      // QA-17: an unscoped inviter gives "all data" by default.
+      dataScope: { all: true, payerIds: [], countyIds: [], includePrivatePay: false },
     });
     // Main role, password and driver data are not in the update.
     expect(update).not.toHaveProperty("role");

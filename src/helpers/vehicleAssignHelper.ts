@@ -1,3 +1,4 @@
+import { Types } from "mongoose";
 import { DRIVER_POPULATE_FIELDS } from "../app/modules/driverduty";
 import { VehicleAssign } from "../app/modules/vehicleassign";
 
@@ -9,7 +10,7 @@ export const attachAssignedDriver = async <T extends WithId>(vehicles: T[]) => {
   }
 
   const assignments = await VehicleAssign.find({
-    vehicleId: { $in: vehicles.map((vehicle) => vehicle._id) },
+    vehicleId: { $in: vehicles.map((vehicle) => vehicle._id as Types.ObjectId) },
   })
     .populate("driverId", DRIVER_POPULATE_FIELDS)
     .lean();

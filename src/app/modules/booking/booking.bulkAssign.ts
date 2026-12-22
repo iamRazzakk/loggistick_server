@@ -7,10 +7,14 @@ import { USER_ROLES } from "../../../enums/user";
 import { isDriverOnDuty } from "../driverduty";
 import { ASSIGNABLE_DRIVER_FILTER } from "./booking.driverEligibility";
 import { countyIdsFromQuery } from "./booking.query";
+import { addScopeToFilter, getDataScope } from "../../../helpers/dataScope";
 import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
 import { emitBookingStatus } from "./booking.events";
 import { buildAuditEntry, pushAudit } from "./booking.audit";
+import { coveredByNotify, noticeDriverAssigned } from "./booking.notify";
+import { scheduleTripTimers } from "../notify";
+import { ASSIGN_SEQ_INC, assignmentFields } from "./booking.assignment";
 
 export type BulkAssignPayload = {
   bookingIds?: string[];
@@ -84,6 +88,8 @@ export const bulkAssignDrivers = async (
   if (pickedBookings.length) bookingFilter._id = { $in: pickedBookings };
   const countyIds = countyIdsFromQuery(payload.countyId);
   if (countyIds.length) bookingFilter.countyId = { $in: countyIds };
+  // QA-17: never assign trips outside the user's Funding Sources.
+  addScopeToFilter(bookingFilter, await getDataScope(user));
 
   const bookings = await Booking.find(bookingFilter)
     .select("_id serviceDate pickupTime")
@@ -102,6 +108,7 @@ export const bulkAssignDrivers = async (
     driverName: string;
   }[] = [];
   const skipped: string[] = [];
+  const vehicleByDriver = new Map<string, Awaited<ReturnType<typeof assignmentFields>>>();
 
   for (let i = 0; i < bookings.length; i += 1) {
     const booking = bookings[i];
@@ -109,10 +116,18 @@ export const bulkAssignDrivers = async (
     const driverId = String(driver._id);
 
     // Guard against a race: only take the booking if it is still unassigned.
+    // QA 2026-12-22: the driver's vehicle comes with them; assignSeq +1.
+    const vehicleFields = vehicleByDriver.get(driverId) ?? (await assignmentFields(driverId));
+    vehicleByDriver.set(driverId, vehicleFields);
     const updated = await Booking.findOneAndUpdate(
       { _id: booking._id, driverId: { $in: [null] } },
-      { driverId: driver._id, bookingStatus: "assigned" },
-      { new: true },
+      {
+        driverId: driver._id,
+        bookingStatus: "assigned",
+        ...vehicleFields,
+        ...ASSIGN_SEQ_INC,
+      },
+      { returnDocument: "after" },
     ).lean();
     if (!updated) {
       skipped.push(String(booking._id));
@@ -154,14 +169,18 @@ export const bulkAssignDrivers = async (
     const ctx = await buildTripContext(updated);
     const driverCopy = tripStatusCopy("assigned", "driver", ctx);
     const riderCopy = tripStatusCopy("assigned", "rider", ctx);
-    // Live update for the driver's and rider's apps, also saved in both
-    // notification lists (same as a single assign).
+    // Live update for the driver's and rider's apps (screens reload). The
+    // "driver assigned" notice itself comes from noticeDriverAssigned below
+    // (QA-14: one alert per assignment, same as a single assign).
     await emitBookingStatus(
       updated,
       { rider: riderCopy, driver: driverCopy },
       actorId,
+      { coveredByNotify: coveredByNotify({ before: { ...updated, driverId: null }, after: updated, actor: user }) },
     );
-    // emitBookingStatus also pushes both (QA-08).
+    // QA-14: N-30 / N-60 (+ N-37 schedule conflict check) and trip timers.
+    void noticeDriverAssigned(updated, user);
+    void scheduleTripTimers(updated as never);
   }
 
   return {

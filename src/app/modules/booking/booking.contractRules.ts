@@ -34,6 +34,20 @@ export type ContractRuleInput = {
    * daily / monthly limits.
    */
   extraTripDates?: string[];
+  /**
+   * QA-14: called when the rules refuse the booking (before the error is
+   * thrown), so a new booking attempt can notify. Quotes and edits leave it out.
+   */
+  onBlocked?: (blocked: BlockedBooking) => void;
+};
+
+export type BlockedBooking = {
+  countyId: Types.ObjectId;
+  fundingSource?: string;
+  /** The rider's eligibility / authorization problem, if that was one. */
+  eligibility?: string;
+  limits: ("daily" | "monthly")[];
+  violations: string[];
 };
 
 export type ContractRuleContext = {
@@ -41,6 +55,17 @@ export type ContractRuleContext = {
   zone: ZoneName;
   violations: string[];
   overridden: boolean;
+};
+
+/**
+ * Trips that use up a daily / monthly limit. A cancelled trip doesn't, and
+ * neither does one staff rejected: rejecting sets isApproved "rejected" and
+ * leaves bookingStatus "pending" (the old filter looked for a "rejected"
+ * bookingStatus, which never exists, so rejected trips still counted).
+ */
+const COUNTED_TRIPS = {
+  bookingStatus: { $ne: "cancelled" as const },
+  isApproved: { $ne: "rejected" as const },
 };
 
 const serviceDayOf = (serviceDate?: string) => {
@@ -96,17 +121,41 @@ export const loadCounty = async (input: ContractRuleInput) => {
   return county;
 };
 
+/** "Medical", "Medical or Work", "Medical, Work or Dialysis". */
+const orList = (items: string[]) =>
+  items.length <= 1
+    ? (items[0] ?? "")
+    : `${items.slice(0, -1).join(", ")} or ${items[items.length - 1]}`;
+
 /**
- * Client wording: "Booking not permitted. Personal trips outside Chesterfield
- * County are not allowed under this Funding Source policy."
+ * QA 2026-12-22 (F): plain wording that names the county and says what to do,
+ * e.g. "Personal trips are only available inside Chesterfield County. Choose
+ * a Medical or Work trip, or keep the pickup and drop-off inside Chesterfield
+ * County." `alternatives` = trip reasons this Funding Source allows in `zone`.
+ *
+ * PREVIOUS WORDING: "Booking not permitted. Personal trips outside
+ * Chesterfield County are not allowed under this Funding Source policy."
  */
 export const tripReasonBlockedMessage = (
   reason: string,
   zone: ZoneName,
   fundingSource?: string,
+  alternatives: string[] = [],
 ) => {
-  const area = fundingSource?.trim() || "the service area";
-  return `Booking not permitted. ${reason.trim()} trips ${zone} ${area} are not allowed under this Funding Source policy.`;
+  const name = fundingSource?.trim();
+  // QA 2026-12-19: a bare "Chesterfield" read unclear; name the county.
+  // Names that already say County/City/etc. stay as is.
+  const area = !name
+    ? "the service area"
+    : /\b(county|city|parish|borough|area|region|district)$/i.test(name)
+      ? name
+      : `${name} County`;
+  const trip = reason.trim();
+  const others = alternatives.map((r) => r.trim()).filter(Boolean);
+  const choose = others.length ? `Choose a ${orList(others)} trip` : "Choose another trip reason";
+  return zone === "outside"
+    ? `${trip} trips are only available inside ${area}. ${choose}, or keep the pickup and drop-off inside ${area}.`
+    : `${trip} trips are not available inside ${area}. ${choose}.`;
 };
 
 /** 0.5 → "30 minutes", 1 → "1 hour", 1.5 → "1 hour 30 minutes". */
@@ -139,6 +188,8 @@ export const evaluateContractRules = async (
   county: { _id: Types.ObjectId } & ICounty;
   zone: ZoneName;
   violations: string[];
+  eligibility?: string;
+  limits?: ("daily" | "monthly")[];
 }> => {
   const county = await loadCounty(input);
   // Same rule as pricing: inside only when the whole driving route
@@ -150,6 +201,8 @@ export const evaluateContractRules = async (
       : [input.pickup, input.dropoff],
   );
   const violations: string[] = [];
+  let eligibilityProblem: string | undefined;
+  const limits: ("daily" | "monthly")[] = [];
   const notThisBooking =
     input.excludeBookingId && Types.ObjectId.isValid(input.excludeBookingId)
       ? { _id: { $ne: new Types.ObjectId(input.excludeBookingId) } }
@@ -167,7 +220,10 @@ export const evaluateContractRules = async (
       county,
       serviceDayOf(input.serviceDate),
     );
-    if (problem) violations.push(problem);
+    if (problem) {
+      violations.push(problem);
+      eligibilityProblem = problem;
+    }
   }
 
   const monthlyLimit = eligibility.monthlyTripLimit ?? 0;
@@ -179,7 +235,7 @@ export const evaluateContractRules = async (
       userId: new Types.ObjectId(input.userId),
       countyId: county._id,
       serviceDate: { $gte: start, $lt: end },
-      bookingStatus: { $nin: ["cancelled", "rejected"] },
+      ...COUNTED_TRIPS,
     });
     const extra = (input.extraTripDates ?? []).filter(
       (d) => d >= start && d < end,
@@ -188,6 +244,7 @@ export const evaluateContractRules = async (
       violations.push(
         `Monthly trip limit has been reached (${monthlyLimit}).`,
       );
+      limits.push("monthly");
     }
   }
 
@@ -199,11 +256,12 @@ export const evaluateContractRules = async (
       userId: new Types.ObjectId(input.userId),
       countyId: county._id,
       serviceDate: day,
-      bookingStatus: { $nin: ["cancelled", "rejected"] },
+      ...COUNTED_TRIPS,
     });
     const extraToday = (input.extraTripDates ?? []).filter((d) => d === day).length;
     if (usedToday + extraToday >= dailyLimit) {
       violations.push(`Daily trip limit has been reached (${dailyLimit}).`);
+      limits.push("daily");
     }
   }
 
@@ -270,12 +328,15 @@ export const evaluateContractRules = async (
     } else {
       const permission = zone === "inside" ? match.inside : match.outside;
       if (permission === "blocked") {
-        violations.push(tripReasonBlockedMessage(match.name, zone, county.name));
+        const allowedHere = reasons
+          .filter((row) => (zone === "inside" ? row.inside : row.outside) !== "blocked")
+          .map((row) => row.name);
+        violations.push(tripReasonBlockedMessage(match.name, zone, county.name, allowedHere));
       }
     }
   }
 
-  return { county, zone, violations };
+  return { county, zone, violations, eligibility: eligibilityProblem, limits };
 };
 
 /**
@@ -285,7 +346,22 @@ export const evaluateContractRules = async (
 export const assertContractRulesBeforePrice = async (
   input: ContractRuleInput,
 ): Promise<ContractRuleContext> => {
-  const { county, zone, violations } = await evaluateContractRules(input);
+  const { county, zone, violations, eligibility: eligibilityProblem, limits } =
+    await evaluateContractRules(input);
+  const reportBlocked = () => {
+    if (!input.onBlocked || !violations.length) return;
+    try {
+      input.onBlocked({
+        countyId: county._id,
+        fundingSource: county.name,
+        eligibility: eligibilityProblem,
+        limits: limits ?? [],
+        violations: [...violations],
+      });
+    } catch {
+      // A notice never changes the refusal.
+    }
+  };
   // QA-03: a Funding Source with trip reasons only prices / books a trip whose
   // reason is given (before, no reason = the reason check was skipped, so a
   // Personal trip outside the county could get through an API call without it).
@@ -304,12 +380,14 @@ export const assertContractRulesBeforePrice = async (
   const wantsOverride = Boolean(input.adminOverride);
   if (violations.length && wantsOverride) {
     if (!allowOverride) {
+      reportBlocked();
       throw new ApiError(
         StatusCodes.BAD_REQUEST,
         `Program rules blocked this trip and admin override is not enabled. ${violations.join(" ")}`,
       );
     }
     if (!input.adminOverrideReason?.trim()) {
+      reportBlocked();
       throw new ApiError(
         StatusCodes.BAD_REQUEST,
         "Admin override requires a reason when program rules are violated.",
@@ -324,6 +402,7 @@ export const assertContractRulesBeforePrice = async (
   }
 
   if (violations.length) {
+    reportBlocked();
     throw new ApiError(
       StatusCodes.BAD_REQUEST,
       violations.join(" "),
@@ -362,7 +441,7 @@ export const evaluateRecurringDates = async (params: {
   const base = {
     userId: new Types.ObjectId(userId),
     countyId: county._id,
-    bookingStatus: { $nin: ["cancelled", "rejected"] },
+    ...COUNTED_TRIPS,
   };
 
   const dailyLimit = eligibility.dailyTripLimit ?? 0;

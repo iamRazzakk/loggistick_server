@@ -36,7 +36,7 @@ const createRuleToDB = async (rule: IRule) => {
     const updated = await Rule.findOneAndUpdate(
       { type },
       { $set: { content } },
-      { new: true, runValidators: true },
+      { returnDocument: "after", runValidators: true },
     ).lean();
     await redisService.del(`rule:${type}`);
     return updated;

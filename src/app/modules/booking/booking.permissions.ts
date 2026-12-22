@@ -17,6 +17,8 @@ const ACTION_FIELDS = new Set([
   "bookingStatus",
   "driverId",
   "cancellationReason",
+  // Optional note on a cancel / no-show (QA 2026-12-22).
+  "note",
   "isNoShow",
   "noShow",
   "adminOverride",

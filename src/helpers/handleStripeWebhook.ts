@@ -5,15 +5,19 @@ import { logger } from "../shared/logger";
 import config from "../config";
 import stripe from "../config/stripe";
 import { Booking } from "../app/modules/booking";
+import { Payment } from "../app/modules/payment";
+import { notify } from "../app/modules/notify";
 import {
   CARD_SETUP,
   COPAY_CHARGE,
+  NOTICE_BOOKING_FIELDS,
   finalizePassengerCopay,
   isObjectIdString,
   notifyAdminsAboutPayment,
   saveCardFromSetupSession,
   saveUserPaymentMethod,
   stripeId,
+  usd,
 } from "./stripeCopay";
 
 const persistCardFromIntent = async (
@@ -43,6 +47,21 @@ const bookingIdFrom = (metadata: Stripe.Metadata | null | undefined) => {
     return undefined;
   }
   return id;
+};
+
+/**
+ * The trip a charge / dispute is for: the co-pay metadata, else the Payment
+ * row of its PaymentIntent. Null for other Stripe charges.
+ */
+const tripOfCharge = async (metadata: Stripe.Metadata | null | undefined, paymentIntent: unknown) => {
+  let bookingId = metadata?.charge === COPAY_CHARGE ? bookingIdFrom(metadata) : undefined;
+  const intentId = stripeId(paymentIntent);
+  if (!bookingId && intentId) {
+    const row = await Payment.findOne({ txnNumber: intentId }).select("bookingId").lean<{ bookingId?: unknown }>();
+    if (row?.bookingId && isObjectIdString(String(row.bookingId))) bookingId = String(row.bookingId);
+  }
+  if (!bookingId) return null;
+  return Booking.findById(bookingId).select(NOTICE_BOOKING_FIELDS).lean();
 };
 
 const handleStripeWebhook = async (req: Request, res: Response) => {
@@ -157,6 +176,35 @@ const handleStripeWebhook = async (req: Request, res: Response) => {
             });
           }
         }
+        break;
+      }
+
+      // QA-14 N-72: a refund made in Stripe. Only the notice; payment state is
+      // not changed here. Deduplicated per charge + refunded total.
+      case "charge.refunded": {
+        const charge = event.data.object as Stripe.Charge;
+        const trip = await tripOfCharge(charge.metadata, charge.payment_intent);
+        if (!trip) break;
+        void notify("payment.refunded", {
+          booking: trip,
+          vars: { amount: usd(centsToAmount(charge.amount_refunded)) },
+          dedupeKey: `payment.refunded:${charge.id}:${charge.amount_refunded}`,
+        });
+        break;
+      }
+      // QA-14 N-76: a dispute / chargeback was opened (finance must act).
+      case "charge.dispute.created": {
+        const dispute = event.data.object as Stripe.Dispute;
+        const trip = await tripOfCharge(dispute.metadata, dispute.payment_intent);
+        void notify("payment.dispute", {
+          ...(trip ? { booking: trip } : { entityType: "system" as const, entityId: dispute.id }),
+          vars: {
+            amount: usd(centsToAmount(dispute.amount)),
+            reason: dispute.reason ? `Reason: ${String(dispute.reason).replace(/_/g, " ")}.` : "",
+            ...(trip ? {} : { tripNo: "unknown" }),
+          },
+          dedupeKey: `payment.dispute:${dispute.id}`,
+        });
         break;
       }
 

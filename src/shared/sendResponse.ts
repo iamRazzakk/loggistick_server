@@ -11,6 +11,8 @@ type IData<T> = {
         total: number;
     };
     data?: T;
+    /** Plain-sentence warnings for a mutation (left out when there are none). */
+    warnings?: string[];
 };
 
 const sendResponse = <T>(res: Response, data: IData<T>) => {
@@ -19,6 +21,7 @@ const sendResponse = <T>(res: Response, data: IData<T>) => {
         message: data.message,
         pagination: data.pagination,
         data: data.data,
+        ...(data.warnings?.length ? { warnings: data.warnings } : {}),
     };
     res.status(data.statusCode).json(resData);
 };

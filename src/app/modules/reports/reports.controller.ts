@@ -15,7 +15,7 @@ const createReport = catchAsync(async (req: Request, res: Response) => {
 });
 
 const getAllReports = catchAsync(async (req: Request, res: Response) => {
-  const result = await ReportsServices.getAllReportsFromDB(req.query);
+  const result = await ReportsServices.getAllReportsFromDB(req.query, req.user);
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,
@@ -37,7 +37,7 @@ const getMyReports = catchAsync(async (req: Request, res: Response) => {
 });
 
 const getReportById = catchAsync(async (req: Request, res: Response) => {
-  const result = await ReportsServices.getReportByIdFromDB(req.params.id);
+  const result = await ReportsServices.getReportByIdFromDB(req.params.id, req.user);
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,
@@ -50,6 +50,7 @@ const updateReport = catchAsync(async (req: Request, res: Response) => {
   const result = await ReportsServices.updateReportInDB(
     req.params.id,
     req.body,
+    req.user,
   );
   sendResponse(res, {
     statusCode: StatusCodes.OK,
@@ -60,7 +61,7 @@ const updateReport = catchAsync(async (req: Request, res: Response) => {
 });
 
 const deleteReport = catchAsync(async (req: Request, res: Response) => {
-  const result = await ReportsServices.deleteReportFromDB(req.params.id);
+  const result = await ReportsServices.deleteReportFromDB(req.params.id, req.user);
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,
