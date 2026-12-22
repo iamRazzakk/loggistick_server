@@ -2,6 +2,7 @@ import { format } from "date-fns";
 import { USER_ROLES } from "../../../enums/user";
 import { ExportCell, ExportColumn } from "../../../shared/tabularExport";
 import { displayName, joinList } from "../../../util/formatText";
+import { formatTripNumber } from "../../../util/tripNumber";
 
 type NamedPerson = { firstName?: string; lastName?: string } | null;
 type NamedRecord = { name?: string; type?: string } | null;
@@ -83,11 +84,6 @@ const place = (address?: string, point?: number[]) => {
   return "";
 };
 
-/** Trip number as staff and riders see it: "LOGISS-30D91E". */
-const tripNumber = (id: unknown) => {
-  const raw = String(id ?? "");
-  return raw ? `LOGISS-${raw.slice(-6).toUpperCase()}` : "";
-};
 
 const dayList = (value?: string | string[]) =>
   joinList(Array.isArray(value) ? value : value ? [value] : []);
@@ -112,7 +108,7 @@ const COLUMNS: TripColumn[] = [
     header: "Booking Id",
     key: "bookingId",
     width: 18,
-    pick: (booking) => tripNumber(booking._id),
+    pick: (booking) => formatTripNumber(booking._id),
   },
   {
     header: "Record Id",

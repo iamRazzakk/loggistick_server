@@ -1,6 +1,7 @@
 /** Template variables for a trip (same formats as the trip push texts). */
 import { format, isValid, parseISO } from "date-fns";
 import { User } from "../user";
+import { formatTripNumber } from "../../../util/tripNumber";
 
 export type BookingForNotice = {
   _id: unknown;
@@ -17,11 +18,8 @@ export type BookingForNotice = {
 
 const idOf = (v: unknown) => (v == null ? "" : String((v as { _id?: unknown })?._id ?? v));
 
-/** QA 2026-12-19: the canonical trip number everywhere: "LOGISS-30D91E". */
-export const tripNo = (id: unknown) => {
-  const short = idOf(id).slice(-6).toUpperCase();
-  return short ? `LOGISS-${short}` : "";
-};
+/** QA 2026-12-19: the canonical trip number everywhere: "LOGISS-30D91E" (shared formatter). */
+export const tripNo = formatTripNumber;
 
 export const usDate = (day?: string) => {
   if (!day) return "";
