@@ -10,6 +10,7 @@ import {
 import { TripActivity } from "./tripActivity.model";
 import { Booking } from "../booking";
 import { fundingSourceFilter, getDataScope } from "../../../helpers/dataScope";
+import { formatTripNumber } from "../../../util/tripNumber";
 
 const DROPPED_OFF = new Set(["trip-completed", "completed"]);
 
@@ -95,7 +96,7 @@ const recordTripActivity = async (input: {
 
     return await TripActivity.create({
       bookingId: toObjectId(booking._id),
-      tripNo: idOf(booking._id).slice(-6).toUpperCase(),
+      tripNo: formatTripNumber(booking._id),
       type,
       bookingStatus: booking.bookingStatus,
       riderId,
@@ -170,8 +171,14 @@ const getTripActivitiesFromDB = async (query: Record<string, unknown>, user?: Jw
     typeof query.searchTerm === "string" ? query.searchTerm.trim() : "";
   if (term) {
     const regex = { $regex: escapeRegex(term.slice(0, 100)), $options: "i" };
+    // Rows saved before QA 12/22 hold "9A921B", newer ones "LOGISS-9A921B":
+    // match the trip number on its 6-character part so both are found.
+    const tripPart = term.replace(/^#/, "").replace(/^LOGISS-?/i, "").trim();
+    const tripRegex = tripPart
+      ? { $regex: escapeRegex(tripPart.slice(0, 100)), $options: "i" }
+      : regex;
     filter.$or = [
-      { tripNo: regex },
+      { tripNo: tripRegex },
       { riderName: regex },
       { driverName: regex },
     ];

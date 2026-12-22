@@ -7,6 +7,7 @@
 import { addDays, format } from "date-fns";
 import { Types } from "mongoose";
 import { businessToday } from "../../../util/businessTime";
+import { formatTripNumber } from "../../../util/tripNumber";
 import { logger } from "../../../shared/logger";
 import { Notification } from "../notification";
 import { notify } from "./notify.service";
@@ -171,7 +172,7 @@ export const unresolvedTrips = async (day = businessToday()) => {
     .lean<{ _id: Types.ObjectId; pickupTime?: string; bookingStatus?: string }[]>();
   const due = open.filter((b) => (pickupInstant(day, b.pickupTime) ?? 0) < Date.now());
   if (!due.length) return null;
-  const list = due.slice(0, 10).map((b) => `#${String(b._id).slice(-6).toUpperCase()} (${b.bookingStatus})`).join(", ");
+  const list = due.slice(0, 10).map((b) => `#${formatTripNumber(b._id)} (${b.bookingStatus})`).join(", ");
   return notify("ops.unresolved_trips", {
     entityType: "system",
     vars: { date: format(new Date(`${day}T12:00:00`), "MM/dd/yyyy"), count: due.length, details: list + (due.length > 10 ? "..." : "") },

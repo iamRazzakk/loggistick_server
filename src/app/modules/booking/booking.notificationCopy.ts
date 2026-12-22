@@ -5,6 +5,7 @@
  */
 import { format, isValid, parseISO } from "date-fns";
 import { User } from "../user";
+import { formatTripNumber } from "../../../util/tripNumber";
 
 export type NotificationCopy = { title: string; body: string };
 export type Audience = "rider" | "driver";
@@ -46,11 +47,8 @@ const idOf = (value: unknown) => {
   return String(nested ?? value);
 };
 
-/** QA 2026-12-19: the canonical trip number everywhere: "LOGISS-30D91E". */
-export const tripNumber = (bookingId: unknown) => {
-  const short = idOf(bookingId).slice(-6).toUpperCase();
-  return short ? `LOGISS-${short}` : "";
-};
+/** QA 2026-12-19: the canonical trip number everywhere: "LOGISS-30D91E" (shared formatter). */
+export const tripNumber = formatTripNumber;
 
 /** Trip date as the client wants it everywhere: MM/DD/YYYY. */
 export const shortDate = (serviceDate?: string) => {
