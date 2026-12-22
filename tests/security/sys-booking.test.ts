@@ -726,9 +726,11 @@ describe("POST /booking — notifications", () => {
     await BookingServices.createBookingIntoDB(dispatcher as any, body({ userId: OTHER_RIDER }));
     await settle();
     expect(staffEvents()).toEqual([]);
-    expect(notified()).toEqual(["trip.requested"]);
-    expect(notifyCall("trip.requested")).toMatchObject({ actorId: dispatcher.id });
+    // QA 12/22 E: staff see the request; the rider is told it is confirmed.
+    expect(notified()).toEqual(["trip.requested", "trip.approved"]);
+    expect(notifyCall("trip.requested")).toMatchObject({ actorId: dispatcher.id, only: ["dispatch", "admin"] });
     expect(notifyCall("trip.requested").channels).toBeUndefined();
+    expect(notifyCall("trip.approved")).toMatchObject({ actorId: dispatcher.id, only: ["rider"], channels: ["email", "push"] });
     expect(helper.sendNotifications).not.toHaveBeenCalled();
   });
 

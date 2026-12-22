@@ -171,14 +171,16 @@ describe("booking created: one app / dashboard notice per person", () => {
     expect(callOf("trip.pending_review")).toMatchObject({ excludeUserIds: [], causedBy: RIDER });
   });
 
-  it("round trip booked by staff: the round-trip notice is the one, the request adds only email", async () => {
+  it("round trip booked by staff: the round-trip notice is the one, the rider's 'confirmed' adds only email", async () => {
     await noticeTripsCreated({
       trips: [trip({ driverId: undefined, legRole: "outbound", reservationId: "R1" })],
       actor: staff,
       roundTrip: true,
     });
     await settle();
-    expect(callOf("trip.requested").channels).toEqual(["email"]);
+    // QA 12/22 E: already confirmed, so no "we'll let you know" request email.
+    expect(callOf("trip.requested")).toBeUndefined();
+    expect(callOf("trip.approved")).toMatchObject({ only: ["rider"], channels: ["email"] });
     expect(callOf("trip.round_trip_confirmed").channels).toBeUndefined();
     expect(callOf("trip.round_trip_confirmed").actorId).toBe(STAFF);
   });
@@ -186,7 +188,7 @@ describe("booking created: one app / dashboard notice per person", () => {
   it("booked with a driver: the driver alert comes from notify() with the assignment key", async () => {
     await noticeTripsCreated({ trips: [trip({ assignSeq: 1 })], actor: staff });
     await settle();
-    expect(events()).toEqual(["trip.requested", "trip.driver_assigned"]);
+    expect(events()).toEqual(["trip.requested", "trip.approved", "trip.driver_assigned"]);
     expect(callOf("trip.driver_assigned").dedupeKey).toBe(driverAssignedKey(trip({ assignSeq: 1 })));
   });
 });

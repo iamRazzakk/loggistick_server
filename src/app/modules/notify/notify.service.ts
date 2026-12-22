@@ -298,6 +298,9 @@ export const notify = async (key: string, ctx: NotifyContext = {}): Promise<Noti
           countyId,
           vars: { ...vars, riderName: name, details: bd },
           dedupeKey: `rider.unreachable:${baseKey}`,
+          // QA 12/22: same actor as the trip notice, so the person who did the
+          // action gets no second live toast ("Call the rider"); the bell row stays.
+          causedBy: ctx.actorId ?? ctx.causedBy,
         });
       }
     }

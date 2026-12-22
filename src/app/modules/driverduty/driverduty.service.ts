@@ -347,6 +347,12 @@ const getDutyLogsFromDB = async (query: Record<string, unknown>) => {
 
 const getAllActiveDriversFromDB = async (query: Record<string, unknown>) => {
   const { isOnDuty: _isOnDuty, ...restQuery } = query;
+  // QA 12/22 D: a duty toggle is saved in the cache and on the driver at once
+  // (User.isOnDuty, which the Drivers page shows), but reaches DriverDuty only
+  // when the delayed flush job runs. Write pending toggles first, as the duty
+  // log endpoints do, so Operations counts the same drivers. A cache outage
+  // still returns the saved rows.
+  await syncDirtyDutyToDB().catch(() => undefined);
   const qb = new QueryBuilder(
     DriverDuty.find({ isOnDuty: true }),
     withSafePaging(restQuery),

@@ -107,7 +107,8 @@ describe("created", () => {
 
   it("staff with a driver: driver assigned too (rider hears about it), actor excluded", async () => {
     await noticeTripsCreated({ trips: [trip()], actor: staff });
-    expect(events()).toEqual(["trip.requested", "trip.driver_assigned"]);
+    // QA 12/22 E: booked already confirmed, so the rider gets "confirmed".
+    expect(events()).toEqual(["trip.requested", "trip.approved", "trip.driver_assigned"]);
     expect(callOf("trip.requested").actorId).toBe(STAFF);
     expect(callOf("trip.driver_assigned")).toMatchObject({ actorId: STAFF, dedupeKey: `trip.driver_assigned:${TRIP}:${DRIVER}:0` });
   });
@@ -126,10 +127,10 @@ describe("created", () => {
       trips: [trip({ serviceDate: `${parts.year}-${parts.month}-${parts.day}`, pickupTime: `${parts.hour}:${parts.minute}`, driverId: undefined })],
       actor: staff,
     });
-    expect(events()).toEqual(["trip.requested", "trip.same_day_requested"]);
+    expect(events()).toEqual(["trip.requested", "trip.approved", "trip.same_day_requested"]);
     notifyMock.notify.mockClear();
     await noticeTripsCreated({ trips: [trip({ driverId: undefined })], actor: staff });
-    expect(events()).toEqual(["trip.requested"]);
+    expect(events()).toEqual(["trip.requested", "trip.approved"]);
   });
 
   it("round trip: one confirmation per reservation, Will Call details", async () => {

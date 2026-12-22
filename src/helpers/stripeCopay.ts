@@ -172,8 +172,8 @@ const upsertPaymentRow = async (
 /**
  * One plain sentence to every admin (dashboard socket + bell list) when a
  * passenger payment goes through or fails, e.g.
- *   "Payment of $12.50 received from Jane Doe for trip #ABC123 (driver: John Smith)."
- *   "Payment of $12.50 from Jane Doe for trip #ABC123 failed: the card was declined."
+ *   "Payment of $12.50 received from Jane Doe for trip #LOGISS-ABC123 (driver: John Smith)."
+ *   "Payment of $12.50 from Jane Doe for trip #LOGISS-ABC123 failed: the card was declined."
  * Never throws.
  */
 export const notifyAdminsAboutPayment = async (params: {
