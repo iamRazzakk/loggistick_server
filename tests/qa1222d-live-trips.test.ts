@@ -26,6 +26,7 @@ jest.mock("../src/helpers/dataScope", () => ({
 
 import {
   LIVE_TRIP_STATUSES,
+  LIVE_TRIPS_POPULATE,
   buildLiveTripsFilter,
   getLiveTripsFromDB,
 } from "../src/app/modules/booking/booking.live";
@@ -127,5 +128,14 @@ describe("route", () => {
     expect(live).toBeGreaterThan(-1);
     expect(live).toBeLessThan(src.indexOf('.route("/:id")'));
     expect(src.slice(live, live + 250)).toContain('checkDispatcherRoute("/live")');
+  });
+});
+
+describe("QA round 6 #13: rider email on Live Trips", () => {
+  it("populates the rider's (and driver's) email", () => {
+    const select = (path: string) =>
+      String(LIVE_TRIPS_POPULATE.find((p) => p.path === path)?.select ?? "").split(/\s+/);
+    expect(select("userId")).toEqual(expect.arrayContaining(["email", "contact"]));
+    expect(select("driverId")).toContain("email");
   });
 });
