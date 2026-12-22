@@ -55,7 +55,8 @@ const findByIdAndUpdate = jest.fn();
 const bookingCreate = jest.fn(async (doc: any) => ({
   _id: BOOKING,
   ...doc,
-  toObject: () => doc,
+  // Like a saved document: the stored fields with their _id.
+  toObject: () => ({ _id: BOOKING, ...doc }),
 }));
 const countDocuments = jest.fn(async (_f?: any) => 7);
 const ratingAggregate = jest.fn(async (_p?: any) => [{ _id: null, avg: 4.5 }]);
@@ -695,54 +696,44 @@ describe("POST /booking — notifications", () => {
     }) as any;
   const staffEvents = () => helper.notifyStaff.mock.calls.map((c: any[]) => c[0].event);
 
-  it("a rider's booking notifies dispatch once, linked to the booking, rider excluded", async () => {
+  // QA-14 one pipeline (HLD 2026-12-22 §3B): the booking is announced by
+  // Notification Management only (rider, dispatch, driver), one notice each.
+  const notifyMock = () => jest.requireMock("../../src/app/modules/notify").notify as jest.Mock;
+  const settle = async () => {
+    for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+  };
+  const notified = () => notifyMock().mock.calls.map((c: any[]) => c[0]);
+  const notifyCall = (key: string) => notifyMock().mock.calls.find((c: any[]) => c[0] === key)?.[1];
+
+  it("a rider's booking: request + waiting for approval from Notification Management, no older notices", async () => {
     await BookingServices.createBookingIntoDB(rider as any, body());
-    expect(staffEvents()).toEqual(["booking.created"]);
-    expect(helper.notifyStaff.mock.calls[0][0]).toMatchObject({
-      event: "booking.created",
-      entityType: "booking",
-      entityId: BOOKING,
-      excludeUserIds: [RIDER],
-      data: expect.objectContaining({ bookingIds: [BOOKING], count: 1, pending: true }),
-    });
-    expect(helper.notifyStaff.mock.calls[0][0].description).toMatch(/waiting for approval/i);
+    await settle();
+    expect(staffEvents()).toEqual([]);
+    expect(helper.sendNotifications.mock.calls.filter((c: any[]) => c[0].event === "booking.confirmed")).toHaveLength(0);
+    expect(notified()).toEqual(["trip.requested", "trip.pending_review"]);
+    // One app / dashboard notice: "waiting for approval"; the request adds only its email.
+    expect(notifyCall("trip.requested")).toMatchObject({ channels: ["email"], excludeUserIds: [], causedBy: RIDER });
+    expect(notifyCall("trip.pending_review").channels).toBeUndefined();
+    expect(String(notifyCall("trip.pending_review").booking._id)).toBe(BOOKING);
   });
 
-  it("the rider gets a 'request received' notice with a dedupe key", async () => {
-    await BookingServices.createBookingIntoDB(rider as any, body());
-    const toRider = helper.sendNotifications.mock.calls
-      .map((c: any[]) => c[0])
-      .filter((n: any) => n.event === "booking.confirmed");
-    expect(toRider).toHaveLength(1);
-    expect(toRider[0]).toMatchObject({
-      receiver: expect.anything(),
-      recipientRole: "USER",
-      text: "Booking request received",
-      referenceId: BOOKING,
-      screen: "booking",
-      dedupeKey: `booking.confirmed:${BOOKING}:received`,
-    });
-    expect(String(toRider[0].receiver)).toBe(RIDER);
-  });
-
-  it("a dispatcher's booking for a rider: dispatch told (creator excluded), rider told 'confirmed'", async () => {
+  it("a dispatcher's booking for a rider: one request notice, the dispatcher is who did it (excluded)", async () => {
     const dispatcher = { id: "64b7f0c2a1b2c3d4e5f6a002", role: "DISPATCHER" };
     await BookingServices.createBookingIntoDB(dispatcher as any, body({ userId: OTHER_RIDER }));
-    expect(helper.notifyStaff.mock.calls[0][0].excludeUserIds).toEqual([dispatcher.id]);
-    expect(helper.notifyStaff.mock.calls[0][0].data.pending).toBe(false);
-    const toRider = helper.sendNotifications.mock.calls
-      .map((c: any[]) => c[0])
-      .find((n: any) => n.event === "booking.confirmed");
-    expect(toRider).toMatchObject({ text: "Booking confirmed" });
-    expect(String(toRider.receiver)).toBe(OTHER_RIDER);
+    await settle();
+    expect(staffEvents()).toEqual([]);
+    expect(notified()).toEqual(["trip.requested"]);
+    expect(notifyCall("trip.requested")).toMatchObject({ actorId: dispatcher.id });
+    expect(notifyCall("trip.requested").channels).toBeUndefined();
+    expect(helper.sendNotifications).not.toHaveBeenCalled();
   });
 
   it("a round trip without a return time also raises a will-call notice", async () => {
     await BookingServices.createBookingIntoDB(rider as any, body({ tripType: "round-trip" }));
-    expect(staffEvents()).toEqual(["booking.created", "booking.will_call"]);
+    expect(staffEvents()).toEqual(["booking.will_call"]);
     // The will-call notice opens the return leg itself.
     const returnLeg = bookingCreate.mock.calls.map((c: any[]) => c[0]).find((d: any) => d.legRole === "return");
-    expect(helper.notifyStaff.mock.calls[1][0]).toMatchObject({
+    expect(helper.notifyStaff.mock.calls[0][0]).toMatchObject({
       entityType: "booking",
       entityId: String(returnLeg._id),
     });
@@ -753,7 +744,7 @@ describe("POST /booking — notifications", () => {
       rider as any,
       body({ tripType: "round-trip", returnTime: "16:00" }),
     );
-    expect(staffEvents()).toEqual(["booking.created"]);
+    expect(staffEvents()).toEqual([]);
   });
 
   it("a failing dispatch notice never fails the booking", async () => {
@@ -873,14 +864,17 @@ describe("PATCH /booking/:id — who is told", () => {
   const update = (payload: any, user: any) =>
     BookingServices.updateBookingInDB(BOOKING, payload, user);
 
-  it("a rider cancelling tells dispatch (booking.cancelled, linked)", async () => {
+  it("a rider cancelling tells dispatch once, through Notification Management", async () => {
     bookingDoc = makeDoc({ bookingStatus: "confirmed" });
     await update({ bookingStatus: "cancelled" }, rider);
-    const cancelled = helper.notifyStaff.mock.calls
-      .map((c: any[]) => c[0])
-      .filter((n: any) => n.event === "booking.cancelled");
+    for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+    const notifyMock = jest.requireMock("../../src/app/modules/notify").notify as jest.Mock;
+    const cancelled = notifyMock.mock.calls.filter((c: any[]) => c[0] === "trip.cancelled_by_rider");
     expect(cancelled).toHaveLength(1);
-    expect(cancelled[0]).toMatchObject({ entityType: "booking", entityId: BOOKING });
+    expect(String(cancelled[0][1].booking._id)).toBe(BOOKING);
+    // Not also the older staff notice.
+    const legacy = helper.notifyStaff.mock.calls.filter((c: any[]) => c[0].event === "booking.cancelled");
+    expect(legacy).toHaveLength(0);
   });
 
   // QA-08: the push goes out from emitBookingStatus (one place, every

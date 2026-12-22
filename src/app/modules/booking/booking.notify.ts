@@ -3,14 +3,19 @@
  * change is saved; each one runs in the background and never throws, so a
  * failed notice can't fail (or slow down) the request.
  *
- * The old notices (emitBookingStatus, notifyStaff, notifyDriverRemoved) stay
- * as they are: the catalog lists their channels as `legacy` and notify()
- * skips those, so nobody gets the same notice twice.
+ * One pipeline (HLD 2026-12-22 §3B): notify() is the only place that writes
+ * bell rows, pushes, emails and texts for the trip events the catalog covers.
+ * The older calls (emitBookingStatus, notifyDriverRemoved) still send the live
+ * `booking:status` event so screens reload; `coveredByNotify()` tells them
+ * which people notify() already told, so nobody gets the same notice twice.
+ * A change the catalog doesn't cover (e.g. picked up, trip completed, a note
+ * edited) keeps the older notice, so nothing goes silent.
  */
 import { JwtPayload } from "jsonwebtoken";
 import { USER_ROLES } from "../../../enums/user";
 import { errorLogger } from "../../../shared/logger";
 import {
+  NOTIFY_EVENTS,
   describeTripChanges,
   getNotifySettings,
   notify,
@@ -22,6 +27,7 @@ import {
 import { User } from "../user";
 import { Booking } from "./booking.model";
 import { awaitingApproval } from "./booking.audit";
+import type { TripAudience } from "./booking.events";
 
 /** A saved trip: Mongoose document or lean object. */
 export type TripForNotice = {
@@ -47,6 +53,8 @@ export type TripForNotice = {
   willCallStatus?: string;
   ruleOverrides?: unknown[];
   pickupLocation?: unknown;
+  /** Bumped on every assign / unassign / reassign (be-booking). */
+  assignSeq?: number;
 };
 
 type Actor = JwtPayload;
@@ -82,9 +90,19 @@ const later = (what: string, work: () => Promise<unknown>) => {
  */
 const actorCtx = (actor: Actor | undefined, trip: { userId?: unknown }) => {
   const actorId = actor?.id != null ? String(actor.id) : undefined;
-  if (!actorId || actorId === idOf(trip.userId)) return { excludeUserIds: [] as unknown[] };
+  if (!actorId) return { excludeUserIds: [] as unknown[] };
+  // The rider is told, but is still who did it (actorId on live events).
+  if (actorId === idOf(trip.userId)) return { excludeUserIds: [] as unknown[], causedBy: actorId };
   return { actorId };
 };
+
+/**
+ * One alert per assignment: the key carries the assignment number, so the
+ * same assignment fired twice is dropped (unique dedupeKey) while a real
+ * reassignment, even back to the same driver, is a new alert.
+ */
+export const driverAssignedKey = (trip: { _id?: unknown; driverId?: unknown; assignSeq?: number }) =>
+  `trip.driver_assigned:${idOf(trip._id)}:${idOf(trip.driverId)}:${trip.assignSeq ?? 0}`;
 
 const actorName = async (id: unknown) => {
   const u = (await User.findById(idOf(id)).select("firstName lastName").lean()) as
@@ -118,7 +136,7 @@ export const noticeDriverAssigned = (trip: unknown, actor: Actor | undefined) =>
     await notify("trip.driver_assigned", {
       booking: b,
       ...(actor?.id != null ? { actorId: actor.id } : {}),
-      dedupeKey: `trip.driver_assigned:${id}:${driverId}`,
+      dedupeKey: driverAssignedKey(b),
     });
     const at = pickupInstant(b.serviceDate, b.pickupTime);
     if (at == null || !b.serviceDate) return;
@@ -135,10 +153,13 @@ export const noticeDriverAssigned = (trip: unknown, actor: Actor | undefined) =>
       return t != null && Math.abs(t - at) < CONFLICT_MINUTES * 60_000;
     });
     if (!clash) return;
-    // The dispatcher who assigned it is told too: it's a warning for them.
+    // The dispatcher who assigned it is told too (bell row): it's a warning
+    // for them. Their own live toast is skipped (actorId): the assign screen
+    // already warns about the overlap in its one toast.
     await notify("trip.schedule_conflict", {
       booking: b,
       excludeUserIds: [],
+      ...(actor?.id != null ? { causedBy: actor.id } : {}),
       vars: { details: `other trip at ${clash.pickupTime ?? ""}` },
       dedupeKey: `trip.schedule_conflict:${id}:${driverId}`,
     });
@@ -162,16 +183,29 @@ export const noticeTripsCreated = (params: {
     if (!first) return;
     const id = idOf(first._id);
     const who = actorCtx(params.actor, first);
+    // One booking = one app / dashboard notice per person (HLD §3B). The
+    // main one: waiting for approval > recurring series > round trip >
+    // request. The others add only their email.
+    const pending = first.isApproved === "pending";
+    const main = pending
+      ? "trip.pending_review"
+      : params.recurring
+        ? "trip.series_confirmed"
+        : params.roundTrip
+          ? "trip.round_trip_confirmed"
+          : "trip.requested";
+    const channelsFor = (key: string) => (key === main ? {} : { channels: ["email" as const] });
 
     if (params.recurring) {
       await notify("trip.series_confirmed", {
         booking: first,
         ...who,
+        ...channelsFor("trip.series_confirmed"),
         vars: { count: trips.length },
         dedupeKey: `trip.series_confirmed:${first.recurringBatchId ?? id}`,
       });
     } else {
-      await notify("trip.requested", { booking: first, ...who });
+      await notify("trip.requested", { booking: first, ...who, ...channelsFor("trip.requested") });
       if (params.roundTrip) {
         const ret = trips.find((t) => t.legRole === "return");
         const details = ret
@@ -182,12 +216,13 @@ export const noticeTripsCreated = (params: {
         await notify("trip.round_trip_confirmed", {
           booking: first,
           ...who,
+          ...channelsFor("trip.round_trip_confirmed"),
           vars: { details },
           dedupeKey: `trip.round_trip_confirmed:${first.reservationId ?? id}`,
         });
       }
     }
-    if (first.isApproved === "pending") {
+    if (pending) {
       await notify("trip.pending_review", { booking: first, ...who });
     }
     const hours = (await getNotifySettings()).timing?.sameDayHours ?? 0;
@@ -279,21 +314,101 @@ export const isRejection = (
   before?.isApproved !== "rejected" &&
   awaitingApproval(before);
 
-export const noticeTripUpdated = (params: {
+type TripUpdateInput = {
   before: unknown;
   after: unknown;
   actor: Actor;
   payload?: Record<string, unknown>;
   isDriverArrival?: boolean;
   isNoShow?: boolean;
+};
+
+/**
+ * What a saved edit / status step means for notices. Pure: the same answer
+ * drives noticeTripUpdated (what notify() sends) and coveredByNotify (who the
+ * older live-event path must not tell again).
+ */
+const planTripUpdate = (params: TripUpdateInput) => {
+  const before = plain(params.before) ?? ({} as TripForNotice);
+  const after = plain(params.after) ?? ({} as TripForNotice);
+  const statusNow = (s: string) => after.bookingStatus === s && before.bookingStatus !== s;
+  // Decline = { isApproved: "rejected", bookingStatus: "cancelled" } on a
+  // trip still waiting for approval: a rejection (N-18) only. A cancel sends
+  // just bookingStatus "cancelled": a cancellation (N-23/N-24), never both.
+  const rejection = isRejection(before, after);
+  const approvalChanged = after.isApproved !== before.isApproved;
+  const cancelled = statusNow("cancelled") && !rejection;
+  const willCallActivated = after.willCallStatus === "activated" && before.willCallStatus !== "activated";
+  const prevDriver = idOf(before.driverId);
+  const newDriver = idOf(after.driverId);
+  return {
+    before,
+    after,
+    rejection,
+    // N-17 / N-18
+    approved: approvalChanged && after.isApproved === "approved",
+    rejected: approvalChanged && rejection,
+    // QA 2026-12-19: a closed trip's urgent alerts need no action any more.
+    closedNow: ["cancelled", "completed", "trip-completed", "no-show"].find(statusNow),
+    // N-23 / N-24 / N-63: the rider who cancels gets the confirmation.
+    cancelledBy: cancelled ? (params.actor?.role === USER_ROLES.USER ? "rider" : "staff") : null,
+    noShow: Boolean(params.isNoShow) && statusNow("no-show"),
+    enRoute: statusNow("in-progress"),
+    arrived: Boolean(params.isDriverArrival),
+    completed: statusNow("completed"),
+    // N-59, else N-21 / N-22 / N-25 / N-62 with what changed.
+    willCallActivated,
+    changes: willCallActivated ? "" : describeTripChanges(before, after),
+    prevDriver,
+    newDriver,
+    driverRemoved: Boolean(prevDriver) && prevDriver !== newDriver,
+    driverAssigned: Boolean(newDriver) && newDriver !== prevDriver,
+  };
+};
+
+/**
+ * The rider / current driver that notify() tells about this change (bell row
+ * + push and more, from the catalog). The older emitBookingStatus call sends
+ * them only the live event then, so one change = one notice per person.
+ * Follow-up notices (rating request, GPS flag, schedule conflict) don't count:
+ * they don't replace the status notice.
+ */
+export const coveredByNotify = (params: TripUpdateInput): TripAudience[] => {
+  const p = planTripUpdate(params);
+  const keys = [
+    p.approved && "trip.approved",
+    p.rejected && "trip.rejected",
+    p.cancelledBy === "rider" && "trip.cancelled_by_rider",
+    p.cancelledBy === "staff" && "trip.cancelled_by_staff",
+    p.noShow && "trip.no_show",
+    p.enRoute && "trip.driver_en_route",
+    p.arrived && "trip.driver_arrived",
+    p.willCallActivated && "trip.will_call_activated",
+    p.changes && "trip.changed",
+    p.driverAssigned && "trip.driver_assigned",
+  ].filter((k): k is string => Boolean(k));
+  const covered = new Set<TripAudience>();
+  for (const key of keys) {
+    const channels = NOTIFY_EVENTS[key]?.channels ?? {};
+    if (channels.rider?.length) covered.add("rider");
+    if (channels.driver?.length) covered.add("driver");
+  }
+  // Unassigned (no new driver): the rider hears "driver change" from notify.
+  if (p.driverRemoved && !p.driverAssigned && NOTIFY_EVENTS["trip.driver_removed"]?.channels.rider?.length) {
+    covered.add("rider");
+  }
+  return [...covered];
+};
+
+export const noticeTripUpdated = (params: TripUpdateInput & {
   gpsFlags?: string[];
   overridden?: boolean;
   overrideReason?: string;
 }) =>
   later("trip updated", async () => {
-    const before = plain(params.before) ?? ({} as TripForNotice);
-    const after = plain(params.after);
-    if (!after?._id) return;
+    if (!plain(params.after)?._id) return;
+    const p = planTripUpdate(params);
+    const { before, after } = p;
     const id = idOf(after._id);
     const actor = params.actor;
     const actorId = actor?.id;
@@ -303,51 +418,39 @@ export const noticeTripUpdated = (params: {
       [payload.reason, payload.rejectionReason, payload.cancellationReason]
         .map(text)
         .find(Boolean) ?? "";
+    // The rider closing their own trip (cancel, "Pay now") is told, as who did it.
+    const riderSelf = actorId != null ? { excludeUserIds: [] as unknown[], causedBy: actorId } : { excludeUserIds: [] as unknown[] };
 
-    // Decline = { isApproved: "rejected", bookingStatus: "cancelled" } on a
-    // trip still waiting for approval: a rejection (N-18) only. A cancel sends
-    // just bookingStatus "cancelled": a cancellation (N-23/N-24), never both.
-    const rejection = isRejection(before, after);
-
-    // N-17 / N-18
-    if (after.isApproved !== before.isApproved) {
-      if (after.isApproved === "approved") {
-        await notify("trip.approved", { booking: after, actorId });
-      } else if (rejection) {
-        await notify("trip.rejected", { booking: after, actorId, vars: { reason } });
-      }
+    if (p.approved) {
+      await notify("trip.approved", { booking: after, actorId });
+    } else if (p.rejected) {
+      await notify("trip.rejected", { booking: after, actorId, vars: { reason } });
     }
 
-    const statusNow = (s: string) => after.bookingStatus === s && before.bookingStatus !== s;
-    // QA 2026-12-19: a closed trip's urgent alerts need no action any more.
-    const closedNow = ["cancelled", "completed", "trip-completed", "no-show"].find(statusNow);
-    if (closedNow || (rejection && after.isApproved !== before.isApproved)) {
+    if (p.closedNow || p.rejected) {
       // Never blocks the notices below.
       await resolveTripAlerts(
         id,
-        rejection ? "Trip declined" : `Trip ${String(closedNow).replace("trip-", "")}`,
+        p.rejected ? "Trip declined" : `Trip ${String(p.closedNow).replace("trip-", "")}`,
       ).catch((e: Error) => errorLogger.error(`resolveTripAlerts failed: ${e?.message}`));
     }
-    // N-23 / N-24 / N-63: the rider who cancels gets the confirmation.
-    if (statusNow("cancelled") && !rejection) {
-      if (actor?.role === USER_ROLES.USER) {
-        await notify("trip.cancelled_by_rider", { booking: after, excludeUserIds: [] });
-      } else {
-        await notify("trip.cancelled_by_staff", { booking: after, actorId, vars: { reason } });
-      }
+    if (p.cancelledBy === "rider") {
+      await notify("trip.cancelled_by_rider", { booking: after, ...riderSelf });
+    } else if (p.cancelledBy === "staff") {
+      await notify("trip.cancelled_by_staff", { booking: after, actorId, vars: { reason } });
     }
-    if (params.isNoShow && statusNow("no-show")) {
+    if (p.noShow) {
       await notify("trip.no_show", { booking: after, actorId, vars: { reason: after.noShowReason ?? "" } });
     }
-    if (statusNow("in-progress")) {
+    if (p.enRoute) {
       await notify("trip.driver_en_route", { booking: after, actorId });
     }
-    if (params.isDriverArrival) {
+    if (p.arrived) {
       await notify("trip.driver_arrived", { booking: after, actorId });
     }
     // N-91: to the rider, even when the rider closed it ("Pay now").
-    if (statusNow("completed")) {
-      await notify("trip.rating_request", { booking: after, excludeUserIds: [] });
+    if (p.completed) {
+      await notify("trip.rating_request", { booking: after, ...riderSelf });
     }
     // N-57: outbound leg done, its Will Call return still waits for the rider.
     if (
@@ -362,33 +465,29 @@ export const noticeTripUpdated = (params: {
       }
     }
 
-    // N-59, else N-21 / N-22 / N-25 / N-62 with what changed.
-    const activated = after.willCallStatus === "activated" && before.willCallStatus !== "activated";
-    if (activated) {
+    if (p.willCallActivated) {
       await notify("trip.will_call_activated", { booking: after, actorId });
-    } else {
-      const changes = describeTripChanges(before, after);
-      if (changes) {
-        await notify("trip.changed", {
-          booking: after,
-          actorId,
-          vars: { changes },
-          dedupeKey: `trip.changed:${id}:${Date.now()}`,
-        });
-      }
+    } else if (p.changes) {
+      await notify("trip.changed", {
+        booking: after,
+        actorId,
+        vars: { changes: p.changes },
+        dedupeKey: `trip.changed:${id}:${Date.now()}`,
+      });
     }
 
     // N-34 / N-35 (named after the removed driver); N-30 / N-60 for the new one.
-    const prevDriver = idOf(before.driverId);
-    const newDriver = idOf(after.driverId);
-    if (prevDriver && prevDriver !== newDriver) {
+    // A reassignment tells the rider and staff once ("driver assigned"); the
+    // removed driver still hears that they are off the trip.
+    if (p.driverRemoved) {
       await notify("trip.driver_removed", {
         booking: { ...after, driverId: before.driverId },
         actorId,
-        dedupeKey: `trip.driver_removed:${id}:${prevDriver}:${Date.now()}`,
+        ...(p.driverAssigned ? { only: ["driver" as const] } : {}),
+        dedupeKey: `trip.driver_removed:${id}:${p.prevDriver}:${after.assignSeq ?? Date.now()}`,
       });
     }
-    if (newDriver && newDriver !== prevDriver) {
+    if (p.driverAssigned) {
       await noticeDriverAssigned(after, actor);
     }
 
@@ -409,7 +508,7 @@ export const noticeTripUpdated = (params: {
       (["serviceDate", "pickupTime", "bookingStatus"] as const).some(
         (k) => (before[k] ?? "") !== (after[k] ?? ""),
       ) ||
-      prevDriver !== newDriver
+      p.prevDriver !== p.newDriver
     ) {
       await scheduleTripTimers(after as never);
     }

@@ -89,6 +89,18 @@ type Copy = { title: string; body: string };
  */
 export type BookingStatusCopy = Copy | { rider: Copy; driver: Copy | null };
 
+/** Rider / driver of the trip whose bell row + push come from notify(). */
+export type TripAudience = "rider" | "driver";
+
+export type BookingStatusOptions = {
+  /**
+   * QA-14 one pipeline: these people already get this change from notify()
+   * (Notification Management catalog), so here they get only the live
+   * `booking:status` event (their screens reload), no list entry and no push.
+   */
+  coveredByNotify?: readonly TripAudience[];
+};
+
 /** Notification sender/receiver are ObjectIds; anything else is skipped. */
 const toObjectId = (id: unknown) => {
   const value = id == null ? "" : String(id);
@@ -101,7 +113,8 @@ const toObjectId = (id: unknown) => {
  * the app was closed), and a push (FCM) to their devices so it also arrives
  * when the app is in the background, locked or closed (QA-08). The person who
  * made the change gets the socket event (to refresh their screen) but no list
- * entry and no push.
+ * entry and no push. Audiences in `coveredByNotify` get the socket event only:
+ * notify() sends their notice (one notice per change, QA-14).
  *
  * Never throws: the trip is already saved, a failed notice is only logged.
  */
@@ -109,7 +122,9 @@ export const emitBookingStatus = async (
   booking: BookingLike,
   copy: BookingStatusCopy = bookingStatusCopy(booking.bookingStatus),
   actorId?: string,
+  options: BookingStatusOptions = {},
 ) => {
+  const covered = new Set(options.coveredByNotify ?? []);
   const base = {
     bookingId: String(booking._id),
     bookingStatus: booking.bookingStatus ?? "",
@@ -171,7 +186,7 @@ export const emitBookingStatus = async (
     }
   };
   await Promise.all([
-    save(riderId, forRider, driverId),
-    forDriver ? save(driverId, forDriver, riderId) : Promise.resolve(),
+    covered.has("rider") ? Promise.resolve() : save(riderId, forRider, driverId),
+    forDriver && !covered.has("driver") ? save(driverId, forDriver, riderId) : Promise.resolve(),
   ]);
 };

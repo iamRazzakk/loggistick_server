@@ -5,16 +5,15 @@ import {
   NotificationEntityType,
   NotificationEvent,
 } from "../app/modules/notification";
-import { DispatcherFrontendRoute, hasPermission } from "../util/permissionRouteList";
-import { User, holdsRoleFilter } from "../app/modules/user";
-import { getDispatcherAllowedSet } from "./dispatcherRouteCache";
+import { DispatcherFrontendRoute } from "../util/permissionRouteList";
+import { User } from "../app/modules/user";
 import {
   pushNotificationQueue,
   SEND_PUSH_NOTIFICATION_JOB,
 } from "../queue/pushNotification.queue";
 import { logger } from "../shared/logger";
 import { userRoom } from "./socketRooms";
-import { getDataScope, isFundingSourceInScope } from "./dataScope";
+import { staffRecipients } from "./staffRecipients";
 import { Booking } from "../app/modules/booking";
 
 /**
@@ -78,14 +77,10 @@ const isDuplicate = (error: unknown) =>
   (error as { code?: number })?.code === 11000;
 
 /**
- * Store a notification once. With a dedupeKey a second call for the same
- * receiver (retry, double submit) returns null instead of a duplicate row.
  * A trip notice (screen "booking" + referenceId) also gets entityType /
  * entityId / link, so every client can open the record.
  */
-export const createNotificationOnce = async (
-  data: Record<string, any>,
-): Promise<(INotification & { _id: unknown }) | null> => {
+const prepareNotification = (data: Record<string, any>) => {
   const doc = { ...data };
   if (!doc.entityType && doc.screen === "booking" && doc.referenceId) {
     doc.entityType = "booking";
@@ -94,12 +89,113 @@ export const createNotificationOnce = async (
   if (!doc.link && doc.entityType && doc.entityId) {
     doc.link = appLink(doc.entityType, String(doc.entityId));
   }
+  return doc;
+};
+
+/**
+ * Store a notification once. With a dedupeKey a second call for the same
+ * receiver (retry, double submit) returns null instead of a duplicate row.
+ */
+export const createNotificationOnce = async (
+  data: Record<string, any>,
+): Promise<(INotification & { _id: unknown }) | null> => {
+  const doc = prepareNotification(data);
   try {
     return (await Notification.create(doc)) as never;
   } catch (error) {
     if (doc.dedupeKey && isDuplicate(error)) return null;
     throw error;
   }
+};
+
+type WriteErrorLike = { code?: number; err?: { code?: number } };
+
+/** Every failed write of a bulk insert was a duplicate key (already stored). */
+const onlyDuplicates = (error: unknown) => {
+  const e = error as { writeErrors?: WriteErrorLike[]; code?: number };
+  const errors: WriteErrorLike[] = Array.isArray(e?.writeErrors)
+    ? e.writeErrors
+    : e?.code === 11000
+      ? [e]
+      : [];
+  return errors.length > 0 && errors.every((w) => (w?.code ?? w?.err?.code) === 11000);
+};
+
+export type StoredNotification = INotification & { _id: unknown; createdAt?: Date };
+
+/**
+ * Store many notifications in one round trip (`insertMany`, unordered). The
+ * unique { receiver, dedupeKey } index drops repeats (a retry, two instances
+ * racing): those count as "already sent". Returns only the rows actually
+ * inserted, so callers send live events for new rows only. Any other write
+ * error is thrown (a queued job retries; repeats are dropped then).
+ */
+export const createNotificationsOnce = async (
+  docs: Record<string, any>[],
+): Promise<StoredNotification[]> => {
+  if (!docs.length) return [];
+  const prepared = docs.map(prepareNotification);
+  try {
+    return (await Notification.insertMany(prepared, { ordered: false })) as never;
+  } catch (error) {
+    if (onlyDuplicates(error)) {
+      return ((error as { insertedDocs?: unknown[] }).insertedDocs ?? []) as never;
+    }
+    throw error;
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Staff fan-out off the request path (HLD 2026-12-22 §3G)
+// ---------------------------------------------------------------------------
+
+/** Jobs on the notify worker's queue (see src/worker/notify.worker.ts). */
+export const STAFF_NOTICE_JOB = "staff-notice";
+export const STAFF_FANOUT_JOB = "staff-fanout";
+
+type StaffJobQueue = (name: string, data: unknown) => Promise<unknown>;
+let staffJobQueue: StaffJobQueue | null = null;
+const ENQUEUE_TIMEOUT_MS = 2_000;
+
+/**
+ * Set by the notify worker once its queue connection is ready. Until then
+ * (tests, scripts, Redis down at start) staff notices are written inline.
+ */
+export const setStaffJobQueue = (queue: StaffJobQueue | null) => {
+  staffJobQueue = queue;
+};
+
+/**
+ * Queue a staff fan-out job. False when there is no queue or Redis does not
+ * answer in time: the caller then does the work inline. A job that still
+ * lands later is harmless: every staff row has a dedupeKey, so the repeat is
+ * dropped and sends nothing.
+ */
+export const enqueueStaffJob = async (name: string, data: unknown): Promise<boolean> => {
+  const queue = staffJobQueue;
+  if (!queue) return false;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      queue(name, data),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("queue timeout")), ENQUEUE_TIMEOUT_MS);
+      }),
+    ]);
+    return true;
+  } catch (error) {
+    logger.warn(`Staff notice job "${name}" not queued, sending inline: ${(error as Error)?.message}`);
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
+/** `actorId` on live staff events: the user who did it, null for system events. */
+export const actorIdOf = (id: unknown): string | null => {
+  if (id == null || id === "") return null;
+  const value = String((id as { _id?: unknown })?._id ?? id).trim();
+  return value || null;
 };
 
 export const sendNotifications = async (data: any): Promise<INotification> => {
@@ -185,6 +281,12 @@ export type StaffNotice = {
   entityType: NotificationEntityType;
   entityId: string;
   sender?: unknown;
+  /**
+   * Who did it (sent as `actorId` on the live event, so their own dashboard
+   * shows no toast; they still get the bell row unless excluded). Defaults to
+   * `sender`; null = a system event.
+   */
+  actorId?: unknown;
   /** Defaults to `${event}:${entityId}` (one notice per event and record). */
   dedupeKey?: string;
   /** Not told: e.g. the dispatcher who made the booking themselves. */
@@ -194,85 +296,79 @@ export type StaffNotice = {
 };
 
 /**
+ * Write a staff notice now: recipients, one insert for all rows, then the
+ * live event to each new row's owner. Throws on a database error (a queued
+ * job retries; repeats are dropped by the dedupe key). Returns rows written.
+ */
+export const deliverStaffNotice = async (notice: StaffNotice) => {
+  const staff = await staffRecipients({
+    route: STAFF_EVENT_ROUTE[notice.event],
+    // Staff limited to some Funding Sources hear only about their trips.
+    fundingSource: () => noticeFundingSource(notice),
+  });
+  const excluded = new Set(
+    (notice.excludeUserIds ?? []).map((id) => String(id ?? "")),
+  );
+  const link = dashboardLink(notice.entityType, notice.entityId);
+  const dedupeKey = notice.dedupeKey ?? `${notice.event}:${notice.entityId}`;
+  const members = staff.filter((member) => !excluded.has(String(member._id)));
+  const rows = await createNotificationsOnce(
+    members.map((member) => ({
+      receiver: member._id,
+      sender: notice.sender ?? member._id,
+      recipientRole: member.role,
+      text: notice.text,
+      description: notice.description,
+      referenceId: notice.entityId,
+      screen: STAFF_SCREEN[notice.entityType] ?? "booking",
+      type: "admin",
+      event: notice.event,
+      entityType: notice.entityType,
+      entityId: notice.entityId,
+      link,
+      dedupeKey,
+    })),
+  );
+  const actorId = actorIdOf(notice.actorId !== undefined ? notice.actorId : notice.sender);
+  for (const row of rows) {
+    emitToUsers(row.receiver, ADMIN_NOTIFICATION_EVENT, {
+      _id: String(row._id),
+      text: notice.text,
+      description: notice.description,
+      event: notice.event,
+      entityType: notice.entityType,
+      entityId: notice.entityId,
+      referenceId: notice.entityId,
+      link,
+      createdAt: row.createdAt,
+      ...notice.data,
+      actorId,
+    });
+  }
+  return rows.length;
+};
+
+/**
  * Tell the dispatch dashboard: every active super admin, plus every dispatcher
  * whose page access covers the event. Each gets their own stored row (bell,
  * Notifications page, offline users see it later) and the live
- * `admin:notification` socket event in their own room. Riders and drivers are
- * never recipients. Never throws: the caller's work is already done.
+ * `admin:notification` socket event in their own room, with `actorId`.
+ * Riders and drivers are never recipients.
+ *
+ * Runs as a job on the notify worker when its queue is up (the request does
+ * not wait for the fan-out; returns 0 then), else inline (returns the rows
+ * written). Never throws: the caller's work is already done.
  */
 export const notifyStaff = async (notice: StaffNotice) => {
   try {
-    const route = STAFF_EVENT_ROUTE[notice.event];
-    const admins = await User.find({ isBanned: { $ne: true }, role: USER_ROLES.SUPER_ADMIN })
-      .select("_id role")
-      .lean<{ _id: unknown; role: string }[]>();
-    // Dispatchers who may view the page: page list or role (QA-17), and
-    // riders/drivers with added dashboard access (QA-18).
-    const dispatchers = route
-      ? await User.find({ isBanned: { $ne: true }, ...holdsRoleFilter(USER_ROLES.DISPATCHER) })
-          .select("_id")
-          .lean<{ _id: unknown }[]>()
-      : [];
-    const allowed: { _id: unknown; role: string }[] = [];
-    // Looked up once, and only when a dispatcher with a limited scope needs it.
-    let trip: Promise<{ countyId: unknown } | undefined> | undefined;
-    for (const d of dispatchers) {
-      const set = await getDispatcherAllowedSet(String(d._id));
-      if (!hasPermission(set, route!, "view")) continue;
-      // Staff limited to some Funding Sources hear only about their trips.
-      const scope = await getDataScope({ id: String(d._id), role: USER_ROLES.DISPATCHER });
-      if (scope) {
-        trip ??= noticeFundingSource(notice);
-        const record = await trip;
-        if (record && !isFundingSourceInScope(scope, record.countyId)) continue;
-      }
-      allowed.push({ _id: d._id, role: USER_ROLES.DISPATCHER });
-    }
-    const staff = [...admins, ...allowed];
-    const excluded = new Set(
-      (notice.excludeUserIds ?? []).map((id) => String(id ?? "")),
-    );
-    const link = dashboardLink(notice.entityType, notice.entityId);
-    const dedupeKey = notice.dedupeKey ?? `${notice.event}:${notice.entityId}`;
-    let delivered = 0;
-    for (const member of staff) {
-      if (excluded.has(String(member._id))) continue;
-      const row = await createNotificationOnce({
-        receiver: member._id,
-        sender: notice.sender ?? member._id,
-        recipientRole: member.role,
-        text: notice.text,
-        description: notice.description,
-        referenceId: notice.entityId,
-        screen: STAFF_SCREEN[notice.entityType] ?? "booking",
-        type: "admin",
-        event: notice.event,
-        entityType: notice.entityType,
-        entityId: notice.entityId,
-        link,
-        dedupeKey,
-      });
-      if (!row) continue;
-      delivered += 1;
-      emitToUsers(member._id, ADMIN_NOTIFICATION_EVENT, {
-        _id: String(row._id),
-        text: notice.text,
-        description: notice.description,
-        event: notice.event,
-        entityType: notice.entityType,
-        entityId: notice.entityId,
-        referenceId: notice.entityId,
-        link,
-        createdAt: row.createdAt,
-        ...notice.data,
-      });
-    }
-    return delivered;
+    if (await enqueueStaffJob(STAFF_NOTICE_JOB, { notice })) return 0;
+    return await deliverStaffNotice(notice);
   } catch (error) {
     logger.error(`Staff notification "${notice.text}" failed: ${error}`);
     return 0;
   }
 };
+
 type NotifyAdminsInput = {
   sender: string;
   text: string;

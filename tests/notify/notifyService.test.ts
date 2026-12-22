@@ -21,8 +21,17 @@ const mockCreateRow = jest.fn(async (d: any) => ({ _id: `row-${d.receiver}`, cre
 const mockPush = jest.fn(async (_a: any) => undefined);
 const mockEmit = jest.fn();
 jest.mock("../../src/helpers/notificationsHelper", () => ({
+  STAFF_FANOUT_JOB: "staff-fanout",
+  actorIdOf: (id: any) => (id == null ? null : String(id)),
   ADMIN_NOTIFICATION_EVENT: "admin:notification",
   createNotificationOnce: (d: any) => mockCreateRow(d),
+  // Staff fan-out: one insert for all rows; rows the create mock drops are repeats.
+  createNotificationsOnce: async (docs: any[]) =>
+    (await Promise.all(docs.map(async (d) => {
+      const row = await mockCreateRow(d);
+      return row && { ...d, ...row };
+    }))).filter(Boolean),
+  enqueueStaffJob: async () => false,
   emitToUsers: (...a: any[]) => mockEmit(...a),
   sendPushNotification: (a: any) => mockPush(a),
   dashboardLink: (t: string, id: string) => `/${t}/${id}`,
@@ -95,11 +104,11 @@ beforeEach(() => {
 });
 
 describe("notify()", () => {
-  it("trip approved: rider email + SMS (push is the older path), dispatch bell; text has the trip data", async () => {
+  it("trip approved: rider email + SMS + push (one pipeline), dispatch bell; text has the trip data", async () => {
     const r = await notify("trip.approved", { booking, actorId: ADMIN });
-    expect(byChannel("rider")).toEqual({ email: "queued", sms: "queued" });
+    expect(byChannel("rider")).toEqual({ email: "queued", sms: "queued", push: "queued" });
     expect(byChannel("dispatch")).toEqual({ dashboard: "queued" });
-    expect(r.queued).toBe(3);
+    expect(r.queued).toBe(4);
     const mail = (mockEmailAdd.mock.calls[0] as any[])[1];
     expect(mail.to).toBe("rider@example.com");
     expect(mail.subject).toBe("LOGISS RIDES: Trip confirmed");
@@ -107,7 +116,7 @@ describe("notify()", () => {
     const sms = smsQueue.add.mock.calls[0][1];
     expect(sms.to).toBe("+12025550101");
     // The approving admin is not told about their own action.
-    const receivers = mockCreateRow.mock.calls.map((c: any[]) => String(c[0].receiver));
+    const receivers = mockCreateRow.mock.calls.filter((c: any[]) => c[0].type === "admin").map((c: any[]) => String(c[0].receiver));
     expect(receivers).toEqual([DISP]);
   });
 

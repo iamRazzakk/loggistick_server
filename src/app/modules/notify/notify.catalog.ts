@@ -12,6 +12,8 @@
  *
  * `legacy`: channels an older code path already sends for this event (kept as
  * they are). notify() skips them so nobody gets the same notice twice.
+ * Trip events have none (HLD 2026-12-22 §3B): notify() is their only
+ * pipeline; the booking code sends just the live refresh event for them.
  *
  * Template variables: {{tripNo}} {{date}} {{time}} {{riderName}} {{driverName}}
  * {{amount}} {{reason}} {{pickup}} {{dropoff}} {{changes}} {{name}} {{count}}
@@ -202,8 +204,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["email", "push"], dispatch: ["dashboard"], admin: ["dashboard"] },
-    // Rider push/bell: the old "Booking request received / confirmed" notice.
-    legacy: { rider: ["push"], dispatch: ["dashboard"], admin: ["dashboard"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Trip request received", `We received your request for ${TRIP} on ${WHEN}. We'll let you know when it's confirmed.`),
@@ -217,8 +217,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["push"], dispatch: ["dashboard"] },
-    // Rider push/bell: the old "Booking request received" notice.
-    legacy: { rider: ["push"], dispatch: ["dashboard"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Trip waiting for approval", `${TRIP} on ${WHEN} is waiting for approval.`),
@@ -232,7 +230,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["email", "sms", "push"], dispatch: ["dashboard"] },
-    legacy: { rider: ["push"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Trip confirmed", `${TRIP} on ${WHEN} is confirmed. Pickup: {{pickup}}.`),
@@ -246,7 +243,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["email", "sms", "push"], dispatch: ["dashboard"] },
-    legacy: { rider: ["push"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Trip not approved", `${TRIP} on ${WHEN} was not approved. {{reason}}`),
@@ -274,8 +270,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["email", "push"], dispatch: ["dashboard"] },
-    // Rider push/bell: the old "N recurring trips received / confirmed" notice.
-    legacy: { rider: ["push"], dispatch: ["dashboard"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Recurring trips booked", "{{count}} recurring trips are booked, starting {{date}}, pickup {{time}}."),
@@ -289,7 +283,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["email", "sms", "push"], driver: ["push"], dispatch: ["dashboard"] },
-    legacy: { rider: ["push"], driver: ["push"] },
     staffRoute: "/bookings",
     templates: {
       rider: T(`${TRIP} changed`, `${TRIP} was changed: {{changes}}.`),
@@ -304,7 +297,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["email", "sms", "push"], driver: ["push"], dispatch: ["dashboard"] },
-    legacy: { driver: ["push"], dispatch: ["dashboard"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Trip cancelled", `You cancelled ${TRIP} on ${WHEN}.`),
@@ -319,7 +311,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["email", "sms", "push"], driver: ["push"], dispatch: ["dashboard"], admin: ["dashboard"] },
-    legacy: { rider: ["push"], driver: ["push"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Trip cancelled", `${TRIP} on ${WHEN} was cancelled by LOGISS RIDES. {{reason}}`),
@@ -384,7 +375,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["push"], driver: ["sms", "push"], dispatch: ["dashboard"] },
-    legacy: { driver: ["push"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Driver assigned", `{{driverName}} will drive ${TRIP} on ${WHEN}.`),
@@ -399,7 +389,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["push"], driver: ["push"], dispatch: ["dashboard"] },
-    legacy: { driver: ["push"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Driver change", `${TRIP} has a driver change. We'll let you know who is driving.`),
@@ -454,7 +443,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["sms", "push"] },
-    legacy: { rider: ["push"] },
     templates: { rider: T("Driver on the way", "LOGISS RIDES: {{driverName}} is on the way for " + TRIP + ".") },
   },
   {
@@ -473,7 +461,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["sms", "push"] },
-    legacy: { rider: ["push"] },
     templates: { rider: T("Your driver has arrived", "{{driverName}} is waiting at {{pickup}}.") },
   },
   {
@@ -513,7 +500,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["email", "sms", "push"], driver: ["push"], dispatch: ["dashboard"], admin: ["dashboard"] },
-    legacy: { rider: ["push"], driver: ["push"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Trip marked as no-show", `${TRIP} on ${WHEN} was marked as a no-show. {{reason}}`),
@@ -568,7 +554,6 @@ const defs: EventDef[] = [
     category: "trip",
     urgency: "normal",
     channels: { rider: ["email", "sms", "push"], dispatch: ["dashboard"] },
-    legacy: { dispatch: ["dashboard"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Round trip booked", `Your round trip on ${WHEN} is booked. {{details}}`),
@@ -596,7 +581,6 @@ const defs: EventDef[] = [
     urgency: "urgent",
     ackRequired: true,
     channels: { rider: ["sms", "push"], dispatch: ["dashboard"] },
-    legacy: { dispatch: ["dashboard"] },
     staffRoute: "/bookings",
     templates: {
       rider: T("Return requested", "We got your return request. Dispatch is arranging your driver."),
