@@ -44,17 +44,23 @@ export const buildLiveTripsFilter = (today: string): Record<string, unknown> => 
   ],
 });
 
+/**
+ * Related records sent with each live trip. QA round 6 #13: the rider drawer
+ * showed email "-" because `email` was not selected.
+ */
+export const LIVE_TRIPS_POPULATE = [
+  { path: "userId", select: "firstName lastName middleName profile contact email dateOfBirth" },
+  { path: "driverId", select: "firstName lastName middleName profile contact email" },
+  { path: "mobilityRequirements", select: "name price icon" },
+  { path: "payerSource", select: "name type" },
+  { path: "countyId", select: "name programName" },
+];
+
 export const getLiveTripsFromDB = async (user: JwtPayload, now = Date.now()) => {
   let query = Booking.find(buildLiveTripsFilter(businessToday(now)))
     .sort({ serviceDate: 1, pickupTime: 1, _id: 1 })
     .limit(LIVE_TRIPS_MAX)
-    .populate([
-      { path: "userId", select: "firstName lastName middleName profile contact dateOfBirth" },
-      { path: "driverId", select: "firstName lastName middleName profile contact" },
-      { path: "mobilityRequirements", select: "name price icon" },
-      { path: "payerSource", select: "name type" },
-      { path: "countyId", select: "name programName" },
-    ]);
+    .populate(LIVE_TRIPS_POPULATE);
   query = andInScope(query, await getDataScope(user));
   const data = await query.lean().exec();
   return {
