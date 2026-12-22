@@ -7,7 +7,7 @@ import {
 } from "../../../helpers/dataScope";
 import { assertRiderInScope } from "../user";
 import { Booking } from "./booking.model";
-import { autoAssignServiceDateRange } from "./booking.autoAssignWindow";
+import { autoAssignBookingFilter } from "./booking.autoAssignWindow";
 import { JwtPayload } from "jsonwebtoken";
 import QueryBuilder from "../../builder/queryBuilder";
 import { Types } from "mongoose";
@@ -192,12 +192,10 @@ export const getAllApprovedBookingsFromDB = async (
   applyWillCallFilter(bookingFilter, willCall);
   // ?autoAssign=true: exactly what Auto-Assign would pick up (today and
   // tomorrow, no waiting Will Call return), so its count matches the worker.
-  if (String(autoAssign ?? "").toLowerCase() === "true") {
-    bookingFilter.serviceDate = autoAssignServiceDateRange();
-    bookingFilter.willCallStatus = { $nin: ["awaiting", "requested"] };
-  }
-
-  if (unassign !== undefined && String(unassign).trim() !== "") {
+  const forAutoAssign = String(autoAssign ?? "").toLowerCase() === "true";
+  if (forAutoAssign) {
+    Object.assign(bookingFilter, autoAssignBookingFilter());
+  } else if (unassign !== undefined && String(unassign).trim() !== "") {
     const isUnassigned = String(unassign).toLowerCase() === "true";
     bookingFilter.driverId = isUnassigned
       ? { $in: [null] }
