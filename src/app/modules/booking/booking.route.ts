@@ -8,6 +8,7 @@ import { checkBookingCreate, checkBookingUpdate } from "./booking.permissions";
 import { USER_ROLES } from "../../../enums/user";
 import validateRequest from "../../middlewares/validateRequest";
 import { BookingValidations } from "./booking.validation";
+import { getLiveTrips } from "./booking.live";
 
 const router = express.Router();
 
@@ -97,6 +98,14 @@ router
   .route("/history/excel")
   .get(...tripExportAuth, BookingController.getTripHistoryInExcel)
   .post(...tripExportAuth, BookingController.getTripHistoryInExcel);
+// Live Trips page: every trip with a driver that is not finished (QA round 5 #1)
+router
+  .route("/live")
+  .get(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    checkDispatcherRoute("/live"),
+    getLiveTrips,
+  );
 // scheduled bookings
 router
   .route("/scheduled")
