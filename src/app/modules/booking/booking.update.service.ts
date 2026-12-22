@@ -629,8 +629,18 @@ export const updateBookingInDB = async (
   }
 
   const now = format(new Date(), "yyyy-MM-dd HH:mm:ss");
-  // Unassign + "confirmed" = back to waiting for a driver, not an arrival.
-  if (payload.bookingStatus === "confirmed" && !driverChanging) {
+  // "confirmed" means two things: dispatch approved the booking (or a staff
+  // edit sent the status the trip already has), or the driver arrived at the
+  // pickup. Only an arrival is stamped (and charges the co-pay, see below):
+  // the trip has a driver and was assigned / en route. An approve, a plain
+  // edit or unassign + "confirmed" is not an arrival (QA 2026-12-22 R3-7:
+  // approving a trip used to write a "Driver Arrived" time).
+  const isDriverArrival =
+    payload.bookingStatus === "confirmed" &&
+    !driverChanging &&
+    Boolean(existing.driverId) &&
+    ["assigned", "in-progress"].includes(existing.bookingStatus);
+  if (isDriverArrival) {
     payload.driverArrivedAt = now;
   }
   if (payload.bookingStatus === "trip-started") {
@@ -898,13 +908,8 @@ export const updateBookingInDB = async (
     if (!isNoShow) payload.cancelledBy = new Types.ObjectId(user.id);
   }
 
-  // Driver taps "I've Arrived" (status "confirmed" on an assigned trip):
-  // the passenger co-pay is charged now instead of at "Pay now".
-  const isDriverArrival =
-    payload.bookingStatus === "confirmed" &&
-    !driverChanging &&
-    Boolean(existing.driverId) &&
-    ["assigned", "in-progress"].includes(existing.bookingStatus);
+  // Driver taps "I've Arrived" (isDriverArrival above): the passenger co-pay
+  // is charged now instead of at "Pay now".
 
   // Drop-off: a trip whose co-pay is already settled is closed right away.
   // If it is still unpaid, it stays "trip-completed" so the rider can pay.

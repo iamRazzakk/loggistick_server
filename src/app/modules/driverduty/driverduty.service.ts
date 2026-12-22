@@ -14,7 +14,8 @@ import {
 import { DRIVER_POPULATE_FIELDS } from "./driverduty.constants";
 import { IDriverDuty, IDutyStateCache } from "./driverduty.interface";
 import { DriverDuty } from "./driverduty.model";
-import { applyDutyToggleInCache, flushDutyToDB } from "./driverduty.processor";
+import { applyDutyToggleInCache } from "./driverduty.processor";
+import { flushPendingDuty, ON_DUTY_ROWS } from "./driverduty.onDuty";
 import { normalizeDutyDate, presentDriverDuty } from "./driverduty.utils";
 import { notifyStaff } from "../../../helpers/notificationsHelper";
 import { notify } from "../notify";
@@ -66,11 +67,7 @@ const withSafePaging = (query: Record<string, unknown>) => ({
   limit: Math.min(toPositiveInt(query.limit, 10), MAX_PAGE_SIZE),
 });
 
-const syncDirtyDutyToDB = async (driverIds?: string[]) => {
-  const ids = driverIds?.length ? driverIds : await listDirtyDrivers();
-  if (!ids.length) return;
-  await Promise.all(ids.map((id) => flushDutyToDB(id).catch(() => undefined)));
-};
+const syncDirtyDutyToDB = flushPendingDuty;
 
 const applyDutyDateFilter = (
   filter: Record<string, unknown>,
@@ -351,10 +348,11 @@ const getAllActiveDriversFromDB = async (query: Record<string, unknown>) => {
   // (User.isOnDuty, which the Drivers page shows), but reaches DriverDuty only
   // when the delayed flush job runs. Write pending toggles first, as the duty
   // log endpoints do, so Operations counts the same drivers. A cache outage
-  // still returns the saved rows.
+  // still returns the saved rows. Round 3: the Drivers page reads the same
+  // rows (onDutyDriverIds), not the copy on the user.
   await syncDirtyDutyToDB().catch(() => undefined);
   const qb = new QueryBuilder(
-    DriverDuty.find({ isOnDuty: true }),
+    DriverDuty.find({ ...ON_DUTY_ROWS }),
     withSafePaging(restQuery),
   )
     .filter()

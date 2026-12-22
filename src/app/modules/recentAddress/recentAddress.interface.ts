@@ -10,6 +10,11 @@ export type IRecentAddress = {
   addressKey: string;
   /** [lng, lat], as booking points are stored. */
   location: number[];
+  /**
+   * The last booking used this address with a point far from the saved one
+   * (one of the two is wrong). Cleared when a booking uses the same point again.
+   */
+  pointDisputed?: boolean;
   lastUsedAt: Date;
   useCount: number;
 };
