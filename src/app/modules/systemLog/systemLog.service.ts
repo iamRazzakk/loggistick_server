@@ -22,6 +22,18 @@ const comparable = (value: unknown) => {
   return value;
 };
 
+/**
+ * QA 12/22 F: missing, null, "" (or only spaces) and [] all show as "—", so a
+ * field going from one to another is not a change ("Trip note: — → —").
+ * Strings are compared without surrounding spaces for the same reason.
+ */
+const normalized = (value: unknown) => {
+  if (value == null) return null;
+  if (typeof value === "string") return value.trim() || null;
+  if (Array.isArray(value) && value.length === 0) return null;
+  return value;
+};
+
 export const collectSystemLogChanges = (
   before: Record<string, unknown>,
   after: Record<string, unknown>,
@@ -30,7 +42,7 @@ export const collectSystemLogChanges = (
   [...new Set(fields)].flatMap((field) => {
     const oldValue = comparable(before[field]);
     const newValue = comparable(after[field]);
-    return JSON.stringify(oldValue) === JSON.stringify(newValue)
+    return JSON.stringify(normalized(oldValue)) === JSON.stringify(normalized(newValue))
       ? []
       : [{ field, before: oldValue, after: newValue }];
   });
