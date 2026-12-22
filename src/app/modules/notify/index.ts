@@ -5,8 +5,8 @@
  * settings, channels, delivery log and scheduled notices live here. Other
  * modules import from this file only.
  */
-export { notify, markDelivery } from "./notify.service";
-export type { NotifyContext, NotifyResult } from "./notify.service";
+export { notify, markDelivery, processStaffFanOut } from "./notify.service";
+export type { NotifyContext, NotifyResult, StaffFanOutJob } from "./notify.service";
 export { NOTIFY_EVENTS, NOTIFY_EVENT_KEYS, renderTemplate } from "./notify.catalog";
 export type { Audience, Channel, EventDef } from "./notify.catalog";
 export { NotificationDelivery, NotifySettings } from "./notify.model";

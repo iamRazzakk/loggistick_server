@@ -275,7 +275,11 @@ const getDriverCurrentBookingFromDB = async (
   const limit = Math.min(toPositiveInt(query.limit, 10), DRIVER_CURRENT_MAX_LIMIT);
   const page = toPositiveInt(query.page, 1);
   const total = sortedBookings.length;
-  const data = sortedBookings.slice((page - 1) * limit, page * limit);
+  // QA 2026-12-22: same shaping as the driver's other trip lists (trip
+  // number, labelled times, vehicle null until assigned, no staff-only notes).
+  const data = sortedBookings
+    .slice((page - 1) * limit, page * limit)
+    .map((booking) => presentBookingForViewer(booking, user.role));
 
   return {
     data,

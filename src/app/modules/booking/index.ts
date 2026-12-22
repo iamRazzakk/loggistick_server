@@ -12,7 +12,7 @@ export { emitBookingStatus } from "./booking.events";
 export { buildTripContext, copayPaidCopy } from "./booking.notificationCopy";
 export { countyIdsFromQuery, pendingReviewFilter } from "./booking.query";
 export { registerBookingLocationSocket } from "./booking.socket";
-export { presentBookingForViewer } from "./booking.presenter";
+export { presentBookingForViewer, withBookingFields } from "./booking.presenter";
 export { bracketError } from "./pricing/tripPricing";
 export type {
   ChargeOutcome,

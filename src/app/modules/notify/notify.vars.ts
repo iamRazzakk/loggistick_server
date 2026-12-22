@@ -12,6 +12,7 @@ export type BookingForNotice = {
   pickupAddress?: string;
   dropOffAddress?: string;
   passengerCoPay?: number | null;
+  bookingStatus?: string;
 };
 
 const idOf = (v: unknown) => (v == null ? "" : String((v as { _id?: unknown })?._id ?? v));

@@ -18,6 +18,7 @@ import {
 } from "./user.fields";
 import { USER_HIDDEN_FIELDS, isObjectIdString } from "./user.query";
 import { notifyStaff } from "../../../helpers/notificationsHelper";
+import { invalidateStaffRecipients } from "../../../helpers/staffRecipientCache";
 import { notify } from "../notify";
 import { errorLogger } from "../../../shared/logger";
 
@@ -81,6 +82,7 @@ export const bannedUserAndDriverFromDB = async (id: string, actor?: JwtPayload) 
   if (!user) {
     throw new ApiError(StatusCodes.NOT_FOUND, "User doesn't exist!");
   }
+  invalidateStaffRecipients(); // a banned staff member stops getting staff notices
   // QA-14 N-11: the account owner and staff hear about the change.
   const bannedName =
     [user.firstName, user.lastName].filter(Boolean).join(" ").trim() || user.email || "";

@@ -21,7 +21,6 @@ import {
 } from "./pricing/fareAdjustments";
 import { getTripPrice } from "./pricing/tripQuote";
 import { assertContractRulesBeforePrice } from "./booking.contractRules";
-import { notifyStaff } from "../../../helpers/notificationsHelper";
 import { emitBookingStatus } from "./booking.events";
 import {
   AUDITED_FIELDS,
@@ -58,7 +57,16 @@ import {
 import { WILL_CALL } from "./booking.roundTrip";
 import { clockToMinutes } from "../appApi";
 import { businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTime";
-import { noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
+import { coveredByNotify, noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
+import {
+  ASSIGN_SEQ_INC,
+  assignmentFields,
+  assignWarnings,
+  driverChanges,
+  MutationWarnings,
+} from "./booking.assignment";
+import { manualPickupWarning, resolvePickupTimeSource } from "./booking.pickupTime";
+import { cancelRules } from "./booking.cancelRules";
 
 
 /** Off-duty drivers can be assigned only to trips at least this far ahead. */
@@ -384,14 +392,42 @@ export const getCancelPreviewFromDB = async (id: string, user: JwtPayload) => {
       freeWindowHours: c.freeWindowHours,
     };
   };
-  return { cancel: await preview(false), noShow: await preview(true) };
+  return {
+    cancel: await preview(false),
+    noShow: await preview(true),
+    // QA 2026-12-22: the Funding Source's rules in words, no-show separate.
+    rules: await cancelRules(existing),
+  };
+};
+
+/**
+ * Request-only fields (never saved as sent): the pickup-time hints and the
+ * optional cancel / no-show note. Taken off the payload before anything else.
+ */
+const takeRequestExtras = (payload: IBooking) => {
+  const body = payload as unknown as Record<string, unknown>;
+  const extras = {
+    pickupTimeSource: body.pickupTimeSource,
+    suggestedPickupTime: body.suggestedPickupTime,
+    routeDurationMinutes: body.routeDurationMinutes,
+    note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : "",
+  };
+  for (const key of ["pickupTimeSource", "suggestedPickupTime", "routeDurationMinutes", "note"]) {
+    delete body[key];
+  }
+  // Unassign: the dashboard sends driverId null (or "").
+  if (body.driverId === "") body.driverId = null;
+  return extras;
 };
 
 export const updateBookingInDB = async (
   id: string,
   payload: IBooking,
   user: JwtPayload,
+  /** QA 2026-12-22: filled with plain-sentence warnings for the response. */
+  warnings: MutationWarnings = [],
 ) => {
+  const requestExtras = takeRequestExtras(payload);
   const existing = await loadBooking(id);
   if (!existing) {
     throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
@@ -516,6 +552,7 @@ export const updateBookingInDB = async (
   }
 
   // Only staff can (re)assign a driver, so only staff reach the duty lookup.
+  let assignedOnDuty = true;
   if (payload.driverId) {
     await assertAssignableDriver(payload.driverId);
     const driverId = String(payload.driverId);
@@ -524,6 +561,7 @@ export const updateBookingInDB = async (
     // on duty (expired required document) or the pickup is too soon for an
     // off-duty driver to see it.
     const onDuty = await isDriverOnDuty(driverId);
+    assignedOnDuty = onDuty;
     if (!onDuty) {
       const { expiredDocumentDutyBlock } = await import("../driverDocuments");
       if (await expiredDocumentDutyBlock(driverId)) {
@@ -549,6 +587,36 @@ export const updateBookingInDB = async (
     delete payload[key];
   }
 
+  // QA 2026-12-22 (C): a new driver (or none) brings their vehicle (or none),
+  // and every assign / unassign / reassign counts up assignSeq.
+  delete (payload as Partial<IBooking>).vehicleId;
+  delete (payload as Partial<IBooking>).vehicle;
+  delete (payload as Partial<IBooking>).assignSeq;
+  delete (payload as Partial<IBooking>).pickupTimeSource;
+  const driverChanging =
+    STAFF.has(user.role) && driverChanges(existing.driverId, payload.driverId);
+  if (driverChanging) {
+    Object.assign(payload, await assignmentFields(payload.driverId));
+    // Unassigned: an "assigned" trip goes back to waiting for a driver.
+    if (!payload.driverId && payload.bookingStatus === undefined && existing.bookingStatus === "assigned") {
+      payload.bookingStatus = "confirmed" as IBooking["bookingStatus"];
+    }
+  }
+
+  // QA 2026-12-22 (D): staff-typed pickup times are kept on route changes.
+  if (
+    STAFF.has(user.role) &&
+    existing.legRole !== "return" &&
+    (payload.pickupTime !== undefined || requestExtras.pickupTimeSource !== undefined)
+  ) {
+    payload.pickupTimeSource = resolvePickupTimeSource({
+      pickupTimeSource: requestExtras.pickupTimeSource,
+      suggestedPickupTime: requestExtras.suggestedPickupTime,
+      pickupTime: payload.pickupTime,
+      current: existing.pickupTimeSource,
+    });
+  }
+
   // Arrived / pickup / drop-off times are normally stamped by the server when
   // the status changes. Staff may also correct them by hand; riders and
   // drivers may not set them directly.
@@ -561,7 +629,8 @@ export const updateBookingInDB = async (
   }
 
   const now = format(new Date(), "yyyy-MM-dd HH:mm:ss");
-  if (payload.bookingStatus === "confirmed") {
+  // Unassign + "confirmed" = back to waiting for a driver, not an arrival.
+  if (payload.bookingStatus === "confirmed" && !driverChanging) {
     payload.driverArrivedAt = now;
   }
   if (payload.bookingStatus === "trip-started") {
@@ -833,6 +902,7 @@ export const updateBookingInDB = async (
   // the passenger co-pay is charged now instead of at "Pay now".
   const isDriverArrival =
     payload.bookingStatus === "confirmed" &&
+    !driverChanging &&
     Boolean(existing.driverId) &&
     ["assigned", "in-progress"].includes(existing.bookingStatus);
 
@@ -850,7 +920,7 @@ export const updateBookingInDB = async (
   // checks above were made against `existing`; a lost update would bypass them.
   let booking = await Booking.findOneAndUpdate(
     { _id: id, bookingStatus: existing.bookingStatus },
-    payload,
+    driverChanging ? { ...payload, ...ASSIGN_SEQ_INC } : payload,
     { returnDocument: "after", runValidators: true },
   );
   if (!booking) {
@@ -885,14 +955,22 @@ export const updateBookingInDB = async (
     booking.toObject() as unknown as Record<string, unknown>,
     Object.keys(payload),
   );
+  // QA 2026-12-22 (F): optional staff note on a cancel / no-show.
+  const closingNote =
+    requestExtras.note &&
+    (booking.bookingStatus === "cancelled" || booking.bookingStatus === "no-show") &&
+    booking.bookingStatus !== existing.bookingStatus
+      ? requestExtras.note
+      : undefined;
   await SystemLogServices.createSystemLogIntoDB({
     actor: user,
     action: "UPDATE",
     module: "booking",
     entityType: "Booking",
     entityId: booking._id.toString(),
-    description: `Updated booking ${booking._id.toString()}`,
+    description: `Updated booking ${booking._id.toString()}${closingNote ? `. Note: ${closingNote}` : ""}`,
     changes,
+    ...(closingNote ? { metadata: { note: closingNote } } : {}),
   });
   // Trip audit trail: who did what, from which app, and what changed.
   {
@@ -919,13 +997,40 @@ export const updateBookingInDB = async (
     if (auditChanges.length || action !== "edited") {
       await pushAudit(
         booking._id.toString(),
-        await buildAuditEntry(user, action, summary, { changes: auditChanges, reason }),
+        await buildAuditEntry(user, action, summary, { changes: auditChanges, reason, note: closingNote }),
       );
     }
     for (const flag of reviewFlags) {
       await pushAudit(booking._id.toString(), await buildAuditEntry(user, "review_flag", flag));
     }
   }
+  // QA 2026-12-22: warnings for the one toast (never block the save).
+  if (driverChanging && booking.driverId) {
+    warnings.push(
+      ...(await assignWarnings({
+        bookingId: booking._id,
+        driverId: booking.driverId,
+        serviceDate: booking.serviceDate,
+        pickupTime: booking.pickupTime,
+        onDuty: assignedOnDuty,
+      })),
+    );
+  }
+  if (
+    STAFF.has(user.role) &&
+    booking.pickupTimeSource === "manual" &&
+    !CLOSED_STATUSES.includes(booking.bookingStatus) &&
+    ["pickupTime", "appointmentTime", "serviceDate", ...ROUTE_POINT_FIELDS].some(
+      (key) => (payload as unknown as Record<string, unknown>)[key] !== undefined,
+    )
+  ) {
+    const late = await manualPickupWarning(
+      booking.toObject(),
+      requestExtras.routeDurationMinutes,
+    );
+    if (late) warnings.push(late);
+  }
+
   // Dashboard "Recent Activity": on the way / arrived / onboard / dropped off.
   await TripActivityServices.recordTripActivity({
     before: existing,
@@ -989,33 +1094,29 @@ export const updateBookingInDB = async (
         ),
     );
 
-  // Live update for the rider's and driver's apps, also saved in their
-  // notification lists (see emitBookingStatus).
+  // Live update for the rider's and driver's apps (screens reload). The
+  // notice itself (list entry + push) comes from noticeTripUpdated below for
+  // every change the Notification Management catalog covers (QA-14: one
+  // notice per person); other changes keep this notice. The dispatch
+  // dashboard hears about a rider's cancel from the catalog too.
   if (statusChanged || paymentChanged || driverChanged || detailsChanged) {
     await emitBookingStatus(
       booking.toObject(),
       { rider: riderCopy, driver: driverCopy },
       actorId,
+      {
+        coveredByNotify: coveredByNotify({
+          before: existing.toObject(),
+          after: booking.toObject(),
+          actor: user,
+          isDriverArrival,
+          isNoShow,
+        }),
+      },
     );
   }
-
-  // Push: emitBookingStatus above sends it with the list entry (QA-08), to
-  // everyone who gets one, for every status / driver / detail change.
-  const cancelledNow =
-    booking.bookingStatus === "cancelled" &&
-    existing.bookingStatus !== "cancelled";
-  // Dispatch dashboard: the rider cancelled their own trip.
-  if (cancelledNow && user.role === USER_ROLES.USER) {
-    await notifyStaff({
-      event: "booking.cancelled",
-      text: `${ctx.riderName || "A rider"} cancelled trip #${ctx.tripNo}`,
-      description: `Trip on ${ctx.date}${ctx.time ? ` at ${ctx.time}` : ""} was cancelled by the rider.`,
-      entityType: "booking",
-      entityId: booking._id.toString(),
-      sender: actorId,
-    });
-  }
-  // The driver who was taken off the trip (reassigned or unassigned).
+  // The driver who was taken off the trip (reassigned or unassigned): live
+  // event only, notify("trip.driver_removed") sends the notice.
   if (
     previousDriverId &&
     previousDriverId !== driverId &&

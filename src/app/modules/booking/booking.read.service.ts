@@ -18,6 +18,7 @@ import { BookingStatus } from "../../../enums/BookingStatus";
 import {
   presentBookingForViewer,
   presentBookingsForViewer,
+  withBookingFields,
 } from "./booking.presenter";
 import { Driverrating } from "../driverrating";
 import {
@@ -332,7 +333,7 @@ export const getScheduledBookingsFromDB = async (
       grouped.set(driverKey, { driver, bookings: [] });
     }
 
-    const { driverId: _omit, ...rest } = booking;
+    const { driverId: _omit, ...rest } = withBookingFields(booking);
     grouped.get(driverKey)!.bookings.push(rest);
   }
 
@@ -361,5 +362,5 @@ export const getSingleRiderBookingHistoryFromDB = async (id: string, user?: JwtP
     ])
     .sort("-serviceDate")
     .lean();
-  return bookings;
+  return bookings.map((booking) => withBookingFields(booking));
 };
