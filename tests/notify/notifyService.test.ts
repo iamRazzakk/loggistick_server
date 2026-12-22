@@ -169,6 +169,16 @@ describe("notify()", () => {
     expect(mockDeliveries.some((d) => d.event === "rider.unreachable" && d.channel === "dashboard")).toBe(true);
   });
 
+  it("'Call the rider' carries the actor, so the acting user gets no second live toast (QA 12/22 bug 1)", async () => {
+    mockPeople[RIDER] = rider({ fcmToken: null, smsConsent: {} });
+    await notify("trip.driver_assigned", { booking, actorId: ADMIN });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    const live = mockEmit.mock.calls.filter((c: any[]) => c[2]?.event === "rider.unreachable");
+    expect(live.length).toBeGreaterThan(0);
+    for (const c of live) expect(c[2].actorId).toBe(ADMIN);
+  });
+
   it("the same notice is sent once (dedupe)", async () => {
     await notify("trip.approved", { booking });
     const first = mockEmailAdd.mock.calls.length;
