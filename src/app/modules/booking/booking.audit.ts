@@ -68,7 +68,7 @@ export const buildAuditEntry = async (
   user: JwtPayload | { id?: unknown; role?: string } | undefined,
   action: string,
   summary: string,
-  extra: { changes?: AuditChange[]; reason?: string; role?: string } = {},
+  extra: { changes?: AuditChange[]; reason?: string; role?: string; note?: string } = {},
 ): Promise<BookingAuditEntry> => {
   const role = extra.role ?? (user?.role as string | undefined);
   const reason = extra.reason?.trim();
@@ -84,6 +84,7 @@ export const buildAuditEntry = async (
     summary,
     ...(extra.changes?.length ? { changes: extra.changes.slice(0, 40) } : {}),
     ...(reason ? { reason: reason.slice(0, 1000) } : {}),
+    ...(extra.note?.trim() ? { note: extra.note.trim().slice(0, 500) } : {}),
   };
 };
 

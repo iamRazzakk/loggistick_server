@@ -25,5 +25,7 @@ export type BookingAuditEntry = {
   summary: string;
   changes?: AuditChange[];
   reason?: string;
+  /** Optional staff note (cancel / no-show). */
+  note?: string;
 };
 

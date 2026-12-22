@@ -1,8 +1,9 @@
 // Client 2026-12-14: Chesterfield funding source policy, reason × zone.
 //   Medical, Work/Employment: inside + outside allowed.
 //   Personal, Shopping, Community/Recreation: inside allowed, outside blocked.
-// Message: "Booking not permitted. Personal trips outside Chesterfield County
-// are not allowed under this Funding Source policy."
+// Message (QA 2026-12-22): "Personal trips are only available inside
+// Chesterfield County. Choose a Medical or Work / Employment trip, or keep the
+// pickup and drop-off inside Chesterfield County."
 
 type P = [number, number];
 const HOME_A: P = [-77.59, 37.42];
@@ -105,15 +106,15 @@ describe("Chesterfield policy table (client spec)", () => {
       expect(r.violations).toEqual([]);
     } else {
       expect(r.violations).toEqual([
-        `Booking not permitted. ${reason} trips outside Chesterfield County are not allowed under this Funding Source policy.`,
+        `${reason} trips are only available inside Chesterfield County. Choose a Medical or Work / Employment trip, or keep the pickup and drop-off inside Chesterfield County.`,
       ]);
     }
   });
 
-  it("exact client sentence for Personal outside", async () => {
+  it("plain sentence for Personal outside names the county and what to do (QA 2026-12-22)", async () => {
     const r = await check("Personal", AWAY);
     expect(r.violations[0]).toBe(
-      "Booking not permitted. Personal trips outside Chesterfield County are not allowed under this Funding Source policy.",
+      "Personal trips are only available inside Chesterfield County. Choose a Medical or Work / Employment trip, or keep the pickup and drop-off inside Chesterfield County.",
     );
   });
 
@@ -136,7 +137,7 @@ describe("Chesterfield policy table (client spec)", () => {
 
   it("reason typed with other case / spaces still matches the policy", async () => {
     const r = await check("  personal  ", AWAY);
-    expect(r.violations[0]).toMatch(/^Booking not permitted\. Personal trips outside/);
+    expect(r.violations[0]).toMatch(/^Personal trips are only available inside/);
   });
 
   it("assert (Show Price / create) throws 400 with the client message", async () => {
@@ -144,7 +145,7 @@ describe("Chesterfield policy table (client spec)", () => {
       assertContractRulesBeforePrice({ pickup: HOME_A, dropoff: AWAY, tripReason: "Personal", countyId: COUNTY_ID }),
     ).rejects.toMatchObject({
       statusCode: 400,
-      message: expect.stringMatching(/^Booking not permitted\. Personal trips outside Chesterfield County/),
+      message: expect.stringMatching(/^Personal trips are only available inside Chesterfield County/),
     });
   });
 
@@ -186,13 +187,13 @@ describe("configurable per funding source", () => {
     county = makeCounty({ tripReasons: [{ name: "Shopping", inside: "blocked", outside: "blocked" }] });
     const r = await check("Shopping", HOME_B);
     expect(r.violations).toEqual([
-      "Booking not permitted. Shopping trips inside Chesterfield County are not allowed under this Funding Source policy.",
+      "Shopping trips are not available inside Chesterfield County. Choose another trip reason.",
     ]);
   });
 
   it("message falls back to 'the service area' when the funding source has no name", () => {
     expect(tripReasonBlockedMessage("Personal", "outside", "  ")).toBe(
-      "Booking not permitted. Personal trips outside the service area are not allowed under this Funding Source policy.",
+      "Personal trips are only available inside the service area. Choose another trip reason, or keep the pickup and drop-off inside the service area.",
     );
   });
 

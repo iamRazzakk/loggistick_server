@@ -7,6 +7,17 @@ import {
   SelectedRouteMiles,
 } from "./pricing/tripPricing";
 
+/** QA 2026-12-22: the assigned driver's vehicle, copied at assign time. */
+export type BookingVehicle = {
+  make: string | null;
+  model: string | null;
+  color: string | null;
+  plate: string | null;
+};
+
+/** "suggested" = the server's / form's suggestion; "manual" = typed by staff. */
+export type PickupTimeSource = "suggested" | "manual";
+
 export type IBooking = {
   userId: Types.ObjectId;
   pickupLocation: number[];
@@ -49,6 +60,16 @@ export type IBooking = {
     | string[];
   endDate?: string;
   driverId?: Types.ObjectId;
+  /**
+   * QA 2026-12-22: the assigned driver's vehicle at assign time (cleared on
+   * unassign, replaced on reassign). `vehicle` is a copy for the apps.
+   */
+  vehicleId?: Types.ObjectId | null;
+  vehicle?: BookingVehicle | null;
+  /** +1 on every assign / unassign / reassign (notification dedupe key). */
+  assignSeq?: number;
+  /** Whether the pickup time is the suggestion or typed by staff (kept on route changes). */
+  pickupTimeSource?: PickupTimeSource;
   /** Super-admin-only, always "completed" (select: false in the schema). */
   adminStatus?: "completed";
   bookingStatus: BookingStatus;

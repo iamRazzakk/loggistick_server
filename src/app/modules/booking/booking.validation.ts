@@ -57,6 +57,12 @@ const bookingBodySchema = z.object({
   serviceDate: z.string(requiredError("Service date is required")),
   appointmentTime: z.string(requiredError("Appointment time is required")),
   pickupTime: z.string(requiredError("Pickup time is required")),
+  // QA 2026-12-22 (D): was the pickup the suggestion or typed by staff?
+  // Send pickupTimeSource, or the suggestion shown (server compares).
+  pickupTimeSource: z.enum(["suggested", "manual"]).optional(),
+  suggestedPickupTime: z.string().trim().max(20).optional(),
+  // Minutes of the route picked on the map (late-pickup warning).
+  routeDurationMinutes: z.number().positive().max(24 * 60).optional(),
   returnTime: z.string().optional(),
   returnDate: z
     .string()
@@ -140,6 +146,12 @@ const updateBookingZodSchema = z.object({
   body: bookingBodySchema
     .partial()
     .extend({
+      // Unassign: null (or "") takes the driver off the trip.
+      driverId: z
+        .union([checkValidID("Valid driverId is required"), z.literal(""), z.null()])
+        .optional(),
+      /** QA 2026-12-22: optional note on a cancel / no-show (System Logs). */
+      note: z.string().trim().max(500, "Note must be 500 characters or fewer").optional(),
       driverArrivedAt: tripTimestamp,
       driverPicupAt: tripTimestamp,
       driverDropOffAt: tripTimestamp,

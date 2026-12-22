@@ -14,6 +14,7 @@ import { emitBookingStatus } from "./booking.events";
 import { buildAuditEntry, pushAudit } from "./booking.audit";
 import { coveredByNotify, noticeDriverAssigned } from "./booking.notify";
 import { scheduleTripTimers } from "../notify";
+import { ASSIGN_SEQ_INC, assignmentFields } from "./booking.assignment";
 
 export type BulkAssignPayload = {
   bookingIds?: string[];
@@ -107,6 +108,7 @@ export const bulkAssignDrivers = async (
     driverName: string;
   }[] = [];
   const skipped: string[] = [];
+  const vehicleByDriver = new Map<string, Awaited<ReturnType<typeof assignmentFields>>>();
 
   for (let i = 0; i < bookings.length; i += 1) {
     const booking = bookings[i];
@@ -114,9 +116,17 @@ export const bulkAssignDrivers = async (
     const driverId = String(driver._id);
 
     // Guard against a race: only take the booking if it is still unassigned.
+    // QA 2026-12-22: the driver's vehicle comes with them; assignSeq +1.
+    const vehicleFields = vehicleByDriver.get(driverId) ?? (await assignmentFields(driverId));
+    vehicleByDriver.set(driverId, vehicleFields);
     const updated = await Booking.findOneAndUpdate(
       { _id: booking._id, driverId: { $in: [null] } },
-      { driverId: driver._id, bookingStatus: "assigned" },
+      {
+        driverId: driver._id,
+        bookingStatus: "assigned",
+        ...vehicleFields,
+        ...ASSIGN_SEQ_INC,
+      },
       { returnDocument: "after" },
     ).lean();
     if (!updated) {

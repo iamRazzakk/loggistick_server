@@ -122,6 +122,10 @@ const expiredDocumentDutyBlock = jest.fn(async (..._a: any[]): Promise<string | 
 jest.mock("../../src/app/modules/driverDocuments", () => ({
   expiredDocumentDutyBlock: (...a: any[]) => expiredDocumentDutyBlock(...a),
 }));
+// QA 2026-12-22: assigning reads the driver's vehicle (none here).
+jest.mock("../../src/app/modules/vehicleassign", () => ({
+  VehicleAssign: { findOne: () => makeQuery(null) },
+}));
 let mockCounty: any = null;
 jest.mock("../../src/app/modules/serviceAndTariff", () => ({
   County: { findById: () => makeQuery(mockCounty) },

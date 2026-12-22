@@ -7,6 +7,7 @@ export {
   activationBlockers,
   applicationSubmitBlockers,
   expiredDocumentDutyBlock,
+  expiringRequiredDocuments,
 } from "./driverDocuments.service";
 export {
   DOCUMENTS_QUEUE,
