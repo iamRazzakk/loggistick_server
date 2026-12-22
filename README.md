@@ -950,7 +950,7 @@ Copy `.env.example` to `.env`. Never commit `.env`.
 | `APP_DOWNLOAD_URL` | | Link used in emails |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | yes | Stripe |
 | `PAYMENT_SUCCESS_URL`, `PAYMENT_CANCEL_URL` | yes | Stripe Checkout redirects |
-| `REDIS_HOST`, `REDIS_PORT` | yes | Redis (cache, OTP) |
+| `REDIS_HOST`, `REDIS_PORT` | yes | Redis (cache, OTP, Socket.IO adapter for live events across instances) |
 | `BULLMQIP`, `BULLMQPORT` | yes | Redis for BullMQ (usually the same) |
 | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` | yes | Firebase Admin service account — push **and** social login. Must be the same Firebase project the apps sign in with |
 | `GOOGLE_MAPS_API_KEY` | yes | Server-side Google key (restrict by server IP): Routes API (route line, distance, pickup suggestion, dashboard routes), Places API (New) and Geocoding API (dashboard address search and addresses) |
@@ -1008,6 +1008,7 @@ docker compose logs -f app
 - The compose file publishes no app port; put a reverse proxy (e.g. Nginx with TLS) in front, or add a `ports` mapping.
 - Inside a container `127.0.0.1` is the container itself: use `REDIS_HOST=redis` (already set by compose) and a reachable host for MongoDB.
 - Mount `uploads/` as a volume if uploaded files must survive container rebuilds.
+- **Several API instances** (behind a load balancer): live socket alerts reach users on every instance through the Socket.IO Redis adapter, which uses the same Redis as BullMQ. If Redis is not configured or not reachable when the server starts, the log shows a warning and Socket.IO stays in-memory, so live events only reach users on that one instance. Keep a single instance in that case. The load balancer also needs sticky sessions unless clients connect with `transports: ["websocket"]` only.
 
 ### Without Docker
 
