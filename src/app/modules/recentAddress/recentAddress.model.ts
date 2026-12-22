@@ -7,6 +7,7 @@ const recentAddressSchema = new Schema<IRecentAddress, RecentAddressModel>(
     address: { type: String, required: true, trim: true, maxlength: 300 },
     addressKey: { type: String, required: true, maxlength: 300 },
     location: { type: [Number], required: true },
+    pointDisputed: { type: Boolean, default: false },
     lastUsedAt: { type: Date, required: true },
     useCount: { type: Number, default: 1, min: 1 },
   },
