@@ -119,6 +119,11 @@ type Job = {
   body: string;
   name?: string;
   skip?: string;
+  /**
+   * Rider/driver trip notice whose push is off (settings or the person's own
+   * choice): still write the in-app list entry, as the old trip pipeline did.
+   */
+  listOnly?: boolean;
 };
 
 const createDelivery = async (
@@ -263,10 +268,17 @@ export const notify = async (key: string, ctx: NotifyContext = {}): Promise<Noti
       if (wanted.has("push") && !hasApp && !wanted.has("sms") && ev.urgency !== "passive" && hasSmsConsent(person)) {
         wanted.add("sms");
       }
+      // Trip notices always reach the app's notification list, even when push is off.
+      if (ev.category === "trip" && !ctx.channels && !legacy.includes("push") && !wanted.has("push")) {
+        jobs.push({ audience: aud, channel: "push", recipient: person._id, title: t, body: bd, name, skip: "channel_off", listOnly: true });
+      }
       for (const channel of wanted) {
         if (channel === "dashboard") continue;
         const job: Job = { audience: aud, channel, recipient: person._id, title: t, body: bd, name };
-        if (!prefAllows(person, channel, ev)) job.skip = "preference_off";
+        if (!prefAllows(person, channel, ev)) {
+          job.skip = "preference_off";
+          if (channel === "push" && ev.category === "trip") job.listOnly = true;
+        }
         else if (channel === "email") {
           if (!person.email) job.skip = "no_email";
           else job.to = person.email;
@@ -306,10 +318,22 @@ export const notify = async (key: string, ctx: NotifyContext = {}): Promise<Noti
       if (!row) continue;
       if (job.skip) {
         result.skipped += 1;
+        if (job.listOnly && job.recipient) {
+          await writeListRow(ev, job, { entityType, entityId, actor, dedupe: baseKey }).catch((e: Error) =>
+            logger.error(`notify ${key}: list row failed: ${e?.message}`),
+          );
+        }
         continue;
       }
       result.queued += 1;
-      await dispatchJob(ev, job, row._id, { entityType, entityId, actor, actorId, dedupe: baseKey });
+      await dispatchJob(ev, job, row._id, {
+        entityType,
+        entityId,
+        actor,
+        actorId,
+        dedupe: baseKey,
+        ...(b?.bookingStatus ? { bookingStatus: String(b.bookingStatus) } : {}),
+      });
     }
 
     if (ev.ackRequired && ev.urgency === "urgent" && jobs.some((j) => j.channel === "dashboard" && !j.skip)) {
@@ -387,6 +411,30 @@ export const processStaffFanOut = async (job: StaffFanOutJob) => {
   return rows.length;
 };
 
+/** The person's in-app notification list entry (+ live event), once per notice. */
+const writeListRow = async (
+  ev: EffectiveEvent,
+  job: Job,
+  meta: { entityType?: string; entityId?: string; actor: Types.ObjectId | null; dedupe: string },
+) => {
+  const receiver = job.recipient!;
+  const row = await createNotificationOnce({
+    receiver,
+    sender: meta.actor ?? receiver,
+    recipientRole: job.audience === "driver" ? USER_ROLES.DRIVER : undefined,
+    text: job.title,
+    description: job.body,
+    referenceId: meta.entityId,
+    screen: pushScreen(meta.entityType),
+    type: "user",
+    event: ev.key,
+    entityType: meta.entityType,
+    entityId: meta.entityId,
+    dedupeKey: meta.dedupe,
+  });
+  if (row) emitToUsers(receiver, `get-notification::${receiver}`, row);
+};
+
 /** Hands one delivery to its channel. Exported for resend / test send. */
 export const dispatchJob = async (
   ev: EffectiveEvent,
@@ -399,6 +447,8 @@ export const dispatchJob = async (
     /** `actorId` on live staff events (default null: e.g. a test send shows its toast). */
     actorId?: string | null;
     dedupe: string;
+    /** Trip status at send time, for app versions that read it from the push. */
+    bookingStatus?: string;
   },
 ) => {
   try {
@@ -425,22 +475,7 @@ export const dispatchJob = async (
     }
     if (job.channel === "push") {
       const receiver = job.recipient!;
-      await createNotificationOnce({
-        receiver,
-        sender: meta.actor ?? receiver,
-        recipientRole: job.audience === "driver" ? USER_ROLES.DRIVER : undefined,
-        text: job.title,
-        description: job.body,
-        referenceId: meta.entityId,
-        screen: pushScreen(meta.entityType),
-        type: "user",
-        event: ev.key,
-        entityType: meta.entityType,
-        entityId: meta.entityId,
-        dedupeKey: meta.dedupe,
-      }).then((row) => {
-        if (row) emitToUsers(receiver, `get-notification::${receiver}`, row);
-      });
+      await writeListRow(ev, job, meta);
       await sendPushNotification({
         userIds: String(receiver),
         title: job.title,
@@ -451,6 +486,8 @@ export const dispatchJob = async (
           event: ev.key,
           referenceId: meta.entityId ?? "",
           ...(meta.entityType === "booking" ? { tripId: meta.entityId ?? "" } : {}),
+          // Kept for app versions that read the trip status from the push (old pipeline sent it).
+          ...(meta.bookingStatus ? { bookingStatus: meta.bookingStatus } : {}),
         },
         deliveryIds: [String(deliveryId)],
       });

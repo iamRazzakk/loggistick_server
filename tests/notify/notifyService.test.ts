@@ -136,6 +136,20 @@ describe("notify()", () => {
     expect(smsQueue.add).not.toHaveBeenCalled();
   });
 
+  it("trip push off in the person's prefs: no push, but the in-app list entry is still written", async () => {
+    mockPeople[RIDER] = rider({ notificationPrefs: { push: { trip: false } } });
+    await notify("trip.approved", { booking, dedupeKey: "listonly" });
+    expect(byChannel("rider").push).toBe("skipped:preference_off");
+    expect(mockPush).not.toHaveBeenCalled();
+    const riderRows = mockCreateRow.mock.calls.filter((c: any[]) => c[0].type === "user" && String(c[0].receiver) === String(RIDER));
+    expect(riderRows).toHaveLength(1);
+  });
+
+  it("push carries the trip status for older app versions", async () => {
+    await notify("trip.approved", { booking: { ...booking, bookingStatus: "confirmed" } as any, dedupeKey: "status" });
+    expect((mockPush.mock.calls[0][0] as any).data.bookingStatus).toBe("confirmed");
+  });
+
   it("mandatory events ignore preferences", async () => {
     mockPeople[RIDER] = rider({ notificationPrefs: { email: { account: false } } });
     await notify("account.password_changed", { userId: RIDER, entityType: "user", entityId: RIDER });

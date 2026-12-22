@@ -443,10 +443,20 @@ export const noticeTripUpdated = (params: TripUpdateInput & {
       await notify("trip.no_show", { booking: after, actorId, vars: { reason: after.noShowReason ?? "" } });
     }
     if (p.enRoute) {
-      await notify("trip.driver_en_route", { booking: after, actorId });
+      await notify("trip.driver_en_route", {
+        booking: after,
+        actorId,
+        // Per assignment: after a reassignment the new driver's step is a new notice.
+        dedupeKey: `trip.driver_en_route:${id}:${after.assignSeq ?? 0}`,
+      });
     }
     if (p.arrived) {
-      await notify("trip.driver_arrived", { booking: after, actorId });
+      await notify("trip.driver_arrived", {
+        booking: after,
+        actorId,
+        // Per assignment: after a reassignment the new driver's step is a new notice.
+        dedupeKey: `trip.driver_arrived:${id}:${after.assignSeq ?? 0}`,
+      });
     }
     // N-91: to the rider, even when the rider closed it ("Pay now").
     if (p.completed) {
