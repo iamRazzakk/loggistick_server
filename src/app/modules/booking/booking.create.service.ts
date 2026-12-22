@@ -51,6 +51,9 @@ import {
   returnScheduleError,
 } from "./booking.roundTrip";
 import { limitsIn, noticeBookingBlocked, noticeTripsCreated } from "./booking.notify";
+import { assignmentFields, assignWarnings, MutationWarnings } from "./booking.assignment";
+import { manualPickupWarning, resolvePickupTimeSource } from "./booking.pickupTime";
+import { isDriverOnDuty } from "../driverduty";
 
 /** Set by the server only (status flow / audit), never taken from the body. */
 const SERVER_OWNED_FIELDS = [
@@ -74,6 +77,11 @@ const SERVER_OWNED_FIELDS = [
   "willCallStatus",
   "willCallRequestedAt",
   "willCallActivatedAt",
+  // QA 2026-12-22: set from the assigned driver / the server.
+  "vehicleId",
+  "vehicle",
+  "assignSeq",
+  "pickupTimeSource",
 ] as const;
 
 /** What a rider may not choose for their own booking (staff may). */
@@ -96,13 +104,31 @@ const daysFrom = (a: string, b: string) =>
 export const shiftDay = (day: string, n: number) =>
   n ? new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10) : day;
 
-export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) => {
+export const createBookingIntoDB = async (
+  user: JwtPayload,
+  payload: IBooking,
+  /** QA 2026-12-22: filled with plain-sentence warnings for the response. */
+  warnings: MutationWarnings = [],
+) => {
   // remove locked fare fields from payload
   for (const key of LOCKED_FARE_FIELDS) {
     delete payload[key];
   }
   const writable = payload as unknown as Record<string, unknown>;
+  // Request-only hints: whether the pickup is the suggestion or typed (D).
+  const pickupHints = {
+    pickupTimeSource: writable.pickupTimeSource,
+    suggestedPickupTime: writable.suggestedPickupTime,
+    routeDurationMinutes: writable.routeDurationMinutes,
+  };
+  delete writable.suggestedPickupTime;
+  delete writable.routeDurationMinutes;
   for (const key of SERVER_OWNED_FIELDS) delete writable[key];
+  payload.pickupTimeSource = resolvePickupTimeSource({
+    pickupTimeSource: pickupHints.pickupTimeSource,
+    suggestedPickupTime: pickupHints.suggestedPickupTime,
+    pickupTime: payload.pickupTime,
+  });
 
   const timeError = pickupAppointmentError(
     payload.pickupTime,
@@ -256,6 +282,12 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
   }
   applyServerFare(payload, legQuotes[0]);
 
+  // QA 2026-12-22 (C): booked with a driver = assigned now, with their vehicle.
+  if (payload.driverId) {
+    Object.assign(payload, await assignmentFields(payload.driverId));
+    payload.assignSeq = 1;
+  }
+
   /**
    * Every saved booking tells the dispatch dashboard (was: only rider
    * bookings still pending, and only one super admin). The staff member who
@@ -391,6 +423,24 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     }),
   ];
 
+  // QA 2026-12-22: warnings for the response (never block the booking).
+  if (payload.driverId) {
+    const onDuty = await isDriverOnDuty(String(payload.driverId)).catch(() => true);
+    warnings.push(
+      ...(await assignWarnings({
+        bookingId: null,
+        driverId: payload.driverId,
+        serviceDate: payload.serviceDate,
+        pickupTime: payload.pickupTime,
+        onDuty,
+      })),
+    );
+  }
+  if (payload.pickupTimeSource === "manual") {
+    const late = await manualPickupWarning(payload, pickupHints.routeDurationMinutes);
+    if (late) warnings.push(late);
+  }
+
   const reservationId = isRoundTrip ? randomUUID() : undefined;
   const returnDayOffset = isRoundTrip ? daysFrom(payload.serviceDate, returnDay) : 0;
   /**
@@ -414,6 +464,9 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     // A Will Call return is not dispatched until dispatch activates it.
     if (leg.willCall) {
       delete leg.driverId;
+      leg.vehicleId = null;
+      leg.vehicle = null;
+      leg.assignSeq = 0;
       if (leg.bookingStatus === "assigned") leg.bookingStatus = "confirmed";
     }
     applyServerFare(leg, legQuotes[1]);
@@ -527,6 +580,7 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     mobilityRequirements: String(doc.mobilityRequirements),
     payerSource: doc.payerSource ? String(doc.payerSource) : null,
     driverId: doc.driverId ? String(doc.driverId) : null,
+    vehicleId: doc.vehicleId ? String(doc.vehicleId) : null,
   });
   let created: unknown;
   try {

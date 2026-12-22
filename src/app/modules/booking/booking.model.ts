@@ -127,6 +127,34 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
       ref: "User",
       required: false,
     },
+    // QA 2026-12-22: vehicle of the assigned driver, set at assign time and
+    // cleared on unassign. `vehicle` is the copy the apps show.
+    vehicleId: {
+      type: Schema.Types.ObjectId,
+      ref: "Vehicle",
+      required: false,
+    },
+    vehicle: {
+      type: new Schema(
+        {
+          make: { type: String, default: null },
+          model: { type: String, default: null },
+          color: { type: String, default: null },
+          plate: { type: String, default: null },
+        },
+        { _id: false },
+      ),
+      required: false,
+      default: undefined,
+    },
+    // +1 on every assign / unassign / reassign (single and bulk).
+    assignSeq: { type: Number, default: 0 },
+    // Older bookings have no value: read as "suggested".
+    pickupTimeSource: {
+      type: String,
+      enum: ["suggested", "manual"],
+      default: "suggested",
+    },
     // Super-admin-only status. Always "completed"; hidden from every query
     // unless selected with "+adminStatus". Independent of bookingStatus.
     adminStatus: {
@@ -286,6 +314,8 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
             summary: { type: String, required: true },
             changes: { type: [Schema.Types.Mixed], default: undefined },
             reason: { type: String, maxlength: 1000 },
+            // Optional staff note on a cancel / no-show (QA 2026-12-22).
+            note: { type: String, maxlength: 500 },
           },
           { _id: false },
         ),

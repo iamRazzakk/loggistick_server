@@ -38,12 +38,14 @@ const isLngLat = (value: unknown): value is [number, number] =>
   Math.abs(value[1]) <= 90;
 
 const createBooking = catchAsync(async (req: Request, res: Response) => {
-  const booking = await BookingServices.createBookingIntoDB(req.user, req.body);
+  const warnings: string[] = [];
+  const booking = await BookingServices.createBookingIntoDB(req.user, req.body, warnings);
   sendResponse(res, {
     statusCode: StatusCodes.CREATED,
     success: true,
     message: "Booking created successfully",
     data: booking,
+    warnings,
   });
 });
 
@@ -140,17 +142,22 @@ const requestWillCallReturn = catchAsync(async (req: Request, res: Response) => 
   });
 });
 
+// Assign, unassign, edit, cancel and no-show all come here; `warnings` are
+// plain sentences for the dashboard's one toast (QA 2026-12-22).
 const updateBooking = catchAsync(async (req: Request, res: Response) => {
+  const warnings: string[] = [];
   const booking = await BookingServices.updateBookingInDB(
     req.params.id,
     req.body,
     req.user,
+    warnings,
   );
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,
     message: "Booking updated successfully",
     data: booking,
+    warnings,
   });
 });
 

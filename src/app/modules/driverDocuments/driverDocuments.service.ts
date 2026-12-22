@@ -580,6 +580,45 @@ export const expiredDocumentDutyBlock = async (driverId: string): Promise<string
   return `Your ${names} has expired. Upload a new one before going on duty.`;
 };
 
+/**
+ * QA 2026-12-22: required documents of a driver that expire within `days`
+ * (still valid today), for the assign warning. Earliest first.
+ */
+export const expiringRequiredDocuments = async (
+  driverId: string,
+  days = 7,
+  now = Date.now(),
+): Promise<{ name: string; expiresOn: Date }[]> => {
+  const requiredKeys = (await listCategories(false)).filter((c) => c.required).map((c) => c.key);
+  if (!requiredKeys.length) return [];
+  const docs = await DriverDocument.find({
+    driver: objectId(driverId, "driver id"),
+    superseded: false,
+    categoryKey: { $in: requiredKeys },
+    status: "approved",
+    expirationDate: { $ne: null, $gte: new Date(now), $lte: new Date(now + days * 24 * 60 * 60 * 1000) },
+  })
+    .select("categoryKey categoryName expirationDate")
+    .sort({ expirationDate: 1 })
+    .lean();
+  // A newer approved copy of the same document that is still valid later wins.
+  const seen = new Set<string>();
+  const out: { name: string; expiresOn: Date }[] = [];
+  for (const doc of docs as { categoryKey: string; categoryName: string; expirationDate: Date }[]) {
+    if (seen.has(doc.categoryKey)) continue;
+    seen.add(doc.categoryKey);
+    const newer = await DriverDocument.exists({
+      driver: objectId(driverId, "driver id"),
+      superseded: false,
+      categoryKey: doc.categoryKey,
+      status: "approved",
+      $or: [{ expirationDate: null }, { expirationDate: { $gt: new Date(doc.expirationDate) } }],
+    });
+    if (!newer) out.push({ name: doc.categoryName, expiresOn: doc.expirationDate });
+  }
+  return out;
+};
+
 // ---------- daily expiry job ----------
 
 const DAY_MS = 24 * 60 * 60 * 1000;

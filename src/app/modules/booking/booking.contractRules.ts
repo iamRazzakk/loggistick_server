@@ -121,24 +121,41 @@ export const loadCounty = async (input: ContractRuleInput) => {
   return county;
 };
 
+/** "Medical", "Medical or Work", "Medical, Work or Dialysis". */
+const orList = (items: string[]) =>
+  items.length <= 1
+    ? (items[0] ?? "")
+    : `${items.slice(0, -1).join(", ")} or ${items[items.length - 1]}`;
+
 /**
- * Client wording: "Booking not permitted. Personal trips outside Chesterfield
- * County are not allowed under this Funding Source policy."
+ * QA 2026-12-22 (F): plain wording that names the county and says what to do,
+ * e.g. "Personal trips are only available inside Chesterfield County. Choose
+ * a Medical or Work trip, or keep the pickup and drop-off inside Chesterfield
+ * County." `alternatives` = trip reasons this Funding Source allows in `zone`.
+ *
+ * PREVIOUS WORDING: "Booking not permitted. Personal trips outside
+ * Chesterfield County are not allowed under this Funding Source policy."
  */
 export const tripReasonBlockedMessage = (
   reason: string,
   zone: ZoneName,
   fundingSource?: string,
+  alternatives: string[] = [],
 ) => {
   const name = fundingSource?.trim();
-  // QA 2026-12-19: a bare "Chesterfield" read unclear; name the county the
-  // client's sentence names. Names that already say County/City/etc. stay as is.
+  // QA 2026-12-19: a bare "Chesterfield" read unclear; name the county.
+  // Names that already say County/City/etc. stay as is.
   const area = !name
     ? "the service area"
     : /\b(county|city|parish|borough|area|region|district)$/i.test(name)
       ? name
       : `${name} County`;
-  return `Booking not permitted. ${reason.trim()} trips ${zone} ${area} are not allowed under this Funding Source policy.`;
+  const trip = reason.trim();
+  const others = alternatives.map((r) => r.trim()).filter(Boolean);
+  const choose = others.length ? `Choose a ${orList(others)} trip` : "Choose another trip reason";
+  return zone === "outside"
+    ? `${trip} trips are only available inside ${area}. ${choose}, or keep the pickup and drop-off inside ${area}.`
+    : `${trip} trips are not available inside ${area}. ${choose}.`;
 };
 
 /** 0.5 → "30 minutes", 1 → "1 hour", 1.5 → "1 hour 30 minutes". */
@@ -311,7 +328,10 @@ export const evaluateContractRules = async (
     } else {
       const permission = zone === "inside" ? match.inside : match.outside;
       if (permission === "blocked") {
-        violations.push(tripReasonBlockedMessage(match.name, zone, county.name));
+        const allowedHere = reasons
+          .filter((row) => (zone === "inside" ? row.inside : row.outside) !== "blocked")
+          .map((row) => row.name);
+        violations.push(tripReasonBlockedMessage(match.name, zone, county.name, allowedHere));
       }
     }
   }
