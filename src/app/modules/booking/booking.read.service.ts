@@ -7,6 +7,7 @@ import {
 } from "../../../helpers/dataScope";
 import { assertRiderInScope } from "../user";
 import { Booking } from "./booking.model";
+import { autoAssignServiceDateRange } from "./booking.autoAssignWindow";
 import { JwtPayload } from "jsonwebtoken";
 import QueryBuilder from "../../builder/queryBuilder";
 import { Types } from "mongoose";
@@ -186,9 +187,15 @@ export const getAllApprovedBookingsFromDB = async (
   user: JwtPayload,
   query: Record<string, any>,
 ) => {
-  const { searchTerm, unassign, willCall, ...restQuery } = query;
+  const { searchTerm, unassign, willCall, autoAssign, ...restQuery } = query;
   const bookingFilter = await buildApprovedBookingFilter(searchTerm);
   applyWillCallFilter(bookingFilter, willCall);
+  // ?autoAssign=true: exactly what Auto-Assign would pick up (today and
+  // tomorrow, no waiting Will Call return), so its count matches the worker.
+  if (String(autoAssign ?? "").toLowerCase() === "true") {
+    bookingFilter.serviceDate = autoAssignServiceDateRange();
+    bookingFilter.willCallStatus = { $nin: ["awaiting", "requested"] };
+  }
 
   if (unassign !== undefined && String(unassign).trim() !== "") {
     const isUnassigned = String(unassign).toLowerCase() === "true";
