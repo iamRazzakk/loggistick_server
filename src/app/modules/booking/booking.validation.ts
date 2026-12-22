@@ -142,6 +142,18 @@ const tripTimestamp = z
   )
   .optional();
 
+/** Message for an edit that tries to empty a required field. */
+export const cannotBeEmptyMessage = (label: string) =>
+  `${label} is required and can't be empty.`;
+
+/** Optional on an edit; "" / spaces / null (an attempt to clear it) is refused. */
+const notClearable = (label: string) =>
+  z
+    .string({ error: cannotBeEmptyMessage(label) })
+    .trim()
+    .min(1, cannotBeEmptyMessage(label))
+    .optional();
+
 const updateBookingZodSchema = z.object({
   body: bookingBodySchema
     .partial()
@@ -157,6 +169,11 @@ const updateBookingZodSchema = z.object({
       driverDropOffAt: tripTimestamp,
       /** Why staff cancelled; goes into the trip audit trail only. */
       cancellationReason: z.string().trim().max(500).optional(),
+      // QA 2026-12-22 (R3-5): a required field can be left out of an edit
+      // (kept as it is) but not cleared with "" or null.
+      serviceDate: notClearable("Service date"),
+      appointmentTime: notClearable("Appointment time"),
+      pickupTime: notClearable("Pickup time"),
     })
     .superRefine((data, ctx) => {
       if (!data.pickupTime || !data.appointmentTime) return;
