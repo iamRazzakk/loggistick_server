@@ -47,7 +47,10 @@ jest.mock("../src/app/modules/systemLog", () => ({
   collectSystemLogChanges: () => [],
 }));
 jest.mock("../src/app/modules/booking/booking.events", () => ({ emitBookingStatus: jest.fn() }));
-jest.mock("../src/app/modules/booking/booking.notify", () => ({ noticeDriverAssigned: jest.fn() }));
+jest.mock("../src/app/modules/booking/booking.notify", () => ({
+  noticeDriverAssigned: jest.fn(),
+  coveredByNotify: jest.fn(() => ["rider", "driver"]),
+}));
 
 import { bulkAssignDrivers } from "../src/app/modules/booking/booking.bulkAssign";
 
