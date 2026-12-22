@@ -21,7 +21,6 @@ import {
 } from "./pricing/fareAdjustments";
 import { getTripPrice } from "./pricing/tripQuote";
 import { assertContractRulesBeforePrice } from "./booking.contractRules";
-import { notifyStaff } from "../../../helpers/notificationsHelper";
 import { emitBookingStatus } from "./booking.events";
 import {
   AUDITED_FIELDS,
@@ -58,7 +57,7 @@ import {
 import { WILL_CALL } from "./booking.roundTrip";
 import { clockToMinutes } from "../appApi";
 import { businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTime";
-import { noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
+import { coveredByNotify, noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
 
 
 /** Off-duty drivers can be assigned only to trips at least this far ahead. */
@@ -989,33 +988,29 @@ export const updateBookingInDB = async (
         ),
     );
 
-  // Live update for the rider's and driver's apps, also saved in their
-  // notification lists (see emitBookingStatus).
+  // Live update for the rider's and driver's apps (screens reload). The
+  // notice itself (list entry + push) comes from noticeTripUpdated below for
+  // every change the Notification Management catalog covers (QA-14: one
+  // notice per person); other changes keep this notice. The dispatch
+  // dashboard hears about a rider's cancel from the catalog too.
   if (statusChanged || paymentChanged || driverChanged || detailsChanged) {
     await emitBookingStatus(
       booking.toObject(),
       { rider: riderCopy, driver: driverCopy },
       actorId,
+      {
+        coveredByNotify: coveredByNotify({
+          before: existing.toObject(),
+          after: booking.toObject(),
+          actor: user,
+          isDriverArrival,
+          isNoShow,
+        }),
+      },
     );
   }
-
-  // Push: emitBookingStatus above sends it with the list entry (QA-08), to
-  // everyone who gets one, for every status / driver / detail change.
-  const cancelledNow =
-    booking.bookingStatus === "cancelled" &&
-    existing.bookingStatus !== "cancelled";
-  // Dispatch dashboard: the rider cancelled their own trip.
-  if (cancelledNow && user.role === USER_ROLES.USER) {
-    await notifyStaff({
-      event: "booking.cancelled",
-      text: `${ctx.riderName || "A rider"} cancelled trip #${ctx.tripNo}`,
-      description: `Trip on ${ctx.date}${ctx.time ? ` at ${ctx.time}` : ""} was cancelled by the rider.`,
-      entityType: "booking",
-      entityId: booking._id.toString(),
-      sender: actorId,
-    });
-  }
-  // The driver who was taken off the trip (reassigned or unassigned).
+  // The driver who was taken off the trip (reassigned or unassigned): live
+  // event only, notify("trip.driver_removed") sends the notice.
   if (
     previousDriverId &&
     previousDriverId !== driverId &&

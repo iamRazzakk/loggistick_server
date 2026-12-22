@@ -70,6 +70,8 @@ const created: any[] = [];
 jest.mock("../../src/app/modules/notification", () => ({
   Notification: {
     create: async (doc: any) => (created.push(doc), { _id: `n${created.length}`, ...doc }),
+    // Staff fan-out: one insert for all rows (HLD 2026-12-22 §3G).
+    insertMany: async (docs: any[]) => docs.map((doc) => (created.push(doc), { _id: `n${created.length}`, ...doc })),
   },
 }));
 jest.mock("../../src/queue/pushNotification.queue", () => ({

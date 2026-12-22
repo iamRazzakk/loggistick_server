@@ -12,7 +12,7 @@ import { collectSystemLogChanges, SystemLogServices } from "../systemLog";
 import { buildTripContext, tripStatusCopy } from "./booking.notificationCopy";
 import { emitBookingStatus } from "./booking.events";
 import { buildAuditEntry, pushAudit } from "./booking.audit";
-import { noticeDriverAssigned } from "./booking.notify";
+import { coveredByNotify, noticeDriverAssigned } from "./booking.notify";
 import { scheduleTripTimers } from "../notify";
 
 export type BulkAssignPayload = {
@@ -159,14 +159,15 @@ export const bulkAssignDrivers = async (
     const ctx = await buildTripContext(updated);
     const driverCopy = tripStatusCopy("assigned", "driver", ctx);
     const riderCopy = tripStatusCopy("assigned", "rider", ctx);
-    // Live update for the driver's and rider's apps, also saved in both
-    // notification lists (same as a single assign).
+    // Live update for the driver's and rider's apps (screens reload). The
+    // "driver assigned" notice itself comes from noticeDriverAssigned below
+    // (QA-14: one alert per assignment, same as a single assign).
     await emitBookingStatus(
       updated,
       { rider: riderCopy, driver: driverCopy },
       actorId,
+      { coveredByNotify: coveredByNotify({ before: { ...updated, driverId: null }, after: updated, actor: user }) },
     );
-    // emitBookingStatus also pushes both (QA-08).
     // QA-14: N-30 / N-60 (+ N-37 schedule conflict check) and trip timers.
     void noticeDriverAssigned(updated, user);
     void scheduleTripTimers(updated as never);

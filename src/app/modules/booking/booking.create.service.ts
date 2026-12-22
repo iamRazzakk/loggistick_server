@@ -16,7 +16,6 @@ import {
 import { User } from "../user";
 import { USER_ROLES } from "../../../enums/user";
 import {
-  pendingBookingNotificationCopy,
   presentBookingForViewer,
   presentBookingsForViewer,
   toBookingErrorMessage,
@@ -32,12 +31,8 @@ import {
   evaluateRecurringDates,
 } from "./booking.contractRules";
 import { parseSelectedRouteMiles, toMoney } from "./pricing/tripPricing";
-import {
-  notifyStaff,
-  sendNotifications,
-  sendPushNotification,
-} from "../../../helpers/notificationsHelper";
-import { buildTripContext, shortDate, tripStatusCopy } from "./booking.notificationCopy";
+import { notifyStaff } from "../../../helpers/notificationsHelper";
+import { shortDate } from "./booking.notificationCopy";
 import { LOCKED_FARE_FIELDS } from "./booking.constant";
 import { pickupAppointmentError } from "../appApi";
 import { BOOKING_JOB_WAIT_MS } from "./booking.constant";
@@ -128,7 +123,7 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     payload.isApproved = "approved";
     if (payload.driverId) await assertAssignableDriver(payload.driverId);
     payload.bookingStatus = payload.driverId ? "assigned" : "confirmed";
-    // The driver is notified after the booking is saved (see notifyAssignment),
+    // The driver is notified after the booking is saved (noticeTripsCreated),
     // so the text can carry the trip number and the rider's name.
   } else {
     payload.isApproved = "pending";
@@ -257,118 +252,30 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
   applyServerFare(payload, legQuotes[0]);
 
   /**
-   * Every saved booking tells the dispatch dashboard (was: only rider
-   * bookings still pending, and only one super admin). The staff member who
-   * made it is not told about their own booking. A recurring series is one
-   * notice for all its trips (count + ids), linked to the first trip.
-   * Round trip without a return time = will-call return: its own notice.
-   * The rider gets a booking confirmation. Never throws.
+   * Round trip without a return time = will-call return: dispatch gets its
+   * own notice that opens the return leg. The booking itself (rider
+   * confirmation, dispatch dashboard, driver assigned) is announced by
+   * noticeTripsCreated through Notification Management (QA-14: one pipeline,
+   * one notice per person). Never throws.
    */
-  const notifyBookingCreated = async (
-    bookingIds: string[],
-    opts: { returnLegId?: string } = {},
-  ) => {
-    if (!bookingIds.length) return;
+  const notifyWillCallReturn = async (bookingId: string, returnLegId?: string) => {
+    if (payload.tripType !== "round-trip" || payload.returnTime) return;
     try {
-      const first = bookingIds[0];
-      const count = bookingIds.length;
       const rider = await User.findById(payload.userId)
         .select("firstName middleName lastName")
         .lean();
-      const copy = pendingBookingNotificationCopy(rider, payload);
-      const name = userDisplayName(rider);
-      const pending = payload.isApproved !== "approved";
       await notifyStaff({
-        event: "booking.created",
-        text: count > 1 ? `${name} booked ${count} recurring trips` : copy.text,
-        description: `${copy.description}${pending ? " Waiting for approval." : ""}`,
-        entityType: count > 1 ? "booking_series" : "booking",
-        entityId: first,
+        event: "booking.will_call",
+        text: `Will-call return for ${userDisplayName(rider)}`,
+        description: `Round trip on ${shortDate(payload.serviceDate)} with a will-call return: the rider calls when ready to go back.`,
+        entityType: "booking",
+        // Opens the return leg itself (the one dispatch activates).
+        entityId: returnLegId ?? bookingId,
         sender: user.id,
         excludeUserIds: [user.id],
-        data: { bookingIds, count, pending },
-      });
-      const willCall = payload.tripType === "round-trip" && !payload.returnTime;
-      if (willCall) {
-        await notifyStaff({
-          event: "booking.will_call",
-          text: `Will-call return for ${name}`,
-          description: `Round trip on ${shortDate(payload.serviceDate)} with a will-call return: the rider calls when ready to go back.`,
-          entityType: "booking",
-          // Opens the return leg itself (the one dispatch activates).
-          entityId: opts.returnLegId ?? first,
-          sender: user.id,
-          excludeUserIds: [user.id],
-        });
-      }
-      const riderCopy = pending
-        ? {
-            title: "Booking request received",
-            body:
-              count > 1
-                ? `Your ${count} recurring trips were received and are waiting for approval.`
-                : `Your trip on ${shortDate(payload.serviceDate)} at ${payload.pickupTime} was received and is waiting for approval.`,
-          }
-        : {
-            title: "Booking confirmed",
-            body:
-              count > 1
-                ? `Your ${count} recurring trips are confirmed.`
-                : `Your trip on ${shortDate(payload.serviceDate)} at ${payload.pickupTime} is confirmed.`,
-          };
-      if (String(payload.userId) !== String(user.id) || actor?.role === USER_ROLES.USER) {
-        await sendNotifications({
-          receiver: payload.userId,
-          sender: user.id,
-          recipientRole: USER_ROLES.USER,
-          text: riderCopy.title,
-          description: riderCopy.body,
-          referenceId: first,
-          screen: "booking",
-          type: "user",
-          event: "booking.confirmed",
-          dedupeKey: `booking.confirmed:${first}:${pending ? "received" : "confirmed"}`,
-        });
-      }
-    } catch (error) {
-      errorLogger.error("Booking created notice failed", error);
-    }
-  };
-
-  /** Staff booked with a driver: tell the driver (dynamic text). */
-  const notifyAssignment = async (
-    booking: { _id: unknown; userId?: unknown; driverId?: unknown },
-    count = 1,
-  ) => {
-    if (!booking.driverId) return;
-    try {
-      const ctx = await buildTripContext(booking);
-      const referenceId = String(booking._id);
-      const data = { screen: "booking", referenceId, bookingStatus: "assigned" };
-      const driverCopy =
-        count > 1
-          ? {
-              title: `${count} new trips assigned`,
-              body: `Recurring trips with ${ctx.riderName}, first one on ${ctx.date}${ctx.time ? ` at ${ctx.time}` : ""}.`,
-            }
-          : tripStatusCopy("assigned", "driver", ctx);
-      await sendNotifications({
-        receiver: booking.driverId,
-        sender: user.id,
-        text: driverCopy.title,
-        description: driverCopy.body,
-        referenceId,
-        screen: "booking",
-        type: "user",
-      });
-      // Push goes only to the assigned driver (riders get a push only on arrival).
-      await sendPushNotification({
-        userIds: String(booking.driverId),
-        ...driverCopy,
-        data,
       });
     } catch (error) {
-      // The booking is saved; a failed notification must not fail the request.
+      errorLogger.error("Will-call return notice failed", error);
     }
   };
 
@@ -442,9 +349,7 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
       throw error;
     }
     await rememberAddresses();
-    await notifyBookingCreated([String(outId)], { returnLegId: String(retId) });
-    await notifyAssignment(createdOut.toObject());
-    if (createdRet.driverId) await notifyAssignment(createdRet.toObject());
+    await notifyWillCallReturn(String(outId), String(retId));
     void noticeTripsCreated({
       trips: [createdOut.toObject(), createdRet.toObject()],
       actor: user,
@@ -460,8 +365,7 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
   if (!payload.recurringBooking) {
     const created = await Booking.create(payload);
     await rememberAddresses();
-    await notifyBookingCreated([created._id.toString()]);
-    await notifyAssignment(created.toObject());
+    await notifyWillCallReturn(created._id.toString());
     void noticeTripsCreated({
       trips: [created.toObject()],
       actor: user,
@@ -568,10 +472,7 @@ export const createBookingIntoDB = async (user: JwtPayload, payload: IBooking) =
     driverId?: unknown;
   }[];
   if (trips.length) await rememberAddresses();
-  await notifyBookingCreated(trips.map((trip) => String(trip._id)));
-  if (trips.length) {
-    await notifyAssignment(trips[0], trips.length);
-  }
+  if (trips[0]) await notifyWillCallReturn(String(trips[0]._id));
   void noticeTripsCreated({
     trips,
     actor: user,

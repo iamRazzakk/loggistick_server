@@ -21,15 +21,17 @@ import { smsQueue, SEND_SMS_JOB } from "../../../queue/sms.queue";
 import { maskPhone, smsConfigured, toE164 } from "../../../services/sms.service";
 import {
   ADMIN_NOTIFICATION_EVENT,
+  STAFF_FANOUT_JOB,
+  actorIdOf,
   createNotificationOnce,
+  createNotificationsOnce,
   dashboardLink,
   emitToUsers,
+  enqueueStaffJob,
   sendPushNotification,
 } from "../../../helpers/notificationsHelper";
-import { getDispatcherAllowedSet } from "../../../helpers/dispatcherRouteCache";
-import { getDataScope, isFundingSourceInScope } from "../../../helpers/dataScope";
-import { hasPermission } from "../../../util/permissionRouteList";
-import { User, holdsRoleFilter, deviceTokensOf } from "../user";
+import { staffRecipients } from "../../../helpers/staffRecipients";
+import { User, deviceTokensOf } from "../user";
 import type { NotificationEntityType } from "../notification";
 import { Audience, Channel, STAFF_AUDIENCES, renderTemplate } from "./notify.catalog";
 import { INotifySettings, NotificationDelivery } from "./notify.model";
@@ -50,6 +52,12 @@ export type NotifyContext = {
   countyId?: unknown;
   /** Who did it: gets no notice, and is the sender of in-app rows. */
   actorId?: unknown;
+  /**
+   * Who did it when they still get the notice (a rider confirming their own
+   * request, a dispatcher warned about their own assignment). Only sent as
+   * `actorId` on the live staff event, so their dashboard shows no toast.
+   */
+  causedBy?: unknown;
   excludeUserIds?: unknown[];
   vars?: Record<string, unknown>;
   /** Same key = same notice (defaults to event + record). Add a revision for repeats. */
@@ -106,7 +114,7 @@ type Job = {
   recipient: Types.ObjectId | null;
   /** email address or phone for email/sms; staff list for dashboard. */
   to?: string;
-  staff?: { _id: Types.ObjectId; role: string }[];
+  staff?: { _id: unknown; role: string }[];
   title: string;
   body: string;
   name?: string;
@@ -159,26 +167,11 @@ export const markDelivery = async (
 };
 
 /** Super admins, plus dispatchers allowed on the page and inside their data scope. */
-const staffFor = async (audience: Audience, ev: EffectiveEvent, countyId: unknown) => {
-  const admins = await User.find({ isBanned: { $ne: true }, role: USER_ROLES.SUPER_ADMIN })
-    .select("_id role")
-    .lean<{ _id: Types.ObjectId; role: string }[]>();
-  if (audience === "admin" || !ev.staffRoute) return admins;
-  const dispatchers = await User.find({ isBanned: { $ne: true }, ...holdsRoleFilter(USER_ROLES.DISPATCHER) })
-    .select("_id")
-    .lean<{ _id: Types.ObjectId }[]>();
-  const allowed: { _id: Types.ObjectId; role: string }[] = [];
-  for (const d of dispatchers) {
-    const set = await getDispatcherAllowedSet(String(d._id));
-    if (!hasPermission(set, ev.staffRoute, "view")) continue;
-    if (countyId != null) {
-      const scope = await getDataScope({ id: String(d._id), role: USER_ROLES.DISPATCHER });
-      if (scope && !isFundingSourceInScope(scope, countyId)) continue;
-    }
-    allowed.push({ _id: d._id, role: USER_ROLES.DISPATCHER });
-  }
-  return [...admins, ...allowed];
-};
+const staffFor = (audience: Audience, ev: EffectiveEvent, countyId: unknown) =>
+  staffRecipients({
+    route: audience === "admin" ? null : ev.staffRoute,
+    fundingSource: countyId != null ? async () => ({ countyId }) : undefined,
+  });
 
 /** Staff email / SMS go to the routing lists, never to every employee. */
 const staffAddresses = (audience: Audience, ev: EffectiveEvent, s: INotifySettings, kind: "email" | "sms") => {
@@ -222,6 +215,7 @@ export const notify = async (key: string, ctx: NotifyContext = {}): Promise<Noti
     const countyId = ctx.countyId ?? b?.countyId;
     const baseKey = ctx.dedupeKey ?? `${key}:${entityId ?? ""}`;
     const actor = oid(ctx.actorId);
+    const actorId = actorIdOf(oid(ctx.actorId ?? ctx.causedBy));
     const excluded = new Set([...(ctx.excludeUserIds ?? []), ctx.actorId].map((v) => String(oid(v) ?? "")).filter(Boolean));
 
     const ids: Partial<Record<Audience, Types.ObjectId | null>> = {
@@ -315,7 +309,7 @@ export const notify = async (key: string, ctx: NotifyContext = {}): Promise<Noti
         continue;
       }
       result.queued += 1;
-      await dispatchJob(ev, job, row._id, { entityType, entityId, actor, dedupe: baseKey });
+      await dispatchJob(ev, job, row._id, { entityType, entityId, actor, actorId, dedupe: baseKey });
     }
 
     if (ev.ackRequired && ev.urgency === "urgent" && jobs.some((j) => j.channel === "dashboard" && !j.skip)) {
@@ -327,54 +321,106 @@ export const notify = async (key: string, ctx: NotifyContext = {}): Promise<Noti
   return result;
 };
 
+/** One dashboard notice for a list of staff (run inline or as a queued job). */
+export type StaffFanOutJob = {
+  deliveryId: string;
+  event: string;
+  title: string;
+  body: string;
+  urgency: EffectiveEvent["urgency"];
+  ackRequired: boolean;
+  entityType?: string;
+  entityId?: string;
+  link: string;
+  /** Sender of the rows (the actor), else each member. */
+  sender: string | null;
+  /** `actorId` on the live event: who did it, null for system events. */
+  actorId: string | null;
+  dedupe: string;
+  staff: { _id: string; role: string }[];
+};
+
+/**
+ * Bell rows for every member in one insert (repeats dropped by the unique
+ * dedupe key), then the live `admin:notification` only for rows actually
+ * written, then the delivery row. Throws on a database error (job retries).
+ */
+export const processStaffFanOut = async (job: StaffFanOutJob) => {
+  const rows = await createNotificationsOnce(
+    job.staff.map((member) => ({
+      receiver: member._id,
+      sender: job.sender ?? member._id,
+      recipientRole: member.role,
+      text: job.title,
+      description: job.body,
+      referenceId: job.entityId,
+      screen: job.entityType === "driver_application" ? "driver_application" : "booking",
+      type: "admin",
+      event: job.event,
+      entityType: job.entityType,
+      entityId: job.entityId,
+      link: job.link,
+      dedupeKey: job.dedupe,
+      urgency: job.urgency,
+      ackRequired: job.ackRequired,
+    })),
+  );
+  for (const row of rows) {
+    // Passive events: bell only, no toast.
+    emitToUsers(row.receiver, ADMIN_NOTIFICATION_EVENT, {
+      _id: String(row._id),
+      text: job.title,
+      description: job.body,
+      event: job.event,
+      entityType: job.entityType,
+      entityId: job.entityId,
+      referenceId: job.entityId,
+      link: job.link,
+      createdAt: row.createdAt,
+      urgency: job.urgency,
+      ackRequired: job.ackRequired,
+      silent: job.urgency === "passive",
+      actorId: job.actorId,
+    });
+  }
+  await markDelivery(job.deliveryId, rows.length ? "sent" : "skipped", rows.length ? {} : { reason: "already_notified" });
+  return rows.length;
+};
+
 /** Hands one delivery to its channel. Exported for resend / test send. */
 export const dispatchJob = async (
   ev: EffectiveEvent,
   job: Job,
   deliveryId: unknown,
-  meta: { entityType?: string; entityId?: string; actor: Types.ObjectId | null; dedupe: string },
+  meta: {
+    entityType?: string;
+    entityId?: string;
+    actor: Types.ObjectId | null;
+    /** `actorId` on live staff events (default null: e.g. a test send shows its toast). */
+    actorId?: string | null;
+    dedupe: string;
+  },
 ) => {
   try {
     if (job.channel === "dashboard") {
       const link = meta.entityType && meta.entityId ? dashboardLink(meta.entityType as NotificationEntityType, meta.entityId) : "/notifications";
-      let delivered = 0;
-      for (const member of job.staff ?? []) {
-        const row = await createNotificationOnce({
-          receiver: member._id,
-          sender: meta.actor ?? member._id,
-          recipientRole: member.role,
-          text: job.title,
-          description: job.body,
-          referenceId: meta.entityId,
-          screen: meta.entityType === "driver_application" ? "driver_application" : "booking",
-          type: "admin",
-          event: ev.key,
-          entityType: meta.entityType,
-          entityId: meta.entityId,
-          link,
-          dedupeKey: meta.dedupe,
-          urgency: ev.urgency,
-          ackRequired: Boolean(ev.ackRequired && ev.urgency === "urgent"),
-        });
-        if (!row) continue;
-        delivered += 1;
-        // Passive events: bell only, no toast.
-        emitToUsers(member._id, ADMIN_NOTIFICATION_EVENT, {
-          _id: String(row._id),
-          text: job.title,
-          description: job.body,
-          event: ev.key,
-          entityType: meta.entityType,
-          entityId: meta.entityId,
-          referenceId: meta.entityId,
-          link,
-          createdAt: row.createdAt,
-          urgency: ev.urgency,
-          ackRequired: Boolean(ev.ackRequired && ev.urgency === "urgent"),
-          silent: ev.urgency === "passive",
-        });
-      }
-      await markDelivery(deliveryId, delivered ? "sent" : "skipped", delivered ? {} : { reason: "already_notified" });
+      const fanOut: StaffFanOutJob = {
+        deliveryId: String(deliveryId),
+        event: ev.key,
+        title: job.title,
+        body: job.body,
+        urgency: ev.urgency,
+        ackRequired: Boolean(ev.ackRequired && ev.urgency === "urgent"),
+        entityType: meta.entityType,
+        entityId: meta.entityId,
+        link,
+        sender: meta.actor ? String(meta.actor) : null,
+        actorId: meta.actorId ?? null,
+        dedupe: meta.dedupe,
+        staff: (job.staff ?? []).map((m) => ({ _id: String(m._id), role: m.role })),
+      };
+      // Off the request path: the notify worker writes the rows (inline if no queue).
+      if (!(await enqueueStaffJob(STAFF_FANOUT_JOB, fanOut))) await processStaffFanOut(fanOut);
       return;
     }
     if (job.channel === "push") {

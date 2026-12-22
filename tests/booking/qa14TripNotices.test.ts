@@ -109,7 +109,7 @@ describe("created", () => {
     await noticeTripsCreated({ trips: [trip()], actor: staff });
     expect(events()).toEqual(["trip.requested", "trip.driver_assigned"]);
     expect(callOf("trip.requested").actorId).toBe(STAFF);
-    expect(callOf("trip.driver_assigned")).toMatchObject({ actorId: STAFF, dedupeKey: `trip.driver_assigned:${TRIP}:${DRIVER}` });
+    expect(callOf("trip.driver_assigned")).toMatchObject({ actorId: STAFF, dedupeKey: `trip.driver_assigned:${TRIP}:${DRIVER}:0` });
   });
 
   it("same-day pickup (within 24 h) vs far ahead", async () => {

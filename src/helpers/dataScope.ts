@@ -5,6 +5,7 @@ import ApiError from "../errors/ApiErrors";
 import { USER_ROLES } from "../enums/user";
 import { User } from "../app/modules/user";
 import { County } from "../app/modules/serviceAndTariff";
+import { invalidateStaffRecipients } from "./staffRecipientCache";
 
 /**
  * QA-17 data scope: which Funding Sources' data a dashboard user may see.
@@ -96,6 +97,8 @@ export const getDataScope = async (actor?: JwtPayload | null): Promise<DataScope
 export const invalidateDataScope = (userId?: string): void => {
   if (userId) cache.delete(userId);
   else cache.clear();
+  // Staff notice recipients (permissions + scope) are cached too.
+  invalidateStaffRecipients();
 };
 
 // ---------------------------------------------------------------------------
