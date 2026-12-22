@@ -397,6 +397,21 @@ const defs: EventDef[] = [
     },
   },
   {
+    // QA 12/22 round 6 #9: staff moved the trip back to Pending Review (the
+    // driver, if any, is taken off). The rider hears this instead of
+    // "driver change"; the removed driver still gets "trip.driver_removed".
+    key: "trip.back_to_review",
+    ids: ["N-34"],
+    label: "Trip moved back to review",
+    category: "trip",
+    urgency: "normal",
+    channels: { rider: ["push"] },
+    staffRoute: "/bookings",
+    templates: {
+      rider: T("Trip under review", `${TRIP} on ${WHEN} is under review again. We'll let you know when it's confirmed.`),
+    },
+  },
+  {
     key: "trip.rule_override",
     ids: ["N-36", "N-105"],
     label: "Dispatcher override / manual administrative override",

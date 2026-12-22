@@ -238,15 +238,29 @@ const averageDriverRating = async (driverId: Types.ObjectId | string) => {
   return row?.avg ?? 0;
 };
 
+/** Rider fields staff get on GET /booking/:id (as on the Trip History list, plus email). */
+export const BY_ID_RIDER_FIELDS = "firstName lastName middleName profile contact email dateOfBirth";
+
 // get booking by id
 export const getBookingByIdFromDB = async (id: string, user: JwtPayload) => {
   assertObjectId(id, "booking id");
-  const booking = await Booking.findById(id)
-    .populate({
-      path: "driverId",
-      select: "firstName lastName middleName profile contact",
-    })
-    .lean();
+  const query = Booking.findById(id).populate({
+    path: "driverId",
+    select: "firstName lastName middleName profile contact",
+  });
+  // QA 12/22 round 6 #1: staff open a trip by id from a notification. Without
+  // these the dashboard showed rider "Rider", mobility Unknown and the wrong
+  // funding source. Same fields as the Trip History list. Riders and drivers
+  // keep the response they had (ids), which their apps read.
+  if (STAFF.has(user.role)) {
+    query.populate([
+      { path: "userId", select: BY_ID_RIDER_FIELDS },
+      { path: "mobilityRequirements", select: "name price icon" },
+      { path: "payerSource", select: "name type" },
+      { path: "countyId", select: "name programName" },
+    ]);
+  }
+  const booking = await query.lean();
 
   if (!booking) return [];
   // QA-17: outside the user's Funding Sources reads the same as missing.

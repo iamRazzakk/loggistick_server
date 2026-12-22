@@ -27,6 +27,7 @@ import {
 import { User } from "../user";
 import { Booking } from "./booking.model";
 import { awaitingApproval } from "./booking.audit";
+import { STAFF } from "./booking.constant";
 import type { TripAudience } from "./booking.events";
 
 /** A saved trip: Mongoose document or lean object. */
@@ -388,6 +389,12 @@ const planTripUpdate = (params: TripUpdateInput) => {
     newDriver,
     driverRemoved: Boolean(prevDriver) && prevDriver !== newDriver,
     driverAssigned: Boolean(newDriver) && newDriver !== prevDriver,
+    // QA 12/22 round 6 #9: staff moved it back to Pending Review.
+    backToReview:
+      STAFF.has(String(params.actor?.role ?? "")) &&
+      after.bookingStatus === "pending" &&
+      after.isApproved === "pending" &&
+      !awaitingApproval(before),
   };
 };
 
@@ -411,6 +418,7 @@ export const coveredByNotify = (params: TripUpdateInput): TripAudience[] => {
     p.willCallActivated && "trip.will_call_activated",
     p.changes && "trip.changed",
     p.driverAssigned && "trip.driver_assigned",
+    p.backToReview && "trip.back_to_review",
   ].filter((k): k is string => Boolean(k));
   const covered = new Set<TripAudience>();
   for (const key of keys) {
@@ -419,7 +427,12 @@ export const coveredByNotify = (params: TripUpdateInput): TripAudience[] => {
     if (channels.driver?.length) covered.add("driver");
   }
   // Unassigned (no new driver): the rider hears "driver change" from notify.
-  if (p.driverRemoved && !p.driverAssigned && NOTIFY_EVENTS["trip.driver_removed"]?.channels.rider?.length) {
+  if (
+    p.driverRemoved &&
+    !p.driverAssigned &&
+    !p.backToReview &&
+    NOTIFY_EVENTS["trip.driver_removed"]?.channels.rider?.length
+  ) {
     covered.add("rider");
   }
   return [...covered];
@@ -514,11 +527,28 @@ export const noticeTripUpdated = (params: TripUpdateInput & {
     // N-34 / N-35 (named after the removed driver); N-30 / N-60 for the new one.
     // A reassignment tells the rider and staff once ("driver assigned"); the
     // removed driver still hears that they are off the trip.
+    // QA 12/22 round 6 #9: back to Pending Review tells the rider "under
+    // review again" (not "driver change"); staff and the removed driver keep
+    // the "driver removed" notice.
+    if (p.backToReview) {
+      await notify("trip.back_to_review", {
+        booking: after,
+        actorId,
+        // Once per move (the save time), so a later move back is told again.
+        dedupeKey: `trip.back_to_review:${id}:${new Date(
+          ((after as { updatedAt?: unknown }).updatedAt as string) ?? Date.now(),
+        ).getTime() || Date.now()}`,
+      });
+    }
     if (p.driverRemoved) {
       await notify("trip.driver_removed", {
         booking: { ...after, driverId: before.driverId },
         actorId,
-        ...(p.driverAssigned ? { only: ["driver" as const] } : {}),
+        ...(p.driverAssigned
+          ? { only: ["driver" as const] }
+          : p.backToReview
+            ? { only: ["driver" as const, "dispatch" as const, "admin" as const] }
+            : {}),
         dedupeKey: `trip.driver_removed:${id}:${p.prevDriver}:${after.assignSeq ?? Date.now()}`,
       });
     }
