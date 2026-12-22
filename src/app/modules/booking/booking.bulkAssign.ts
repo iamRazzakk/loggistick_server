@@ -15,6 +15,7 @@ import { buildAuditEntry, pushAudit } from "./booking.audit";
 import { coveredByNotify, noticeDriverAssigned } from "./booking.notify";
 import { scheduleTripTimers } from "../notify";
 import { ASSIGN_SEQ_INC, assignmentFields } from "./booking.assignment";
+import { autoAssignServiceDateRange } from "./booking.autoAssignWindow";
 
 export type BulkAssignPayload = {
   bookingIds?: string[];
@@ -83,6 +84,8 @@ export const bulkAssignDrivers = async (
     driverId: { $in: [null] },
     // A Will Call return waits for dispatch to activate it.
     willCallStatus: { $nin: ["awaiting", "requested"] },
+    // QA 12/22 round 5: only today's and tomorrow's trips, never past ones.
+    serviceDate: autoAssignServiceDateRange(),
   };
   const pickedBookings = toObjectIds(payload.bookingIds);
   if (pickedBookings.length) bookingFilter._id = { $in: pickedBookings };

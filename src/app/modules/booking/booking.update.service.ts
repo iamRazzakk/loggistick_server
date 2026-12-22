@@ -593,6 +593,19 @@ export const updateBookingInDB = async (
   delete (payload as Partial<IBooking>).vehicle;
   delete (payload as Partial<IBooking>).assignSeq;
   delete (payload as Partial<IBooking>).pickupTimeSource;
+  // QA 12/22 round 5 #8 (product decision): moving a trip back to Pending
+  // Review takes its driver off, through the normal unassign path below
+  // (vehicle cleared, assignSeq +1, audit, one "trip.driver_removed" notice).
+  // PREVIOUS BEHAVIOUR: the driver stayed on the trip.
+  if (
+    STAFF.has(user.role) &&
+    payload.bookingStatus === "pending" &&
+    existing.bookingStatus !== "pending" &&
+    existing.driverId &&
+    payload.driverId === undefined
+  ) {
+    payload.driverId = null as unknown as IBooking["driverId"];
+  }
   const driverChanging =
     STAFF.has(user.role) && driverChanges(existing.driverId, payload.driverId);
   if (driverChanging) {

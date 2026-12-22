@@ -245,7 +245,15 @@ export const noticeTripsCreated = (params: {
     const hours = (await getNotifySettings()).timing?.sameDayHours ?? 0;
     const at = pickupInstant(first.serviceDate, first.pickupTime);
     if (hours > 0 && at != null && at - Date.now() <= hours * 3_600_000) {
-      await notify("trip.same_day_requested", { booking: first, ...who });
+      // QA 12/22 round 5 #16: a same-day trip staff saved already Confirmed /
+      // Assigned has told the rider "is confirmed" (trip.approved above), so
+      // "We received your same-day request... Dispatch is on it." goes to
+      // staff only. A request still waiting for approval keeps the rider text.
+      await notify("trip.same_day_requested", {
+        booking: first,
+        ...who,
+        ...(first.isApproved === "approved" ? { only: ["dispatch" as const, "admin" as const] } : {}),
+      });
     }
     // A series tells the driver once (first trip), like the old notice.
     for (const trip of params.recurring ? [first] : trips) {
