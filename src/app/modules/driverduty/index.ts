@@ -14,3 +14,4 @@ export {
 } from "./driverduty.constants";
 // Last: the processor loads the duty queue, which imports the constants above.
 export { endDutyIfOnDuty } from "./driverduty.processor";
+export { onDutyDriverIds } from "./driverduty.onDuty";

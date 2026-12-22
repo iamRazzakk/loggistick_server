@@ -14,6 +14,7 @@ import {
 import { NotificationEvent } from "../notification";
 import { activationBlockers } from "../driverDocuments";
 import { notify } from "../notify";
+import { onDutyDriverIds } from "../driverduty";
 
 /**
  * Never sent to the dashboard. Dispatchers can read this list, and these are
@@ -308,8 +309,19 @@ const getAllDriverFromDB = async (query: Record<string, any>) => {
     assignments.map((assignment) => [String(assignment.driverId), assignment]),
   );
 
+  // QA 12/22 round 3 (R3-2): "on duty" here is the same thing Operations
+  // counts (an open duty session), not the copy on the user, which can be
+  // left behind. If duty can't be read, the saved value is shown.
+  let onDuty: Set<string> | null = null;
+  try {
+    onDuty = await onDutyDriverIds(data.map((driver) => driver._id));
+  } catch (error) {
+    errorLogger.error("Driver list: on-duty lookup failed", error);
+  }
+
   const enriched = data.map((driver) => ({
     ...driver,
+    ...(onDuty ? { isOnDuty: onDuty.has(String(driver._id)) } : {}),
     vehicleAssign: assignmentByDriver.get(String(driver._id)) ?? null,
   }));
 
