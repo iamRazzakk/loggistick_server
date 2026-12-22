@@ -92,22 +92,13 @@ export const pendingReviewFilter = (): Record<string, unknown> => ({
 
 export const buildPendingBookingFilter = async (searchTerm?: string) => {
   const filter: Record<string, unknown> = pendingReviewFilter();
-  const term = String(searchTerm ?? "").trim();
-  if (!term) return filter;
+  const rawTerm = String(searchTerm ?? "").trim();
+  if (!rawTerm) return filter;
 
-  const or: Record<string, unknown>[] = [];
-
-  if (/^[a-f0-9]{6}$/i.test(term)) {
-    or.push({
-      $expr: {
-        $regexMatch: {
-          input: { $toString: "$_id" },
-          regex: `${term}$`,
-          options: "i",
-        },
-      },
-    });
-  }
+  // QA 12/22 round 5 #13: same trip-number matcher as Ready to Assign and
+  // Trip History. PREVIOUS IMPLEMENTATION matched only a full 6-hex suffix
+  // (`/^[a-f0-9]{6}$/` + `${term}$`), so "EB4D" or "#LOGISS-..." found nothing.
+  const { term, or } = tripNumberSearch(rawTerm);
 
   const matchedUsers = await findUsersByName(term);
 
@@ -127,6 +118,39 @@ export const buildPendingBookingFilter = async (searchTerm?: string) => {
  */
 export const tripNumberSearchTerm = (term: string) =>
   term.trim().replace(/^#/, "").replace(/^LOGISS-?/i, "").trim();
+
+/**
+ * Trip-number part of a list search, shared by Pending Review, Ready to Assign
+ * and Trip History: 2–6 hex chars anywhere in the last 6 of the trip `_id`
+ * ("5e", "900" and "5e9003" all hit ...5e9003), or a full 24-hex id. Returns
+ * the cleaned term (for the rider-name search) and the `$or` clauses.
+ */
+export const tripNumberSearch = (rawTerm: string) => {
+  const term = tripNumberSearchTerm(rawTerm) || rawTerm.trim();
+  const or: Record<string, unknown>[] = [];
+  if (/^[a-f0-9]{2,6}$/i.test(term)) {
+    or.push({
+      $expr: {
+        $regexMatch: {
+          input: {
+            $substrCP: [
+              { $toString: "$_id" },
+              {
+                $subtract: [{ $strLenCP: { $toString: "$_id" } }, 6],
+              },
+              6,
+            ],
+          },
+          regex: escapeRegex(term),
+          options: "i",
+        },
+      },
+    });
+  } else if (/^[a-f0-9]{24}$/i.test(term) && Types.ObjectId.isValid(term)) {
+    or.push({ _id: new Types.ObjectId(term) });
+  }
+  return { term, or };
+};
 
 /** Closed without a ride: kept in Trip History even with no driver. */
 const CLOSED_WITHOUT_RIDE = ["cancelled", "no-show"];
@@ -243,30 +267,7 @@ export const buildTripHistoryFilter = async (query: Record<string, any>) => {
   }
   const rawTerm = String(query.searchTerm ?? "").trim();
   if (!rawTerm) return filter;
-  const term = tripNumberSearchTerm(rawTerm) || rawTerm;
-  const or: Record<string, unknown>[] = [];
-  // 2–6 hex chars anywhere in the last 6 of the trip _id
-  if (/^[a-f0-9]{2,6}$/i.test(term)) {
-    or.push({
-      $expr: {
-        $regexMatch: {
-          input: {
-            $substrCP: [
-              { $toString: "$_id" },
-              {
-                $subtract: [{ $strLenCP: { $toString: "$_id" } }, 6],
-              },
-              6,
-            ],
-          },
-          regex: escapeRegex(term),
-          options: "i",
-        },
-      },
-    });
-  } else if (/^[a-f0-9]{24}$/i.test(term) && Types.ObjectId.isValid(term)) {
-    or.push({ _id: new Types.ObjectId(term) });
-  }
+  const { term, or } = tripNumberSearch(rawTerm);
   const matchedUsers = await findUsersByName(term);
   if (matchedUsers.length) {
     or.push({ userId: { $in: matchedUsers.map((user) => user._id) } });
@@ -284,34 +285,10 @@ export const buildApprovedBookingFilter = async (searchTerm?: string) => {
     bookingStatus: { $in: ["confirmed", "assigned"] },
     isApproved: "approved",
   };
-  const term = String(searchTerm ?? "").trim();
-  if (!term) return filter;
+  const rawTerm = String(searchTerm ?? "").trim();
+  if (!rawTerm) return filter;
 
-  const or: Record<string, unknown>[] = [];
-
-  // 2–6 hex chars anywhere in the last 6 of _id.
-  // "5e", "900", "003", and "5e9003" all hit ...5e9003
-  if (/^[a-f0-9]{2,6}$/i.test(term)) {
-    or.push({
-      $expr: {
-        $regexMatch: {
-          input: {
-            $substrCP: [
-              { $toString: "$_id" },
-              {
-                $subtract: [{ $strLenCP: { $toString: "$_id" } }, 6],
-              },
-              6,
-            ],
-          },
-          regex: escapeRegex(term),
-          options: "i",
-        },
-      },
-    });
-  } else if (/^[a-f0-9]{24}$/i.test(term) && Types.ObjectId.isValid(term)) {
-    or.push({ _id: new Types.ObjectId(term) });
-  }
+  const { term, or } = tripNumberSearch(rawTerm);
 
   const matchedUsers = await findUsersByName(term);
 
