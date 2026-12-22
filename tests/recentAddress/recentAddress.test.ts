@@ -105,7 +105,7 @@ describe("recordAddresses", () => {
     expect(String(first.filter.userId)).toBe(RIDER);
     expect(first.filter.addressKey).toBe("9 oak rd chester");
     expect(first.update).toEqual({
-      $set: { address: "9 Oak Rd, Chester", location: HOME, lastUsedAt: AT },
+      $set: { address: "9 Oak Rd, Chester", location: HOME, lastUsedAt: AT, pointDisputed: false },
       $inc: { useCount: 1 },
     });
     expect(first.upsert).toBe(true);
@@ -168,14 +168,15 @@ describe("getRecentAddresses", () => {
   });
 
   it("newest first, own passenger only, default limit", async () => {
-    listRows = [{ address: "9 Oak Rd" }];
+    listRows = [{ address: "9 Oak Rd", addressKey: "9 oak rd", location: HOME }];
     const rows = await RecentAddressServices.getRecentAddresses(RIDER);
-    expect(rows).toEqual(listRows);
+    expect(rows).toEqual([{ address: "9 Oak Rd", location: HOME, locationTrusted: true }]);
     expect(String(calls[0].args[0].userId)).toBe(RIDER);
     expect(calls.find((c) => c.name === "list.sort")?.args[0]).toEqual({ lastUsedAt: -1, _id: -1 });
-    expect(calls.find((c) => c.name === "list.limit")?.args[0]).toBe(RECENT_ADDRESS_LIMIT);
+    // All kept rows are read (shared points are checked over every row).
+    expect(calls.find((c) => c.name === "list.limit")?.args[0]).toBe(RECENT_ADDRESS_KEEP);
     expect(calls.find((c) => c.name === "list.select")?.args[0]).toBe(
-      "address location lastUsedAt useCount",
+      "address addressKey location lastUsedAt useCount pointDisputed",
     );
   });
 
@@ -188,8 +189,14 @@ describe("getRecentAddresses", () => {
     ["abc", RECENT_ADDRESS_LIMIT],
     [undefined, RECENT_ADDRESS_LIMIT],
   ])("limit %j → %d", async (limit, expected) => {
-    await RecentAddressServices.getRecentAddresses(RIDER, limit);
-    expect(calls.find((c) => c.name === "list.limit")?.args[0]).toBe(expected);
+    listRows = Array.from({ length: 25 }, (_, i) => ({
+      address: `${i + 1} Oak Rd`,
+      addressKey: `${i + 1} oak rd`,
+      location: [-77.59 + i * 0.01, 37.42],
+    }));
+    const rows = await RecentAddressServices.getRecentAddresses(RIDER, limit);
+    expect(rows).toHaveLength(expected);
+    expect(rows[0].address).toBe("1 Oak Rd");
   });
 
   it.each(["nope", "", "{\"$ne\":null}", "123456789012"])("bad id %j → 400", async (id) => {
