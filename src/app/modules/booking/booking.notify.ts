@@ -204,8 +204,25 @@ export const noticeTripsCreated = (params: {
         vars: { count: trips.length },
         dedupeKey: `trip.series_confirmed:${first.recurringBatchId ?? id}`,
       });
+    } else if (first.isApproved === "approved") {
+      // QA 12/22 E: staff booked it (Manual Entry) and it is already
+      // Confirmed / Assigned. Staff still see the new trip, but the rider is
+      // told it is confirmed, not "We'll let you know when it's confirmed."
+      // Same rider channels as the request notice had (email + push).
+      const isMain = main === "trip.requested";
+      if (isMain) {
+        await notify("trip.requested", { booking: first, ...who, only: ["dispatch", "admin"] });
+      }
+      await notify("trip.approved", {
+        booking: first,
+        ...who,
+        only: ["rider"],
+        channels: isMain ? ["email", "push"] : ["email"],
+      });
     } else {
       await notify("trip.requested", { booking: first, ...who, ...channelsFor("trip.requested") });
+    }
+    if (!params.recurring) {
       if (params.roundTrip) {
         const ret = trips.find((t) => t.legRole === "return");
         const details = ret
