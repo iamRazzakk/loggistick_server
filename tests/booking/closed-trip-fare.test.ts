@@ -392,11 +392,18 @@ describe("P2a: a correction that changes the fare records each amount old -> new
     );
   });
 
-  it("an ordinary (non-correction) edit does not add fare lines (unchanged)", async () => {
+  // QA round 8 (P1): PREVIOUS BEHAVIOUR was no fare lines on an ordinary
+  // edit; now any edit that changes the fare lists it (see qa8-edit-fields).
+  it("an ordinary (non-correction) edit that re-prices lists the fare too (round 8 P1)", async () => {
     bookingDoc = makeDoc({ bookingStatus: "assigned", isApproved: "approved", passengerCoPay: 0, totalPrice: 0 });
     await updateBookingInDB(BOOKING, { pickupLocation: [-77.6, 37.3] } as any, dispatcher as any);
     const [entry] = auditEntries();
-    expect((entry?.changes ?? []).map((c: any) => c.field)).not.toContain("passengerCoPay");
+    expect(entry.changes).toEqual(
+      expect.arrayContaining([
+        { field: "passengerCoPay", from: 0, to: 2 },
+        { field: "totalPrice", from: 0, to: 12 },
+      ]),
+    );
     await new Promise((r) => setImmediate(r));
   });
 });
