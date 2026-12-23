@@ -23,6 +23,16 @@ import { formatTripNumber } from "../../../util/tripNumber";
 /** Final statuses: nothing more happens on such a trip. */
 export const CLOSED_TRIP_STATUSES = ["completed", "cancelled", "no-show"] as const;
 
+/**
+ * Money fields a correction lists in its audit entry when they change
+ * (QA round 7 P2a): co-pay, payer charge (FS share), total.
+ */
+export const FARE_AUDIT_FIELDS = [
+  "passengerCoPay",
+  "organizationContribution",
+  "totalPrice",
+] as const;
+
 /** Fields any staff member may change on a closed trip. */
 export const CLOSED_TRIP_NOTE_FIELDS = ["tripNote", "internalPrivateNote"] as const;
 
