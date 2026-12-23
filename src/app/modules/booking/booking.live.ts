@@ -12,7 +12,9 @@
  *     its service date is today or earlier in the business time zone, so next
  *     week's assigned trips are not "live".
  * Closed trips (trip-completed, completed, cancelled, no-show) and declined
- * ones never match. A trip is listed whether or not the driver has GPS or a
+ * ones never match, whatever their date (client 23 Dec: they live in Trip
+ * History only). Open trips from earlier days stay listed until dispatch
+ * closes them; the dashboard shows them under "Overdue". A trip is listed whether or not the driver has GPS or a
  * vehicle; position comes from GET /driver-tracking/live.
  */
 import { Request, Response } from "express";
@@ -28,6 +30,13 @@ import { presentBookingsForViewer } from "./booking.presenter";
 /** Every status a live trip can have (server words). */
 export const LIVE_TRIP_STATUSES = ["assigned", "in-progress", "confirmed", "trip-started"] as const;
 
+/**
+ * Final statuses: a trip with one of these is closed and is never live.
+ * Together with "pending" (no driver yet, Pending Review / Ready to Assign)
+ * and LIVE_TRIP_STATUSES this covers every BookingStatus.
+ */
+export const CLOSED_TRIP_STATUSES = ["trip-completed", "completed", "cancelled", "no-show"] as const;
+
 /** Statuses where the driver is already on the way or carrying the rider. */
 const ON_THE_ROAD = ["in-progress", "trip-started"];
 
@@ -38,6 +47,8 @@ export const LIVE_TRIPS_MAX = 500;
 export const buildLiveTripsFilter = (today: string): Record<string, unknown> => ({
   isApproved: { $ne: "rejected" },
   driverId: { $ne: null },
+  // Redundant with the $in lists below; kept so a closed trip can never slip in.
+  bookingStatus: { $nin: [...CLOSED_TRIP_STATUSES] },
   $or: [
     { bookingStatus: { $in: ON_THE_ROAD } },
     { bookingStatus: { $in: ["assigned", "confirmed"] }, serviceDate: { $lte: today } },
