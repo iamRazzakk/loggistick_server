@@ -27,6 +27,7 @@ import {
   awaitingApproval,
   buildAuditEntry,
   describeUpdate,
+  toAuditChanges,
   pushAudit,
 } from "./booking.audit";
 import { notifyDriverRemoved } from "./booking.assignNotify";
@@ -767,7 +768,11 @@ export const updateBookingInDB = async (
       await pushAudit(
         id,
         await buildAuditEntry(user, action, summary, {
-          changes: changes.map((c) => ({ field: c.field, from: c.before, to: c.after })),
+          changes: toAuditChanges(
+            changes,
+            existing.toObject() as unknown as Record<string, unknown>,
+            paymentBooking,
+          ),
         }),
       );
     }
@@ -994,8 +999,10 @@ export const updateBookingInDB = async (
   {
     const before = existing.toObject() as unknown as Record<string, unknown>;
     const after = booking.toObject() as unknown as Record<string, unknown>;
-    const auditChanges = collectSystemLogChanges(before, after, [...AUDITED_FIELDS]).map(
-      (c) => ({ field: c.field, from: c.before, to: c.after }),
+    const auditChanges = toAuditChanges(
+      collectSystemLogChanges(before, after, [...AUDITED_FIELDS]),
+      before,
+      after,
     );
     const newDriver =
       after.driverId && String(after.driverId) !== String(before.driverId ?? "")

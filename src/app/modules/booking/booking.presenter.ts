@@ -3,6 +3,7 @@ import { USER_ROLES } from "../../../enums/user";
 import { IBooking } from "./booking.interface";
 import type { TripQuote } from "./pricing/tripQuote";
 import { tripNumber } from "./booking.notificationCopy";
+import { paymentLabelOf } from "./pricing/paymentLabel";
 
 const FARE_KEYS = [
   "totalPrice",
@@ -62,6 +63,8 @@ export const withBookingFields = <T>(booking: T): T => {
   copy.pickupTimeSource = copy.pickupTimeSource === "manual" ? "manual" : "suggested";
   copy.assignSeq = typeof copy.assignSeq === "number" ? copy.assignSeq : 0;
   copy.vehicle = bookingVehicleOf(copy);
+  // Client 23 Dec 2026: "Nothing Owed" for a $0 trip (stored "paid").
+  if (copy.paymentStatus !== undefined) copy.paymentLabel = paymentLabelOf(copy) || null;
   return copy as T;
 };
 
