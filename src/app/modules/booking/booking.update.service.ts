@@ -68,7 +68,12 @@ import {
 } from "./booking.assignment";
 import { manualPickupWarning, resolvePickupTimeSource } from "./booking.pickupTime";
 import { cancelRules } from "./booking.cancelRules";
-import { assertClosedTripEdit, CLOSED_TRIP_STATUSES } from "./booking.closedTrip";
+import {
+  assertClosedTripEdit,
+  CLOSED_TRIP_STATUSES,
+  FARE_AUDIT_FIELDS,
+  isClosedTrip,
+} from "./booking.closedTrip";
 
 
 /** Off-duty drivers can be assigned only to trips at least this far ahead. */
@@ -496,6 +501,22 @@ export const updateBookingInDB = async (
       )
     : null;
   const correction = closedEdit?.correction ? closedEdit : null;
+  // QA 23 Dec 2026 round 7 (P0): a closed trip's fare is final. An edit of a
+  // cancelled / no-show / declined / completed trip never re-prices it and
+  // never re-runs the cancel / no-show charge: copay, payer charge, total,
+  // payment status and a late-cancel fee stay as they are.
+  // PREVIOUS BEHAVIOUR: the dashboard sends serviceDate with a pickup-time
+  // change, `shouldReprice` fired on its presence and the normal contract
+  // price replaced the $0 / fee outcome (86819E, 29BA43: $0 -> $10 Pending).
+  // ("Complete manually" returns through the payment path before pricing.)
+  const fareFrozen = isClosedTrip(existing);
+  // Closed trip: re-sending the status it already has (a full form) is not a
+  // cancel / no-show / completion again (no new charge, no new stamp).
+  const resentClosedStatus =
+    fareFrozen &&
+    payload.bookingStatus !== undefined &&
+    payload.bookingStatus === existing.bookingStatus;
+  if (resentClosedStatus) delete (payload as Partial<IBooking>).bookingStatus;
 
   // Arrived / Drop off: the driver's fresh GPS must be at the place. No fresh
   // GPS does not block (flagged for review below); dispatch can correct.
@@ -716,7 +737,11 @@ export const updateBookingInDB = async (
       typeof reasonPayload.cancellationReason === "string"
         ? reasonPayload.cancellationReason.trim()
         : "";
-    if (payload.bookingStatus === "cancelled" && reason) {
+    if (
+      (payload.bookingStatus ?? (resentClosedStatus ? existing.bookingStatus : undefined)) ===
+        "cancelled" &&
+      reason
+    ) {
       reasonPayload.cancellationReason = reason;
     } else {
       delete reasonPayload.cancellationReason;
@@ -774,7 +799,12 @@ export const updateBookingInDB = async (
     const changes = collectSystemLogChanges(
       existing.toObject() as unknown as Record<string, unknown>,
       paymentBooking,
-      ["bookingStatus", "paymentStatus", "stripeCheckoutSessionId"],
+      [
+        "bookingStatus",
+        "paymentStatus",
+        "stripeCheckoutSessionId",
+        ...(correction ? FARE_AUDIT_FIELDS : []),
+      ],
     );
     await SystemLogServices.createSystemLogIntoDB({
       actor: user,
@@ -864,9 +894,8 @@ export const updateBookingInDB = async (
     });
   }
 
-  const shouldReprice = PRICING_INPUTS.some(
-    (key) => payload[key] !== undefined,
-  );
+  const shouldReprice =
+    !fareFrozen && PRICING_INPUTS.some((key) => payload[key] !== undefined);
   if (shouldReprice) {
     clearStaleRoutePick(existing, payload);
     const merged = { ...existing.toObject(), ...payload };
@@ -906,7 +935,7 @@ export const updateBookingInDB = async (
    * still works; `bookingStatus: "no-show"` now uses the same charge rules and
    * the funding source's noShow outcome.
    */
-  if (payload.bookingStatus === "cancelled" || isNoShow) {
+  if (!fareFrozen && (payload.bookingStatus === "cancelled" || isNoShow)) {
     // Old clients: "cancelled" + isNoShow/noShow flag means a no-show charge.
     const chargeAsNoShow =
       isNoShow ||
@@ -1035,8 +1064,9 @@ export const updateBookingInDB = async (
     const before = existing.toObject() as unknown as Record<string, unknown>;
     const after = booking.toObject() as unknown as Record<string, unknown>;
     // A correction lists every field it changed, not only the usual ones.
+    // P2a (QA round 7): and its copay / payer charge / total, old -> new.
     const auditFields = correction
-      ? [...new Set<string>([...AUDITED_FIELDS, ...correction.fields])]
+      ? [...new Set<string>([...AUDITED_FIELDS, ...correction.fields, ...FARE_AUDIT_FIELDS])]
       : [...AUDITED_FIELDS];
     const auditChanges = toAuditChanges(
       collectSystemLogChanges(before, after, auditFields),
