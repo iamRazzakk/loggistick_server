@@ -68,7 +68,13 @@ import {
 } from "./booking.assignment";
 import { manualPickupWarning, resolvePickupTimeSource } from "./booking.pickupTime";
 import { cancelRules } from "./booking.cancelRules";
-import { assertClosedTripEdit, CLOSED_TRIP_STATUSES } from "./booking.closedTrip";
+import {
+  assertCanSetCompleted,
+  assertClosedTripEdit,
+  changedTripFields,
+  CLOSED_TRIP_STATUSES,
+  isManualComplete,
+} from "./booking.closedTrip";
 
 
 /** Off-duty drivers can be assigned only to trips at least this far ahead. */
@@ -485,6 +491,11 @@ export const updateBookingInDB = async (
     assertNonStaffTransition(existing, payload.bookingStatus, user.role);
   }
 
+  // QA 23 Dec retest: "Complete manually" (cancelled / no-show -> completed).
+  // A declined or already completed trip can't be completed (400),
+  // whoever asks.
+  if (STAFF.has(user.role)) assertCanSetCompleted(existing, payload);
+
   // Client decision 23 Dec 2026: on a closed trip a dispatcher edits notes
   // only; an admin corrects other fields with a reason (audited below).
   const closedEdit = STAFF.has(user.role)
@@ -496,6 +507,8 @@ export const updateBookingInDB = async (
       )
     : null;
   const correction = closedEdit?.correction ? closedEdit : null;
+  // "Complete manually": cancelled / no-show -> completed, see below.
+  const manualComplete = STAFF.has(user.role) && isManualComplete(existing, payload);
 
   // Arrived / Drop off: the driver's fresh GPS must be at the place. No fresh
   // GPS does not block (flagged for review below); dispatch can correct.
@@ -600,7 +613,13 @@ export const updateBookingInDB = async (
       const pickupMin = clockToMinutes(String(payload.pickupTime ?? existing.pickupTime ?? ""));
       const pickupAt =
         pickupMin == null ? null : businessDateTimeToInstant(serviceDate, pickupMin);
-      if (pickupAt != null && Number.isFinite(pickupAt) && pickupAt - Date.now() < OFF_DUTY_MIN_LEAD_MS) {
+      // A manual completion records a trip that already happened.
+      if (
+        !manualComplete &&
+        pickupAt != null &&
+        Number.isFinite(pickupAt) &&
+        pickupAt - Date.now() < OFF_DUTY_MIN_LEAD_MS
+      ) {
         throw new ApiError(
           StatusCodes.BAD_REQUEST,
           "This driver is off duty and the pickup is less than 2 hours away. Assign a driver who is on duty.",
@@ -689,6 +708,22 @@ export const updateBookingInDB = async (
     payload.driverDropOffAt = now;
   }
   Object.assign(payload, manualTimes);
+  if (manualComplete) {
+    // The trip happened: it gets a drop-off time (kept if it has one).
+    if (!payload.driverDropOffAt && !existing.driverDropOffAt) payload.driverDropOffAt = now;
+    // Places sent as they are saved are not a route change: the fare and
+    // payment stay as they are (no re-price, no card charge).
+    for (const key of PRICING_INPUTS) {
+      if (
+        payload[key] !== undefined &&
+        !changedTripFields(existing.toObject() as unknown as Record<string, unknown>, {
+          [key]: payload[key],
+        }).length
+      ) {
+        delete payload[key];
+      }
+    }
+  }
 
   // Server-set audit fields; clients may only send noShowReason.
   delete (payload as Partial<IBooking>).ruleOverrides;
@@ -747,7 +782,7 @@ export const updateBookingInDB = async (
     delete payload.noShowReason;
   }
 
-  if (payload.bookingStatus === "completed") {
+  if (payload.bookingStatus === "completed" && !manualComplete) {
     // This path only runs payment, so save the drop-off time first.
     const dropOff =
       manualTimes.driverDropOffAt ?? (existing.driverDropOffAt || now);

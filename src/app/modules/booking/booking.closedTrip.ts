@@ -40,6 +40,42 @@ const MANUAL_COMPLETE_FROM = new Set(["cancelled", "no-show"]);
 
 type TripLike = { bookingStatus?: unknown; isApproved?: unknown };
 
+/**
+ * "Complete manually": staff set a cancelled or no-show trip (not a declined
+ * one) to completed. QA 23 Dec retest: refused before, because the completed
+ * path only collects the co-pay of a dropped-off ("trip-completed") trip.
+ */
+export const isManualComplete = (
+  existing: TripLike | null | undefined,
+  payload: { bookingStatus?: unknown },
+): boolean =>
+  Boolean(existing) &&
+  payload.bookingStatus === "completed" &&
+  MANUAL_COMPLETE_FROM.has(String(existing?.bookingStatus ?? "")) &&
+  existing?.isApproved !== "rejected";
+
+/**
+ * A declined trip was never approved and a completed one is already done:
+ * neither can be set to completed (400, with the trip number). Other moves to
+ * completed are checked where they run.
+ */
+export const assertCanSetCompleted = (
+  existing: TripLike & { _id?: unknown },
+  payload: { bookingStatus?: unknown },
+): void => {
+  if (payload.bookingStatus !== "completed") return;
+  const trip = `#${formatTripNumber(existing._id)}`;
+  if (existing.isApproved === "rejected") {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      `${trip} was declined, so it can't be completed.`,
+    );
+  }
+  if (existing.bookingStatus === "completed") {
+    throw new ApiError(StatusCodes.BAD_REQUEST, `${trip} is already completed.`);
+  }
+};
+
 export const isClosedTrip = (b: TripLike | null | undefined): boolean =>
   Boolean(b) &&
   ((CLOSED_TRIP_STATUSES as readonly string[]).includes(String(b?.bookingStatus ?? "")) ||
@@ -90,10 +126,7 @@ export const assertClosedTripEdit = (
 ): ClosedTripEdit | null => {
   if (!isClosedTrip(existing)) return null;
   const fields = changedTripFields(existing, payload);
-  const manualComplete =
-    payload.bookingStatus === "completed" &&
-    MANUAL_COMPLETE_FROM.has(String(existing.bookingStatus)) &&
-    existing.isApproved !== "rejected";
+  const manualComplete = isManualComplete(existing, payload);
   const restricted = fields.filter(
     (f) =>
       !(CLOSED_TRIP_NOTE_FIELDS as readonly string[]).includes(f) &&
