@@ -9,6 +9,7 @@ import { USER_ROLES } from "../../../enums/user";
 import { User } from "../user";
 import { logger } from "../../../shared/logger";
 import { Booking } from "./booking.model";
+import { auditPaymentValue } from "./pricing/paymentLabel";
 
 export { BOOKING_CHANNELS, type BookingChannel } from "./booking.channel";
 import type { BookingChannel } from "./booking.channel";
@@ -168,11 +169,31 @@ export const describeUpdate = (
   if (str(before.paymentStatus) !== str(after.paymentStatus)) {
     return {
       action: "payment",
-      summary: `Payment: ${str(before.paymentStatus) || "none"} → ${str(after.paymentStatus)}`,
+      // Client 23 Dec: a $0 trip reads "nothing owed", never "paid".
+      summary: `Payment: ${str(auditPaymentValue(before.paymentStatus, before)) || "none"} → ${str(auditPaymentValue(after.paymentStatus, after))}`,
     };
   }
   return { action: "edited", summary: "Trip details edited" };
 };
+
+/**
+ * Trail "what changed" lines from before/after diffs. A paymentStatus "paid"
+ * on a $0 trip is written as "nothing owed" (client 23 Dec 2026).
+ */
+export const toAuditChanges = (
+  changes: { field: string; before?: unknown; after?: unknown }[],
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): AuditChange[] =>
+  changes.map((c) =>
+    c.field === "paymentStatus"
+      ? {
+          field: c.field,
+          from: auditPaymentValue(c.before, before),
+          to: auditPaymentValue(c.after, after),
+        }
+      : { field: c.field, from: c.before, to: c.after },
+  );
 
 /** Fields the trail lists as "what changed" (not every internal field). */
 export const AUDITED_FIELDS = [

@@ -3,6 +3,7 @@ import { Types } from "mongoose";
 import { Booking } from "./booking.model";
 import { errorLogger } from "../../../shared/logger";
 import { rememberDriverLocation } from "./booking.tripSequence";
+import { CLOSED_TRIP_STATUSES } from "./booking.closedTrip";
 
 type Ack = (payload: {
   success: boolean;
@@ -12,7 +13,7 @@ type Ack = (payload: {
 
 type JoinedBooking = { userId: string; role: "USER" | "DRIVER" };
 
-const CLOSED_STATUSES = ["cancelled", "completed", "no-show"];
+const CLOSED_STATUSES: readonly string[] = CLOSED_TRIP_STATUSES;
 
 const roomOf = (bookingId: string) => `booking:${bookingId}`;
 

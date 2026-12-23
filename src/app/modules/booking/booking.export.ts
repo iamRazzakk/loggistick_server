@@ -3,6 +3,7 @@ import { USER_ROLES } from "../../../enums/user";
 import { ExportCell, ExportColumn } from "../../../shared/tabularExport";
 import { displayName, joinList } from "../../../util/formatText";
 import { formatTripNumber } from "../../../util/tripNumber";
+import { paymentLabelOf } from "./pricing/paymentLabel";
 
 type NamedPerson = { firstName?: string; lastName?: string } | null;
 type NamedRecord = { name?: string; type?: string } | null;
@@ -316,7 +317,8 @@ const COLUMNS: TripColumn[] = [
     header: "Payment Status",
     key: "paymentStatus",
     width: 16,
-    pick: (booking) => text(booking.paymentStatus),
+    // Client 23 Dec 2026: "Nothing Owed" for a $0 trip, never "Paid".
+    pick: (booking) => paymentLabelOf(booking) || text(booking.paymentStatus),
   },
   {
     header: "Straight Line Mileage",
