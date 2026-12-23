@@ -338,3 +338,138 @@ describe("Open trip: unchanged", () => {
     expect(assertClosedTripEdit({ bookingStatus: "in-progress" }, { pickupTime: "x" }, "DISPATCHER", undefined)).toBeNull();
   });
 });
+
+// QA 23 Dec retest (P1): "Complete manually" on a no-show (and cancelled)
+// trip. The completed path only collected the co-pay of a dropped-off trip,
+// so handlePayment refused a cancelled / no-show trip ("Co-pay can be
+// collected only after ..."). The dashboard request is mirrored here: status
+// completed with the places and driver as saved.
+describe("Complete manually (cancelled / no-show -> completed)", () => {
+  const { handlePayment } = jest.requireMock("../../src/app/modules/booking/booking.copay");
+  const manualPayload = () =>
+    ({
+      bookingStatus: "completed",
+      pickupLocation: [-77.5, 37.4],
+      dropOffLocation: [-77.4, 37.5],
+      driverId: DRIVER,
+    }) as any;
+
+  it.each(["no-show", "cancelled"])(
+    "%s: dispatcher and admin complete it; fare and payment are kept, no charge",
+    async (status) => {
+      for (const actor of [dispatcher, admin]) {
+        jest.clearAllMocks();
+        bookingDoc = makeDoc({
+          bookingStatus: status,
+          isApproved: "approved",
+          passengerCoPay: 0,
+          totalPrice: 0,
+          organizationContribution: 0,
+          paymentStatus: "paid",
+        });
+        await updateBookingInDB(BOOKING, manualPayload(), actor as any);
+        expect(handlePayment).not.toHaveBeenCalled();
+        expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
+        const [filter, set] = findOneAndUpdate.mock.calls[0];
+        expect(filter).toEqual({ _id: BOOKING, bookingStatus: status });
+        expect(set.bookingStatus).toBe("completed");
+        expect(set.driverDropOffAt).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+        for (const key of ["passengerCoPay", "totalPrice", "organizationContribution", "paymentStatus"]) {
+          expect(set[key]).toBeUndefined();
+        }
+        // Places sent as saved are not a route change.
+        expect(set.pickupLocation).toBeUndefined();
+        expect(auditEntries()[0].changes).toEqual(
+          expect.arrayContaining([{ field: "bookingStatus", from: status, to: "completed" }]),
+        );
+      }
+    },
+  );
+
+  it("keeps a drop-off time the trip already has", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "no-show", isApproved: "approved", driverDropOffAt: "2026-12-16 10:40:00" });
+    await updateBookingInDB(BOOKING, manualPayload(), dispatcher as any);
+    expect(findOneAndUpdate.mock.calls[0][1].driverDropOffAt).toBeUndefined();
+  });
+
+  it("an off-duty driver on a past trip does not block it (the trip already happened)", async () => {
+    isDriverOnDuty.mockResolvedValueOnce(false);
+    bookingDoc = makeDoc({ bookingStatus: "no-show", isApproved: "approved", serviceDate: "2026-12-16" });
+    await expect(updateBookingInDB(BOOKING, manualPayload(), dispatcher as any)).resolves.toBeTruthy();
+  });
+
+  it("a declined trip is refused (400) with the trip number, also for an admin with a reason", async () => {
+    for (const actor of [dispatcher, admin]) {
+      bookingDoc = makeDoc({ bookingStatus: "cancelled", isApproved: "rejected", driverId: undefined });
+      const err = await failure(
+        updateBookingInDB(BOOKING, { bookingStatus: "completed", correctionReason: "Rider rode after all" } as any, actor as any),
+      );
+      expect(err.statusCode).toBe(400);
+      expect(err.message).toBe("#LOGISS-F6B001 was declined, so it can't be completed.");
+    }
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+    expect(handlePayment).not.toHaveBeenCalled();
+  });
+
+  it("an already completed trip is refused (400) with the trip number", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "completed", isApproved: "approved", paymentStatus: "paid" });
+    const err = await failure(updateBookingInDB(BOOKING, { bookingStatus: "completed" } as any, admin as any));
+    expect(err.statusCode).toBe(400);
+    expect(err.message).toBe("#LOGISS-F6B001 is already completed.");
+    expect(handlePayment).not.toHaveBeenCalled();
+  });
+
+  it("changing the driver while completing is a correction (dispatcher 403)", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "no-show", isApproved: "approved" });
+    const err = await failure(
+      updateBookingInDB(BOOKING, { ...manualPayload(), driverId: OTHER_DRIVER }, dispatcher as any),
+    );
+    expect(err.statusCode).toBe(403);
+  });
+});
+
+// VERIFY: the Trip History table's inline editors (times, status, driver)
+// send PATCH /booking/:id like the panel, so the same closed-trip rule holds.
+// Bodies below are what the dashboard sends for each inline editor.
+describe("Closed trip: Trip History inline editors", () => {
+  const INLINE_BODIES: [string, Record<string, unknown>][] = [
+    ["pickup time", { pickupTime: "09:15 AM" }],
+    ["appointment time", { appointmentTime: "12:00 PM" }],
+    ["driver arrived", { driverArrivedAt: "2026-12-16 09:58:00" }],
+    ["driver picked up", { driverPicupAt: "2026-12-16 10:02:00" }],
+    ["driver dropped off", { driverDropOffAt: "2026-12-16 10:40:00" }],
+    ["status", { bookingStatus: "assigned" }],
+    ["status back to pending", { bookingStatus: "pending" }],
+    ["assign driver", { driverId: OTHER_DRIVER, bookingStatus: "assigned" }],
+    ["unassign driver", { driverId: "" }],
+  ];
+
+  it.each(INLINE_BODIES)("dispatcher: %s is refused (403) with the trip number", async (_name, body) => {
+    for (const status of ["completed", "cancelled", "no-show"]) {
+      bookingDoc = makeDoc({ bookingStatus: status, isApproved: "approved" });
+      const err = await failure(updateBookingInDB(BOOKING, { ...body } as any, dispatcher as any));
+      expect(err.statusCode).toBe(403);
+      expect(err.message).toMatch(/^#LOGISS-F6B001 is closed: dispatchers can only edit its notes/);
+    }
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each(INLINE_BODIES)("admin: %s without a reason (or under 5 characters) is refused (400)", async (_name, body) => {
+    for (const correctionReason of [undefined, "abcd"]) {
+      bookingDoc = makeDoc({ bookingStatus: "cancelled", isApproved: "approved" });
+      const err = await failure(
+        updateBookingInDB(BOOKING, { ...body, correctionReason } as any, admin as any),
+      );
+      expect(err.statusCode).toBe(400);
+      expect(err.message).toMatch(/^#LOGISS-F6B001 is closed: enter a reason for the correction \(at least 5 characters\)/);
+    }
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("the inline notes stay editable for a dispatcher", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "no-show", isApproved: "approved" });
+    await updateBookingInDB(BOOKING, { tripNote: "Side door" } as any, dispatcher as any);
+    await updateBookingInDB(BOOKING, { internalPrivateNote: "Called" } as any, dispatcher as any);
+    expect(findOneAndUpdate).toHaveBeenCalledTimes(2);
+  });
+});

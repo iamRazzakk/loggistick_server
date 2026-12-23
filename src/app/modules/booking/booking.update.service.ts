@@ -68,7 +68,15 @@ import {
 } from "./booking.assignment";
 import { manualPickupWarning, resolvePickupTimeSource } from "./booking.pickupTime";
 import { cancelRules } from "./booking.cancelRules";
-import { assertClosedTripEdit, CLOSED_TRIP_STATUSES } from "./booking.closedTrip";
+import {
+  assertCanSetCompleted,
+  assertClosedTripEdit,
+  changedTripFields,
+  CLOSED_TRIP_STATUSES,
+  FARE_AUDIT_FIELDS,
+  isClosedTrip,
+  isManualComplete,
+} from "./booking.closedTrip";
 
 
 /** Off-duty drivers can be assigned only to trips at least this far ahead. */
@@ -485,6 +493,11 @@ export const updateBookingInDB = async (
     assertNonStaffTransition(existing, payload.bookingStatus, user.role);
   }
 
+  // QA 23 Dec retest: "Complete manually" (cancelled / no-show -> completed).
+  // A declined or already completed trip can't be completed (400),
+  // whoever asks.
+  if (STAFF.has(user.role)) assertCanSetCompleted(existing, payload);
+
   // Client decision 23 Dec 2026: on a closed trip a dispatcher edits notes
   // only; an admin corrects other fields with a reason (audited below).
   const closedEdit = STAFF.has(user.role)
@@ -496,6 +509,24 @@ export const updateBookingInDB = async (
       )
     : null;
   const correction = closedEdit?.correction ? closedEdit : null;
+  // QA 23 Dec 2026 round 7 (P0): a closed trip's fare is final. An edit of a
+  // cancelled / no-show / declined / completed trip never re-prices it and
+  // never re-runs the cancel / no-show charge: copay, payer charge, total,
+  // payment status and a late-cancel fee stay as they are.
+  // PREVIOUS BEHAVIOUR: the dashboard sends serviceDate with a pickup-time
+  // change, `shouldReprice` fired on its presence and the normal contract
+  // price replaced the $0 / fee outcome (86819E, 29BA43: $0 -> $10 Pending).
+  // ("Complete manually" is handled by the manualComplete block: no re-price, no charge.)
+  const fareFrozen = isClosedTrip(existing);
+  // Closed trip: re-sending the status it already has (a full form) is not a
+  // cancel / no-show / completion again (no new charge, no new stamp).
+  const resentClosedStatus =
+    fareFrozen &&
+    payload.bookingStatus !== undefined &&
+    payload.bookingStatus === existing.bookingStatus;
+  if (resentClosedStatus) delete (payload as Partial<IBooking>).bookingStatus;
+  // "Complete manually": cancelled / no-show -> completed, see below.
+  const manualComplete = STAFF.has(user.role) && isManualComplete(existing, payload);
 
   // Arrived / Drop off: the driver's fresh GPS must be at the place. No fresh
   // GPS does not block (flagged for review below); dispatch can correct.
@@ -600,7 +631,13 @@ export const updateBookingInDB = async (
       const pickupMin = clockToMinutes(String(payload.pickupTime ?? existing.pickupTime ?? ""));
       const pickupAt =
         pickupMin == null ? null : businessDateTimeToInstant(serviceDate, pickupMin);
-      if (pickupAt != null && Number.isFinite(pickupAt) && pickupAt - Date.now() < OFF_DUTY_MIN_LEAD_MS) {
+      // A manual completion records a trip that already happened.
+      if (
+        !manualComplete &&
+        pickupAt != null &&
+        Number.isFinite(pickupAt) &&
+        pickupAt - Date.now() < OFF_DUTY_MIN_LEAD_MS
+      ) {
         throw new ApiError(
           StatusCodes.BAD_REQUEST,
           "This driver is off duty and the pickup is less than 2 hours away. Assign a driver who is on duty.",
@@ -689,6 +726,22 @@ export const updateBookingInDB = async (
     payload.driverDropOffAt = now;
   }
   Object.assign(payload, manualTimes);
+  if (manualComplete) {
+    // The trip happened: it gets a drop-off time (kept if it has one).
+    if (!payload.driverDropOffAt && !existing.driverDropOffAt) payload.driverDropOffAt = now;
+    // Places sent as they are saved are not a route change: the fare and
+    // payment stay as they are (no re-price, no card charge).
+    for (const key of PRICING_INPUTS) {
+      if (
+        payload[key] !== undefined &&
+        !changedTripFields(existing.toObject() as unknown as Record<string, unknown>, {
+          [key]: payload[key],
+        }).length
+      ) {
+        delete payload[key];
+      }
+    }
+  }
 
   // Server-set audit fields; clients may only send noShowReason.
   delete (payload as Partial<IBooking>).ruleOverrides;
@@ -716,7 +769,11 @@ export const updateBookingInDB = async (
       typeof reasonPayload.cancellationReason === "string"
         ? reasonPayload.cancellationReason.trim()
         : "";
-    if (payload.bookingStatus === "cancelled" && reason) {
+    if (
+      (payload.bookingStatus ?? (resentClosedStatus ? existing.bookingStatus : undefined)) ===
+        "cancelled" &&
+      reason
+    ) {
       reasonPayload.cancellationReason = reason;
     } else {
       delete reasonPayload.cancellationReason;
@@ -747,7 +804,7 @@ export const updateBookingInDB = async (
     delete payload.noShowReason;
   }
 
-  if (payload.bookingStatus === "completed") {
+  if (payload.bookingStatus === "completed" && !manualComplete) {
     // This path only runs payment, so save the drop-off time first.
     const dropOff =
       manualTimes.driverDropOffAt ?? (existing.driverDropOffAt || now);
@@ -774,7 +831,12 @@ export const updateBookingInDB = async (
     const changes = collectSystemLogChanges(
       existing.toObject() as unknown as Record<string, unknown>,
       paymentBooking,
-      ["bookingStatus", "paymentStatus", "stripeCheckoutSessionId"],
+      [
+        "bookingStatus",
+        "paymentStatus",
+        "stripeCheckoutSessionId",
+        ...(correction ? FARE_AUDIT_FIELDS : []),
+      ],
     );
     await SystemLogServices.createSystemLogIntoDB({
       actor: user,
@@ -864,9 +926,8 @@ export const updateBookingInDB = async (
     });
   }
 
-  const shouldReprice = PRICING_INPUTS.some(
-    (key) => payload[key] !== undefined,
-  );
+  const shouldReprice =
+    !fareFrozen && PRICING_INPUTS.some((key) => payload[key] !== undefined);
   if (shouldReprice) {
     clearStaleRoutePick(existing, payload);
     const merged = { ...existing.toObject(), ...payload };
@@ -906,7 +967,7 @@ export const updateBookingInDB = async (
    * still works; `bookingStatus: "no-show"` now uses the same charge rules and
    * the funding source's noShow outcome.
    */
-  if (payload.bookingStatus === "cancelled" || isNoShow) {
+  if (!fareFrozen && (payload.bookingStatus === "cancelled" || isNoShow)) {
     // Old clients: "cancelled" + isNoShow/noShow flag means a no-show charge.
     const chargeAsNoShow =
       isNoShow ||
@@ -1035,8 +1096,9 @@ export const updateBookingInDB = async (
     const before = existing.toObject() as unknown as Record<string, unknown>;
     const after = booking.toObject() as unknown as Record<string, unknown>;
     // A correction lists every field it changed, not only the usual ones.
+    // P2a (QA round 7): and its copay / payer charge / total, old -> new.
     const auditFields = correction
-      ? [...new Set<string>([...AUDITED_FIELDS, ...correction.fields])]
+      ? [...new Set<string>([...AUDITED_FIELDS, ...correction.fields, ...FARE_AUDIT_FIELDS])]
       : [...AUDITED_FIELDS];
     const auditChanges = toAuditChanges(
       collectSystemLogChanges(before, after, auditFields),

@@ -11,6 +11,8 @@
  *   - assigned, or confirmed with a driver (arrived, or staff-confirmed): when
  *     its service date is today or earlier in the business time zone, so next
  *     week's assigned trips are not "live".
+ *   - from an earlier day, assigned / confirmed / in-progress even without a
+ *     driver (QA 23 Dec retest: "Overdue"), unless still in Pending Review.
  * Closed trips (trip-completed, completed, cancelled, no-show) and declined
  * ones never match, whatever their date (client 23 Dec: they live in Trip
  * History only). Open trips from earlier days stay listed until dispatch
@@ -40,18 +42,33 @@ export const CLOSED_TRIP_STATUSES = ["trip-completed", "completed", "cancelled",
 /** Statuses where the driver is already on the way or carrying the rider. */
 const ON_THE_ROAD = ["in-progress", "trip-started"];
 
+/** Open statuses an earlier day's trip is overdue in, with or without a driver. */
+const OVERDUE_WITHOUT_DRIVER = ["assigned", "confirmed", "in-progress"];
+
 /** Most trips the page loads at once (a whole day's fleet is far below). */
 export const LIVE_TRIPS_MAX = 500;
 
 /** Mongo filter for live trips; `today` is yyyy-MM-dd in the business time zone. */
 export const buildLiveTripsFilter = (today: string): Record<string, unknown> => ({
   isApproved: { $ne: "rejected" },
-  driverId: { $ne: null },
   // Redundant with the $in lists below; kept so a closed trip can never slip in.
   bookingStatus: { $nin: [...CLOSED_TRIP_STATUSES] },
   $or: [
-    { bookingStatus: { $in: ON_THE_ROAD } },
-    { bookingStatus: { $in: ["assigned", "confirmed"] }, serviceDate: { $lte: today } },
+    { driverId: { $ne: null }, bookingStatus: { $in: ON_THE_ROAD } },
+    {
+      driverId: { $ne: null },
+      bookingStatus: { $in: ["assigned", "confirmed"] },
+      serviceDate: { $lte: today },
+    },
+    // QA 23 Dec retest: an approved trip from an earlier day that still has
+    // no driver is overdue too (it showed up only once a driver was assigned).
+    // Today's and later driverless trips stay in Ready to Assign only, and a
+    // trip still in Pending Review (isApproved "pending") is never listed.
+    {
+      bookingStatus: { $in: OVERDUE_WITHOUT_DRIVER },
+      serviceDate: { $lt: today },
+      isApproved: { $nin: ["pending", "rejected"] },
+    },
   ],
 });
 
