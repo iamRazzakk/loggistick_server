@@ -13,6 +13,8 @@ type IData<T> = {
     data?: T;
     /** Plain-sentence warnings for a mutation (left out when there are none). */
     warnings?: string[];
+    /** Requested fields the server did not save (left out when there are none). */
+    ignoredFields?: string[];
 };
 
 const sendResponse = <T>(res: Response, data: IData<T>) => {
@@ -22,6 +24,7 @@ const sendResponse = <T>(res: Response, data: IData<T>) => {
         pagination: data.pagination,
         data: data.data,
         ...(data.warnings?.length ? { warnings: data.warnings } : {}),
+        ...(data.ignoredFields?.length ? { ignoredFields: data.ignoredFields } : {}),
     };
     res.status(data.statusCode).json(resData);
 };

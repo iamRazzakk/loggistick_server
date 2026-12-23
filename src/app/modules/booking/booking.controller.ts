@@ -146,18 +146,24 @@ const requestWillCallReturn = catchAsync(async (req: Request, res: Response) => 
 // plain sentences for the dashboard's one toast (QA 2026-12-22).
 const updateBooking = catchAsync(async (req: Request, res: Response) => {
   const warnings: string[] = [];
+  const report: { ignoredFields?: string[] } = {};
   const booking = await BookingServices.updateBookingInDB(
     req.params.id,
     req.body,
     req.user,
     warnings,
+    report,
   );
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,
-    message: "Booking updated successfully",
+    // QA round 8 (P0): never "updated" alone when a requested detail was not saved.
+    message: report.ignoredFields?.length
+      ? "Booking updated, but some changes were not saved"
+      : "Booking updated successfully",
     data: booking,
     warnings,
+    ignoredFields: report.ignoredFields,
   });
 });
 

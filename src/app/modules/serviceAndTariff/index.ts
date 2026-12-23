@@ -8,6 +8,7 @@
  */
 export { County } from "./counties/counties.model";
 export { Payers } from "./payers/payers.model";
+export { Mobility } from "./mobility/mobility.model";
 export type { ICounty } from "./counties/counties.interface";
 export { countyPointGeoFilter } from "./counties/counties.geofence.utils";
 export { deactivateCountiesOfFundingSource } from "./counties/counties.service";

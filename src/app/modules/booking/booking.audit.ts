@@ -10,6 +10,7 @@ import { User } from "../user";
 import { logger } from "../../../shared/logger";
 import { Booking } from "./booking.model";
 import { auditPaymentValue } from "./pricing/paymentLabel";
+import { Mobility } from "../serviceAndTariff";
 
 export { BOOKING_CHANNELS, type BookingChannel } from "./booking.channel";
 import type { BookingChannel } from "./booking.channel";
@@ -194,6 +195,34 @@ export const toAuditChanges = (
         }
       : { field: c.field, from: c.before, to: c.after },
   );
+
+/**
+ * QA round 8 (P0): a mobility change reads "Ambulatory -> Wheelchair" in the
+ * trail, not two ids. An id that can't be looked up is kept as it is.
+ */
+export const withMobilityNames = async (changes: AuditChange[]): Promise<AuditChange[]> => {
+  const i = changes.findIndex((c) => c.field === "mobilityRequirements");
+  if (i < 0) return changes;
+  const c = changes[i];
+  const ids = [c.from, c.to]
+    .map((v) => (v == null ? "" : String(v)))
+    .filter((v) => Types.ObjectId.isValid(v));
+  if (!ids.length) return changes;
+  try {
+    const rows = (await Mobility.find({ _id: { $in: ids } }).select("name").lean()) as unknown as {
+      _id: unknown;
+      name?: string;
+    }[];
+    const names = new Map(rows.map((r) => [String(r._id), r.name]));
+    const named = (v: unknown) => (v == null ? v : (names.get(String(v)) ?? v));
+    const out = [...changes];
+    out[i] = { ...c, from: named(c.from), to: named(c.to) };
+    return out;
+  } catch (error) {
+    logger.error(`Audit mobility names failed: ${String(error)}`);
+    return changes;
+  }
+};
 
 /** Fields the trail lists as "what changed" (not every internal field). */
 export const AUDITED_FIELDS = [

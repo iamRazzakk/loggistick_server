@@ -29,6 +29,7 @@ import {
   describeUpdate,
   toAuditChanges,
   pushAudit,
+  withMobilityNames,
 } from "./booking.audit";
 import { notifyDriverRemoved } from "./booking.assignNotify";
 import {
@@ -56,6 +57,7 @@ import {
   SHORT_TRIP_FLAG_SECONDS,
 } from "./booking.tripSequence";
 import { WILL_CALL } from "./booking.roundTrip";
+import { requestedDetails, unsavedFields, unsavedWarning } from "./booking.unsavedFields";
 import { clockToMinutes } from "../appApi";
 import { businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTime";
 import { coveredByNotify, noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
@@ -448,6 +450,8 @@ export const updateBookingInDB = async (
   user: JwtPayload,
   /** QA 2026-12-22: filled with plain-sentence warnings for the response. */
   warnings: MutationWarnings = [],
+  /** QA round 8 (P0): requested trip details that were not saved. */
+  report: { ignoredFields?: string[] } = {},
 ) => {
   const requestExtras = takeRequestExtras(payload);
   const existing = await loadBooking(id);
@@ -492,6 +496,11 @@ export const updateBookingInDB = async (
     }
     assertNonStaffTransition(existing, payload.bookingStatus, user.role);
   }
+
+  // QA round 8 (P0): what staff asked to change, checked against the saved trip.
+  const requested = STAFF.has(user.role)
+    ? requestedDetails(payload as unknown as Record<string, unknown>)
+    : {};
 
   // QA 23 Dec retest: "Complete manually" (cancelled / no-show -> completed).
   // A declined or already completed trip can't be completed (400),
@@ -1096,14 +1105,17 @@ export const updateBookingInDB = async (
     const before = existing.toObject() as unknown as Record<string, unknown>;
     const after = booking.toObject() as unknown as Record<string, unknown>;
     // A correction lists every field it changed, not only the usual ones.
-    // P2a (QA round 7): and its copay / payer charge / total, old -> new.
-    const auditFields = correction
-      ? [...new Set<string>([...AUDITED_FIELDS, ...correction.fields, ...FARE_AUDIT_FIELDS])]
-      : [...AUDITED_FIELDS];
-    const auditChanges = toAuditChanges(
-      collectSystemLogChanges(before, after, auditFields),
-      before,
-      after,
+    // QA round 8 (P1): any edit that changes the copay / payer charge / total
+    // lists each one old -> new (round 7 did this for corrections only).
+    const auditFields = [
+      ...new Set<string>([
+        ...AUDITED_FIELDS,
+        ...(correction ? correction.fields : []),
+        ...FARE_AUDIT_FIELDS,
+      ]),
+    ];
+    const auditChanges = await withMobilityNames(
+      toAuditChanges(collectSystemLogChanges(before, after, auditFields), before, after),
     );
     const newDriver =
       after.driverId && String(after.driverId) !== String(before.driverId ?? "")
@@ -1137,6 +1149,18 @@ export const updateBookingInDB = async (
     }
     for (const flag of reviewFlags) {
       await pushAudit(booking._id.toString(), await buildAuditEntry(user, "review_flag", flag));
+    }
+  }
+  // QA round 8 (P0): a requested detail that was not saved is never silent.
+  {
+    const ignored = unsavedFields(
+      requested,
+      booking.toObject() as unknown as Record<string, unknown>,
+    );
+    if (ignored.length) {
+      report.ignoredFields = ignored;
+      const sentence = unsavedWarning(ignored);
+      if (sentence) warnings.push(sentence);
     }
   }
   // QA 2026-12-22: warnings for the one toast (never block the save).
