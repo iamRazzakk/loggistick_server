@@ -167,6 +167,8 @@ const updateBookingZodSchema = z.object({
       driverArrivedAt: tripTimestamp,
       driverPicupAt: tripTimestamp,
       driverDropOffAt: tripTimestamp,
+      /** Closed trip: an admin's reason for correcting it (audit trail). */
+      correctionReason: z.string().trim().max(1000, "Reason must be 1000 characters or fewer").optional(),
       /** Why staff cancelled; goes into the trip audit trail only. */
       cancellationReason: z.string().trim().max(500).optional(),
       // QA 2026-12-22 (R3-5): a required field can be left out of an edit
