@@ -6,7 +6,8 @@
  * pickup and warns when it no longer reaches the appointment in time.
  */
 import { County } from "../serviceAndTariff";
-import { clockToMinutes } from "../appApi";
+import { clockToMinutes, pickupAppointmentError } from "../appApi";
+import { formatTripNumber } from "../../../util/tripNumber";
 import { businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTime";
 import { errorLogger } from "../../../shared/logger";
 import {
@@ -117,4 +118,40 @@ export const manualPickupWarning = async (
     errorLogger.error("Manual pickup check failed", error);
     return null;
   }
+};
+
+/**
+ * QA 23 Dec 2026 round 8 (P2): an edit (open trip or closed-trip correction)
+ * keeps the new-booking rule "Pickup time must be before the appointment
+ * time" (pickupAppointmentError). PREVIOUS BEHAVIOUR: the update schema only
+ * checked it when the request carried both times, so a correction that sent
+ * just the pickup (LOGISS-E4A056: 7:35 AM, appointment 6:45 AM) was saved.
+ *
+ * Checked against the trip as it will be saved (request over stored values),
+ * only when the request changes one of the two times (an unrelated edit of an
+ * older trip is never blocked). A return leg has no appointment, and a Will
+ * Call / unreadable time is not compared. Returns the message (with the trip
+ * number) or null.
+ */
+export const pickupAfterAppointmentError = (
+  existing: {
+    _id?: unknown;
+    pickupTime?: string | null;
+    appointmentTime?: string | null;
+    legRole?: string | null;
+  },
+  payload: { pickupTime?: unknown; appointmentTime?: unknown },
+): string | null => {
+  if (existing.legRole === "return") return null;
+  const changes = (key: "pickupTime" | "appointmentTime") =>
+    payload[key] !== undefined && payload[key] !== existing[key];
+  if (!changes("pickupTime") && !changes("appointmentTime")) return null;
+  const pickup = String(payload.pickupTime ?? existing.pickupTime ?? "");
+  const appointment = String(payload.appointmentTime ?? existing.appointmentTime ?? "");
+  const pickupMin = clockToMinutes(pickup);
+  const appointmentMin = clockToMinutes(appointment);
+  if (pickupMin == null || appointmentMin == null) return null;
+  if (!pickupAppointmentError(pickup, appointment)) return null;
+  const ref = formatTripNumber(existing._id);
+  return `${ref ? `${ref}: ` : ""}Pickup time ${minutesToClock12(pickupMin)} must be before the appointment time ${minutesToClock12(appointmentMin)}.`;
 };

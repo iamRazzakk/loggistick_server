@@ -2,7 +2,7 @@ import { z } from "zod";
 import { checkValidID } from "../../../shared/checkValidID";
 import { WEEKDAYS } from "./booking.constant";
 import { BOOKING_STATUSES } from "./booking.constant";
-import { pickupAppointmentError } from "../appApi";
+import { PICKUP_ORDER_ERROR, pickupAppointmentError } from "../appApi";
 import { MAX_SELECTED_ROUTE_MILES } from "./pricing/tripPricing";
 import { normalizeAddressText } from "../../../util/addressText";
 import { requiredError } from "../../../shared/zodRequired";
@@ -183,7 +183,10 @@ const updateBookingZodSchema = z.object({
         data.pickupTime,
         data.appointmentTime,
       );
-      if (!timeError) return;
+      // QA round 8: the order rule (pickup before appointment) is checked by
+      // updateBookingInDB against the saved trip, so its 400 names the trip
+      // number and also covers a request that sends only one of the times.
+      if (!timeError || timeError === PICKUP_ORDER_ERROR) return;
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["pickupTime"],

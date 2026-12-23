@@ -152,14 +152,29 @@ export const tripNumberSearch = (rawTerm: string) => {
   return { term, or };
 };
 
-/** Closed without a ride: kept in Trip History even with no driver. */
-const CLOSED_WITHOUT_RIDE = ["cancelled", "no-show"];
+/**
+ * Closed trips: always in Trip History (list, search, export), with or without
+ * a driver and whatever their service date.
+ * PREVIOUS IMPLEMENTATION (QA round 8): only ["cancelled", "no-show"], so a
+ * no-show with no driver that staff then completed by hand (LOGISS-EB4DEC)
+ * dropped out of Trip History the moment it became "completed".
+ */
+export const TRIP_HISTORY_CLOSED_STATUSES = [
+  "completed",
+  "trip-completed",
+  "cancelled",
+  "no-show",
+];
 
 export const buildTripHistoryFilter = async (query: Record<string, any>) => {
   const filter: Record<string, unknown> = {
-    bookingStatus: { $ne: "pending" },
+    // Not a trip still waiting in Pending Review. A declined trip
+    // (isApproved "rejected") is closed even if an older decline left
+    // bookingStatus "pending".
+    $nor: [{ bookingStatus: "pending", isApproved: { $ne: "rejected" } }],
   };
-  // A trip that had a driver, or one that was cancelled / marked no-show.
+  // A trip that had a driver, or one that is closed (completed, cancelled,
+  // no-show or declined).
   // PREVIOUS IMPLEMENTATION: `driverId: { $exists: true, $ne: null }` only, so
   // a trip cancelled before a driver was assigned (e.g. a future trip) was
   // never found in Trip History, not even by its trip number.
@@ -168,7 +183,8 @@ export const buildTripHistoryFilter = async (query: Record<string, any>) => {
     {
       $or: [
         { driverId: { $exists: true, $ne: null } },
-        { bookingStatus: { $in: CLOSED_WITHOUT_RIDE } },
+        { bookingStatus: { $in: TRIP_HISTORY_CLOSED_STATUSES } },
+        { isApproved: "rejected" },
       ],
     },
   ];

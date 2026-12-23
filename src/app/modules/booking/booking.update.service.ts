@@ -68,7 +68,11 @@ import {
   driverChanges,
   MutationWarnings,
 } from "./booking.assignment";
-import { manualPickupWarning, resolvePickupTimeSource } from "./booking.pickupTime";
+import {
+  manualPickupWarning,
+  pickupAfterAppointmentError,
+  resolvePickupTimeSource,
+} from "./booking.pickupTime";
 import { cancelRules } from "./booking.cancelRules";
 import {
   assertCanSetCompleted,
@@ -598,6 +602,10 @@ export const updateBookingInDB = async (
     delete (payload as Partial<IBooking>).appointmentTime;
     if (payload.pickupTime) payload.appointmentTime = payload.pickupTime;
   }
+  // Same rule as a new booking (QA round 8): pickup before the appointment,
+  // on open trips and closed-trip corrections alike (400, trip number).
+  const pickupOrderError = pickupAfterAppointmentError(existing, payload);
+  if (pickupOrderError) throw new ApiError(StatusCodes.BAD_REQUEST, pickupOrderError);
   // Will Call: dispatch activates the return by giving it a pickup time
   // (rider asked in the app, or called in). Until then no driver.
   if (existing.willCall && existing.willCallStatus !== "activated") {

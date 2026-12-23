@@ -6,4 +6,8 @@
  * is the contract to replace with a client. HTTP routes are not exported here;
  * they are mounted by src/app/routes/index.ts.
  */
-export { clockToMinutes, pickupAppointmentError } from "./apiBooking/booking.helper";
+export {
+  clockToMinutes,
+  pickupAppointmentError,
+  PICKUP_ORDER_ERROR,
+} from "./apiBooking/booking.helper";
