@@ -68,6 +68,7 @@ import {
 } from "./booking.assignment";
 import { manualPickupWarning, resolvePickupTimeSource } from "./booking.pickupTime";
 import { cancelRules } from "./booking.cancelRules";
+import { assertClosedTripEdit, CLOSED_TRIP_STATUSES } from "./booking.closedTrip";
 
 
 /** Off-duty drivers can be assigned only to trips at least this far ahead. */
@@ -239,7 +240,7 @@ const NON_STAFF_TRANSITIONS: Record<string, Record<string, readonly string[]>> =
   },
 };
 
-const CLOSED_STATUSES = ["cancelled", "completed", "no-show"];
+const CLOSED_STATUSES: readonly string[] = CLOSED_TRIP_STATUSES;
 
 const pickNonStaffPayload = (payload: IBooking, role: string) => {
   const allowed = NON_STAFF_FIELDS[role] ?? [];
@@ -403,7 +404,8 @@ export const getCancelPreviewFromDB = async (id: string, user: JwtPayload) => {
 
 /**
  * Request-only fields (never saved as sent): the pickup-time hints and the
- * optional cancel / no-show note. Taken off the payload before anything else.
+ * optional cancel / no-show note, and the reason for correcting a closed
+ * trip. Taken off the payload before anything else.
  */
 const takeRequestExtras = (payload: IBooking) => {
   const body = payload as unknown as Record<string, unknown>;
@@ -412,14 +414,25 @@ const takeRequestExtras = (payload: IBooking) => {
     suggestedPickupTime: body.suggestedPickupTime,
     routeDurationMinutes: body.routeDurationMinutes,
     note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : "",
+    correctionReason: body.correctionReason,
   };
-  for (const key of ["pickupTimeSource", "suggestedPickupTime", "routeDurationMinutes", "note"]) {
+  for (const key of [
+    "pickupTimeSource",
+    "suggestedPickupTime",
+    "routeDurationMinutes",
+    "note",
+    "correctionReason",
+  ]) {
     delete body[key];
   }
   // Unassign: the dashboard sends driverId null (or "").
   if (body.driverId === "") body.driverId = null;
   return extras;
 };
+
+/** Audit summary of an admin correction on a closed trip. */
+const correctionSummary = (summary: string, correction: { reason?: string } | null) =>
+  correction ? `Closed trip corrected by an administrator: ${summary}` : summary;
 
 export const updateBookingInDB = async (
   id: string,
@@ -471,6 +484,18 @@ export const updateBookingInDB = async (
     }
     assertNonStaffTransition(existing, payload.bookingStatus, user.role);
   }
+
+  // Client decision 23 Dec 2026: on a closed trip a dispatcher edits notes
+  // only; an admin corrects other fields with a reason (audited below).
+  const closedEdit = STAFF.has(user.role)
+    ? assertClosedTripEdit(
+        existing.toObject() as unknown as Record<string, unknown>,
+        payload as unknown as Record<string, unknown>,
+        user.role,
+        requestExtras.correctionReason,
+      )
+    : null;
+  const correction = closedEdit?.correction ? closedEdit : null;
 
   // Arrived / Drop off: the driver's fresh GPS must be at the place. No fresh
   // GPS does not block (flagged for review below); dispatch can correct.
@@ -767,12 +792,13 @@ export const updateBookingInDB = async (
       );
       await pushAudit(
         id,
-        await buildAuditEntry(user, action, summary, {
+        await buildAuditEntry(user, action, correctionSummary(summary, correction), {
           changes: toAuditChanges(
             changes,
             existing.toObject() as unknown as Record<string, unknown>,
             paymentBooking,
           ),
+          reason: correction?.reason,
         }),
       );
     }
@@ -991,16 +1017,29 @@ export const updateBookingInDB = async (
     module: "booking",
     entityType: "Booking",
     entityId: booking._id.toString(),
-    description: `Updated booking ${booking._id.toString()}${closingNote ? `. Note: ${closingNote}` : ""}`,
+    description: `Updated booking ${booking._id.toString()}${closingNote ? `. Note: ${closingNote}` : ""}${
+      correction ? `. Correction reason: ${correction.reason}` : ""
+    }`,
     changes,
-    ...(closingNote ? { metadata: { note: closingNote } } : {}),
+    ...(closingNote || correction
+      ? {
+          metadata: {
+            ...(closingNote ? { note: closingNote } : {}),
+            ...(correction ? { correctionReason: correction.reason } : {}),
+          },
+        }
+      : {}),
   });
   // Trip audit trail: who did what, from which app, and what changed.
   {
     const before = existing.toObject() as unknown as Record<string, unknown>;
     const after = booking.toObject() as unknown as Record<string, unknown>;
+    // A correction lists every field it changed, not only the usual ones.
+    const auditFields = correction
+      ? [...new Set<string>([...AUDITED_FIELDS, ...correction.fields])]
+      : [...AUDITED_FIELDS];
     const auditChanges = toAuditChanges(
-      collectSystemLogChanges(before, after, [...AUDITED_FIELDS]),
+      collectSystemLogChanges(before, after, auditFields),
       before,
       after,
     );
@@ -1017,12 +1056,21 @@ export const updateBookingInDB = async (
         : undefined,
     });
     const extras = payload as Record<string, unknown>;
-    const reason = [extras.adminOverrideReason, extras.noShowReason, extras.cancellationReason, extras.reason]
-      .find((v) => typeof v === "string" && v.trim()) as string | undefined;
-    if (auditChanges.length || action !== "edited") {
+    const reason = [
+      correction?.reason,
+      extras.adminOverrideReason,
+      extras.noShowReason,
+      extras.cancellationReason,
+      extras.reason,
+    ].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+    if (auditChanges.length || action !== "edited" || correction) {
       await pushAudit(
         booking._id.toString(),
-        await buildAuditEntry(user, action, summary, { changes: auditChanges, reason, note: closingNote }),
+        await buildAuditEntry(user, action, correctionSummary(summary, correction), {
+          changes: auditChanges,
+          reason,
+          note: closingNote,
+        }),
       );
     }
     for (const flag of reviewFlags) {
