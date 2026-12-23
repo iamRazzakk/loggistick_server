@@ -24,6 +24,9 @@ export const clockToMinutes = (time: string) => {
   }
   return hours * 60 + minutes;
 };
+/** The new-booking rule; also used by trip edits (booking.pickupTime). */
+export const PICKUP_ORDER_ERROR = "Pickup time must be before the appointment time";
+
 export const pickupAppointmentError = (
   pickupTime: string,
   appointmentTime: string,
@@ -34,7 +37,7 @@ export const pickupAppointmentError = (
     return "Pickup time and appointment time must be HH:mm or h:mm AM/PM";
   }
   if (pickup >= appointment) {
-    return "Pickup time must be before the appointment time";
+    return PICKUP_ORDER_ERROR;
   }
   return null;
 };
