@@ -166,6 +166,19 @@ export const TRIP_HISTORY_CLOSED_STATUSES = [
   "no-show",
 ];
 
+/**
+ * Trip History's "Assigned" filter, for the list and the export alike.
+ * PREVIOUS BEHAVIOUR (QA 24 Dec 2026): "false" was ignored, so Assigned showed
+ * every trip, and "true" also dropped the closed-trips rule, so Unassigned
+ * added open trips that belong in Bookings.
+ */
+export const applyAssignedFilter = (filter: Record<string, unknown>, unassign: unknown) => {
+  const value = String(unassign ?? "").trim().toLowerCase();
+  if (value === "true") filter.driverId = { $in: [null] };
+  // One chosen driver (?driverId=) is already "assigned".
+  else if (value === "false" && !filter.driverId) filter.driverId = { $exists: true, $ne: null };
+};
+
 export const buildTripHistoryFilter = async (query: Record<string, any>) => {
   const filter: Record<string, unknown> = {
     // Not a trip still waiting in Pending Review. A declined trip
@@ -178,7 +191,7 @@ export const buildTripHistoryFilter = async (query: Record<string, any>) => {
   // PREVIOUS IMPLEMENTATION: `driverId: { $exists: true, $ne: null }` only, so
   // a trip cancelled before a driver was assigned (e.g. a future trip) was
   // never found in Trip History, not even by its trip number.
-  // `?unassign=true` replaces this with `driverId: null` (see the services).
+  // `?unassign=` narrows it (applyAssignedFilter).
   filter.$and = [
     {
       $or: [

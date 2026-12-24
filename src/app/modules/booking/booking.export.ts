@@ -3,6 +3,8 @@ import { USER_ROLES } from "../../../enums/user";
 import { ExportCell, ExportColumn } from "../../../shared/tabularExport";
 import { displayName, joinList } from "../../../util/formatText";
 import { formatTripNumber } from "../../../util/tripNumber";
+import { clockToMinutes } from "../appApi";
+import { minutesToClock12 } from "./booking.pickupSuggestion";
 import { paymentLabelOf } from "./pricing/paymentLabel";
 
 type NamedPerson = { firstName?: string; lastName?: string } | null;
@@ -71,6 +73,12 @@ type TripColumn = ExportColumn & {
 };
 
 const text = (value?: string | number | null) => value ?? "";
+
+/** "8:33 PM" and "20:33" as "08:33 PM", like the other rows; "WILL CALL" as is. */
+const clock = (value?: string) => {
+  const minutes = clockToMinutes(String(value ?? ""));
+  return minutes == null ? text(value) : minutesToClock12(minutes).padStart(8, "0");
+};
 
 const localIso = (value?: Date | string) =>
   value ? format(new Date(value), "yyyy-MM-dd'T'HH:mm:ssXXX") : "";
@@ -218,19 +226,19 @@ const COLUMNS: TripColumn[] = [
     width: 18,
     // A return leg has no appointment (the stored value repeats its pickup).
     pick: (booking) =>
-      booking.legRole === "return" ? "" : text(booking.appointmentTime),
+      booking.legRole === "return" ? "" : clock(booking.appointmentTime),
   },
   {
     header: "Pickup Time",
     key: "pickupTime",
     width: 14,
-    pick: (booking) => text(booking.pickupTime),
+    pick: (booking) => clock(booking.pickupTime),
   },
   {
     header: "Return Time",
     key: "returnTime",
     width: 14,
-    pick: (booking) => text(booking.returnTime),
+    pick: (booking) => clock(booking.returnTime),
   },
   {
     header: "Driver Arrived At",
