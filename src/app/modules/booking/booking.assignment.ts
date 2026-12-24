@@ -138,6 +138,71 @@ export type AssignIssue = {
   needsReason: boolean;
 };
 
+type Slots = {
+  bookingId: unknown;
+  serviceDate?: string;
+  pickupTime?: string;
+  /** The booking's other trips for this driver (return leg, recurring days). */
+  moreTrips?: { serviceDate: string; pickupTime: string }[];
+};
+
+/** The driver's other open trip less than an hour from this one, in words. */
+const overlapText = async (
+  driverId: string,
+  name: string,
+  params: Slots,
+): Promise<string | null> => {
+  const slots = [
+    { serviceDate: params.serviceDate ?? "", pickupTime: params.pickupTime },
+    ...(params.moreTrips ?? []),
+  ].flatMap((s) => {
+    const at = clockToMinutes(String(s.pickupTime ?? ""));
+    return at != null && s.serviceDate ? [{ day: s.serviceDate, at }] : [];
+  });
+  if (!slots.length) return null;
+  const others = await safely(
+    "overlapping trips",
+    async () =>
+      (await Booking.find({
+        _id: { $ne: params.bookingId },
+        driverId: new Types.ObjectId(driverId),
+        serviceDate: { $in: [...new Set(slots.map((s) => s.day))] },
+        bookingStatus: { $nin: [...CLOSED] },
+      })
+        .select("pickupTime serviceDate")
+        .lean()) as OtherTrip[],
+    [] as OtherTrip[],
+  );
+  const clashes = (others ?? []).filter((o) => {
+    const t = clockToMinutes(String(o.pickupTime ?? ""));
+    return (
+      t != null &&
+      slots.some(
+        (s) => (o.serviceDate ?? s.day) === s.day && Math.abs(t - s.at) < OVERLAP_MINUTES,
+      )
+    );
+  });
+  const [clash] = clashes;
+  if (!clash) return null;
+  const at = clockToMinutes(String(clash.pickupTime));
+  return `${name} already has trip #${tripNumber(clash._id)} at ${at == null ? clash.pickupTime : minutesToClock12(at)}, less than an hour from this pickup.${
+    clashes.length > 1 ? ` ${clashes.length - 1} more of their trips overlap too.` : ""
+  }`;
+};
+
+/**
+ * QA 24 Dec 2026: moving an assigned trip onto another trip of its driver
+ * needs a reason too, like assigning them. Null when nothing clashes.
+ */
+export const rescheduleConflict = async (
+  params: Slots & { driverId: unknown },
+): Promise<string | null> => {
+  const driverId = idText(params.driverId);
+  if (!driverId) return null;
+  const name = await safely("driver name", () => driverName(driverId), "The driver");
+  return overlapText(driverId, name, params);
+};
+
 /**
  * Warnings after a driver is put on a trip (assign or reassign). Off duty
  * (allowed when the pickup is far enough ahead), an overlapping trip, and a
@@ -163,47 +228,8 @@ export const assignIssues = async (params: {
     add(`${name} is off duty.`);
   }
 
-  const slots = [
-    { serviceDate: params.serviceDate ?? "", pickupTime: params.pickupTime },
-    ...(params.moreTrips ?? []),
-  ].flatMap((s) => {
-    const at = clockToMinutes(String(s.pickupTime ?? ""));
-    return at != null && s.serviceDate ? [{ day: s.serviceDate, at }] : [];
-  });
-  if (slots.length) {
-    const others = await safely(
-      "overlapping trips",
-      async () =>
-        (await Booking.find({
-          _id: { $ne: params.bookingId },
-          driverId: new Types.ObjectId(driverId),
-          serviceDate: { $in: [...new Set(slots.map((s) => s.day))] },
-          bookingStatus: { $nin: [...CLOSED] },
-        })
-          .select("pickupTime serviceDate")
-          .lean()) as OtherTrip[],
-      [] as OtherTrip[],
-    );
-    const clashes = (others ?? []).filter((o) => {
-      const t = clockToMinutes(String(o.pickupTime ?? ""));
-      return (
-        t != null &&
-        slots.some(
-          (s) => (o.serviceDate ?? s.day) === s.day && Math.abs(t - s.at) < OVERLAP_MINUTES,
-        )
-      );
-    });
-    const [clash] = clashes;
-    if (clash) {
-      const at = clockToMinutes(String(clash.pickupTime));
-      add(
-        `${name} already has trip #${tripNumber(clash._id)} at ${at == null ? clash.pickupTime : minutesToClock12(at)}, less than an hour from this pickup.${
-          clashes.length > 1 ? ` ${clashes.length - 1} more of their trips overlap too.` : ""
-        }`,
-        true,
-      );
-    }
-  }
+  const overlap = await overlapText(driverId, name, params);
+  if (overlap) add(overlap, true);
 
   // QA 23 Dec 2026: a driver without a (working) vehicle can't run the trip.
   const vehicle = await safely("driver vehicle", () => workingVehicle(driverId), undefined);

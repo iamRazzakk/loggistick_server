@@ -7,6 +7,7 @@ import {
 } from "../../../helpers/dataScope";
 import { assertRiderInScope } from "../user";
 import { Booking } from "./booking.model";
+import { showReturnLegTime } from "./booking.returnTime";
 import { autoAssignBookingFilter } from "./booking.autoAssignWindow";
 import { JwtPayload } from "jsonwebtoken";
 import QueryBuilder from "../../builder/queryBuilder";
@@ -176,6 +177,7 @@ export const getAllBookingsFromDB = async (
     qb.getPaginationInfo(),
   ]);
 
+  await showReturnLegTime(data);
   return { data: presentBookingsForViewer(data, _user.role), meta };
 };
 
@@ -224,6 +226,7 @@ export const getAllApprovedBookingsFromDB = async (
     qb.modelQuery.lean().exec(),
     qb.getPaginationInfo(),
   ]);
+  await showReturnLegTime(data);
   return { data: presentBookingsForViewer(data, user.role), meta };
 };
 
@@ -288,6 +291,7 @@ export const getBookingByIdFromDB = async (id: string, user: JwtPayload) => {
     }
   }
 
+  await showReturnLegTime([booking]);
   if (!driver?._id) {
     return presentBookingForViewer(
       { ...booking, driverRating: 0, totalTripCompleted: 0 },

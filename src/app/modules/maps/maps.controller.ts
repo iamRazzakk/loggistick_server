@@ -3,7 +3,7 @@ import { StatusCodes } from "http-status-codes";
 import catchAsync from "../../../shared/catchAsync";
 import sendResponse from "../../../shared/sendResponse";
 import ApiError from "../../../errors/ApiErrors";
-import { isLngLat, type LngLat } from "../booking/pricing/tripDistance";
+import { isLngLat, type LngLat } from "../booking";
 import {
   MapsNotConfiguredError,
   autocompletePlaces,

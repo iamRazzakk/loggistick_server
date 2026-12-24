@@ -412,6 +412,12 @@ describe("Complete manually (cancelled / no-show -> completed)", () => {
     );
   });
 
+  it("the note typed in the dialog goes on the audit entry", async () => {
+    bookingDoc = noShow();
+    await updateBookingInDB(BOOKING, { ...manualPayload(), note: "Rider was driven after all" }, dispatcher as any);
+    expect(auditEntries()[0].note).toBe("Rider was driven after all");
+  });
+
   it.each([[10, "paid"], [5, "pending"]])("$%s already collected: payment is %s", async (price, status) => {
     paidRow = { price };
     bookingDoc = noShow();
@@ -514,5 +520,52 @@ describe("Closed trip: Trip History inline editors", () => {
     await updateBookingInDB(BOOKING, { tripNote: "Side door" } as any, dispatcher as any);
     await updateBookingInDB(BOOKING, { internalPrivateNote: "Called" } as any, dispatcher as any);
     expect(findOneAndUpdate).toHaveBeenCalledTimes(2);
+  });
+});
+
+// QA 24 Dec 2026: changing only the time of an assigned trip onto another trip
+// of the same driver was saved without asking why.
+describe("Moving an assigned trip onto the driver's other trip", () => {
+  const other = { _id: "64b7f0c2a1b2c3d4e5f6b0ff", pickupTime: "01:30 PM", serviceDate: "2099-01-01" };
+  const open = () =>
+    makeDoc({ isApproved: "approved", pickupTime: "10:00 AM", appointmentTime: "05:00 PM" });
+  beforeEach(() => {
+    bookingDoc = open();
+    bookingFind.mockImplementation(() => makeQuery([other]));
+  });
+  afterEach(() => bookingFind.mockImplementation(() => makeQuery([])));
+
+  it("is refused (409) without a reason", async () => {
+    const err = await failure(updateBookingInDB(BOOKING, { pickupTime: "01:00 PM" } as any, dispatcher as any));
+    expect(err.statusCode).toBe(409);
+    expect(err.message).toMatch(/^Hasib Rahmani already has trip #.* Enter a reason to save anyway\.$/);
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("is saved with a reason, which goes on the audit entry", async () => {
+    await updateBookingInDB(
+      BOOKING,
+      { pickupTime: "01:00 PM", assignOverrideReason: "Same address, one stop" } as any,
+      dispatcher as any,
+    );
+    expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(auditEntries()[0]).toMatchObject({
+      reason: "Same address, one stop",
+      note: expect.stringMatching(/^Time changed anyway: /),
+    });
+  });
+
+  it("does not ask when nothing clashes, the time is the same, or another field is edited", async () => {
+    for (const body of [{ pickupTime: "11:00 AM" }, { pickupTime: "10:00" }, { tripNote: "Side door" }]) {
+      findOneAndUpdate.mockClear();
+      bookingDoc = open();
+      await updateBookingInDB(BOOKING, body as any, dispatcher as any);
+      expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("does not stop a cancel", async () => {
+    await updateBookingInDB(BOOKING, { bookingStatus: "cancelled", pickupTime: "01:00 PM" } as any, admin as any);
+    expect(findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 });

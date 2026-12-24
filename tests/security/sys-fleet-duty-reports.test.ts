@@ -41,7 +41,10 @@ jest.mock("../../src/app/modules/driverDocuments", () => ({
   applicationSubmitBlockers: async () => [],
   expiredDocumentDutyBlock: async () => null,
 }));
-jest.mock("../../src/app/modules/booking", () => ({ Booking: booking }));
+jest.mock("../../src/app/modules/booking", () => ({
+  Booking: booking,
+  pendingReviewFilter: () => ({ bookingStatus: "pending" }),
+}));
 
 const user: Record<string, jest.Mock> = {
   findById: jest.fn(),

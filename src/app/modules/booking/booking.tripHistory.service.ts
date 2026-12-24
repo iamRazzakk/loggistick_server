@@ -1,5 +1,6 @@
 /** Trip history list and its file export. */
 import { Booking } from "./booking.model";
+import { showReturnLegTime } from "./booking.returnTime";
 import { JwtPayload } from "jsonwebtoken";
 import { Types } from "mongoose";
 import QueryBuilder from "../../builder/queryBuilder";
@@ -167,6 +168,7 @@ export const getTripHistoryFromDB = async (
     qb.getPaginationInfo(),
   ]);
 
+  await showReturnLegTime(data);
   return {
     data: presentBookingsForViewer(data, _user.role),
     meta,
@@ -245,6 +247,7 @@ export const buildTripHistoryFile = async (
       },
     ])
     .lean();
+  await showReturnLegTime(bookings);
 
   if (county) {
     const riders = bookings.flatMap((b) => {

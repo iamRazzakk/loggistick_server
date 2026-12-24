@@ -29,6 +29,7 @@ jest.mock("../../src/app/modules/user/user.model", () => ({
       calls.push({ name: "User.find", args });
       return makeQuery(rows, calls);
     },
+    countDocuments: async () => 0,
     findOne: (...a: any[]) => findOne(...a),
     findById: (...a: any[]) => findById(...a),
     findByIdAndUpdate: (...a: any[]) => findByIdAndUpdate(...a),

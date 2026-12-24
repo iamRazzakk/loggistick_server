@@ -7,3 +7,4 @@
  * they are mounted by src/app/routes/index.ts.
  */
 export { SystemLogServices, collectSystemLogChanges } from "./systemLog.service";
+export type { SystemLogChange } from "./systemLog.interface";

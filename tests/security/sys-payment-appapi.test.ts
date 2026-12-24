@@ -24,6 +24,7 @@ const bookingAggregate = jest.fn(async () => [] as any[]);
 const bookingCount = jest.fn(async () => 0);
 const bookingFindById = jest.fn();
 jest.mock("../../src/app/modules/booking", () => ({
+  showReturnLegTime: async () => {},
   Booking: {
     find: (...args: any[]) => (bookingCalls.push({ name: "Booking.find", args }), chain(bookingRows, bookingCalls)),
     findOne: (...args: any[]) => (

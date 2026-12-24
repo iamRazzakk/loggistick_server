@@ -70,6 +70,7 @@ import {
   AssignIssue,
   assignIssues,
   requireAssignReason,
+  rescheduleConflict,
   driverChanges,
   MutationWarnings,
 } from "./booking.assignment";
@@ -598,6 +599,18 @@ const takeRequestExtras = (payload: IBooking) => {
 /** Audit summary of an admin correction on a closed trip. */
 const correctionSummary = (summary: string, correction: { reason?: string } | null) =>
   correction ? `Closed trip corrected by an administrator: ${summary}` : summary;
+
+/** The date or the pickup clock time really changes ("10:00" = "10:00 AM"). */
+const pickupMoved = (
+  existing: { serviceDate?: string; pickupTime?: string },
+  payload: { serviceDate?: string; pickupTime?: string },
+): boolean => {
+  const clock = (v?: string) => clockToMinutes(String(v ?? "")) ?? v;
+  return (
+    (payload.serviceDate !== undefined && payload.serviceDate !== existing.serviceDate) ||
+    (payload.pickupTime !== undefined && clock(payload.pickupTime) !== clock(existing.pickupTime))
+  );
+};
 
 export const updateBookingInDB = async (
   id: string,
@@ -1250,11 +1263,35 @@ export const updateBookingInDB = async (
     });
     if (!manualComplete) requireAssignReason(assignProblems, requestExtras.assignOverrideReason);
   }
+  // Same rule when staff move the trip of the driver who is already on it.
+  const moveConflict =
+    STAFF.has(user.role) &&
+    !driverChanging &&
+    existing.driverId &&
+    !isClosedTrip(existing) &&
+    !["pending", "cancelled", "no-show", "completed"].includes(payload.bookingStatus ?? "") &&
+    pickupMoved(existing, payload)
+      ? await rescheduleConflict({
+          bookingId: existing._id,
+          driverId: existing.driverId,
+          serviceDate: payload.serviceDate ?? existing.serviceDate,
+          pickupTime: payload.pickupTime ?? existing.pickupTime,
+        })
+      : null;
+  if (moveConflict && !requestExtras.assignOverrideReason) {
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      `${moveConflict} Enter a reason to save anyway.`,
+    );
+  }
   const overriding =
-    driverChanging && Boolean(payload.driverId) && Boolean(requestExtras.assignOverrideReason);
-  const overriddenProblems = overriding
-    ? assignProblems.filter((i) => i.needsReason).map((i) => i.text)
-    : [];
+    ((driverChanging && Boolean(payload.driverId)) || Boolean(moveConflict)) &&
+    Boolean(requestExtras.assignOverrideReason);
+  const overriddenProblems = !overriding
+    ? []
+    : moveConflict
+      ? [moveConflict]
+      : assignProblems.filter((i) => i.needsReason).map((i) => i.text);
 
   // Write only if nobody changed the status since we read it (driver
   // completing while the rider cancels, two dispatchers assigning…). The
@@ -1303,10 +1340,13 @@ export const updateBookingInDB = async (
     booking.toObject() as unknown as Record<string, unknown>,
     Object.keys(payload),
   );
-  // QA 2026-12-22 (F): optional staff note on a cancel / no-show.
+  // QA 2026-12-22 (F): optional staff note on a cancel / no-show, and
+  // (24 Dec) on "Complete manually": the dialog asked for it, nothing kept it.
   const closingNote =
     requestExtras.note &&
-    (booking.bookingStatus === "cancelled" || booking.bookingStatus === "no-show") &&
+    (manualComplete ||
+      booking.bookingStatus === "cancelled" ||
+      booking.bookingStatus === "no-show") &&
     booking.bookingStatus !== existing.bookingStatus
       ? requestExtras.note
       : undefined;
@@ -1381,7 +1421,7 @@ export const updateBookingInDB = async (
           reason,
           note:
             closingNote ??
-            (overriddenProblems.length ? `Assigned anyway: ${overriddenProblems.join(" ")}` : undefined),
+            (overriddenProblems.length ? `${moveConflict ? "Time changed" : "Assigned"} anyway: ${overriddenProblems.join(" ")}` : undefined),
         }),
       );
     }
@@ -1405,6 +1445,7 @@ export const updateBookingInDB = async (
   if (driverChanging && booking.driverId) {
     warnings.push(...assignProblems.map((i) => i.text));
   }
+  if (moveConflict) warnings.push(moveConflict);
   if (
     STAFF.has(user.role) &&
     booking.pickupTimeSource === "manual" &&

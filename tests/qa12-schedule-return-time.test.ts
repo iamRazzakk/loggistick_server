@@ -5,7 +5,7 @@ let rows: any[] = [];
 let legs: any[] = [];
 const finds: any[] = [];
 
-jest.mock("../src/app/modules/booking", () => ({
+jest.mock("../src/app/modules/booking/booking.model", () => ({
   Booking: {
     find: (filter: any) => {
       finds.push(filter);
@@ -19,7 +19,12 @@ jest.mock("../src/app/modules/booking", () => ({
       return q;
     },
   },
+}));
+jest.mock("../src/app/modules/booking", () => ({
+  Booking: jest.requireMock("../src/app/modules/booking/booking.model").Booking,
   countyIdsFromQuery: () => [],
+  showReturnLegTime: (rows: any[]) =>
+    jest.requireActual("../src/app/modules/booking/booking.returnTime").showReturnLegTime(rows),
 }));
 jest.mock("../src/app/modules/serviceAndTariff", () => ({ County: {} }));
 jest.mock("../src/helpers/dataScope", () => ({

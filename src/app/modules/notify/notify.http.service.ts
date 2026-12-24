@@ -12,7 +12,7 @@ import { User, assertRiderInScope } from "../user";
 import { getDataScope } from "../../../helpers/dataScope";
 import { smsConfigured, smsKeyword, toE164 } from "../../../services/sms.service";
 import config from "../../../config";
-import { SystemLogChange } from "../systemLog/systemLog.interface";
+import type { SystemLogChange } from "../systemLog";
 import {
   AUDIENCES,
   Audience,
