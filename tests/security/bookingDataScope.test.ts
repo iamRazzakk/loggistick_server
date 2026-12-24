@@ -253,7 +253,7 @@ describe("one booking", () => {
 describe("assign and export", () => {
   it("bulk assign only picks the scope's trips", async () => {
     await expect(bulkAssignDrivers(dispatcher as any, { countyId: FULTON } as any)).rejects.toThrow(
-      /No unassigned bookings/,
+      /No unassigned trips/,
     );
     const filter = callsOf("Booking.find")[0].args[0];
     expect(hasScopeAnd(filter)).toBe(true);

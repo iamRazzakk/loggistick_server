@@ -1,6 +1,7 @@
-import { UnrecoverableError } from "bullmq";
+import { StatusCodes } from "http-status-codes";
 import { JwtPayload } from "jsonwebtoken";
 import { Types } from "mongoose";
+import ApiError from "../../../errors/ApiErrors";
 import { Booking } from "./booking.model";
 import { User } from "../user";
 import { USER_ROLES } from "../../../enums/user";
@@ -25,7 +26,7 @@ import { DriverDay, rateDriver, toRankTrip } from "./booking.driverRank";
 import { latestDriverPositions } from "../drivertracking";
 import { businessToday } from "../../../util/businessTime";
 import { formatTripNumber } from "../../../util/tripNumber";
-import { autoAssignBookingFilter } from "./booking.autoAssignWindow";
+import { AUTO_ASSIGN_DAYS, autoAssignBookingFilter, autoAssignServiceDateRange } from "./booking.autoAssignWindow";
 
 export type BulkAssignPayload = {
   bookingIds?: string[];
@@ -64,6 +65,35 @@ const toObjectIds = (ids?: string[]) =>
     .filter((id) => Types.ObjectId.isValid(id))
     .map((id) => new Types.ObjectId(id));
 
+type SkippedTrip = { booking: { _id: Types.ObjectId }; reason: string };
+
+/** Why ticked trips are not among the trips Auto-Assign works on. */
+const whyNotTaken = async (
+  ids: Types.ObjectId[],
+  scope: Awaited<ReturnType<typeof getDataScope>>,
+): Promise<SkippedTrip[]> => {
+  if (!ids.length) return [];
+  const filter: Record<string, unknown> = { _id: { $in: ids } };
+  addScopeToFilter(filter, scope);
+  const trips = await Booking.find(filter)
+    .select("_id serviceDate driverId isApproved bookingStatus willCallStatus")
+    .lean();
+  const { $gte: first, $lte: last } = autoAssignServiceDateRange();
+  return trips.map((t) => {
+    let reason = "This trip can't be auto-assigned.";
+    if (t.driverId) reason = "This trip already has a driver.";
+    else if (["cancelled", "no-show", "completed", "trip-completed"].includes(t.bookingStatus)) {
+      reason = "This trip is closed.";
+    } else if (t.isApproved !== "approved") reason = "This trip is not approved yet.";
+    else if (["awaiting", "requested"].includes(String(t.willCallStatus ?? ""))) {
+      reason = "This Will Call return is not activated yet.";
+    } else if (t.serviceDate < first || t.serviceDate > last) {
+      reason = `Auto-Assign covers ${AUTO_ASSIGN_DAYS} only. Assign this trip by hand.`;
+    }
+    return { booking: t, reason };
+  });
+};
+
 /** The driver's last phone position is a starting point only this soon after it. */
 const POSITION_FRESH_MS = 30 * 60 * 1000;
 
@@ -78,27 +108,7 @@ const planBulkAssign = async (
   user: JwtPayload,
   payload: BulkAssignPayload,
 ) => {
-  // 1. On-duty drivers (User.isOnDuty is synced from duty sessions; re-check cache).
-  const driverFilter: Record<string, unknown> = {
-    ...ASSIGNABLE_DRIVER_FILTER,
-    isOnDuty: true,
-  };
-  const pickedDrivers = toObjectIds(payload.driverIds);
-  if (pickedDrivers.length) driverFilter._id = { $in: pickedDrivers };
-  const candidates = await User.find(driverFilter)
-    .select("firstName lastName")
-    .lean();
-  const onDutyFlags = await Promise.all(
-    candidates.map((d) => isDriverOnDuty(String(d._id))),
-  );
-  const onDuty = candidates.filter((_, i) => onDutyFlags[i]);
-  if (!onDuty.length) {
-    throw new UnrecoverableError(
-      "No active (on-duty) drivers available to assign.",
-    );
-  }
-
-  // 2. Unassigned, approved bookings (optionally limited to the given ids / county).
+  // 1. Unassigned, approved bookings (optionally limited to the given ids / county).
   // Same rule as the button's count (GET /booking/approved?autoAssign=true).
   const bookingFilter = autoAssignBookingFilter();
   const pickedBookings = toObjectIds(payload.bookingIds);
@@ -106,7 +116,8 @@ const planBulkAssign = async (
   const countyIds = countyIdsFromQuery(payload.countyId);
   if (countyIds.length) bookingFilter.countyId = { $in: countyIds };
   // QA-17: never assign trips outside the user's Funding Sources.
-  addScopeToFilter(bookingFilter, await getDataScope(user));
+  const scope = await getDataScope(user);
+  addScopeToFilter(bookingFilter, scope);
 
   const found = await Booking.find(bookingFilter)
     .select(
@@ -123,9 +134,33 @@ const planBulkAssign = async (
     ...found.filter((b) => needsSpecialVehicle(mobilityOf(b))),
     ...found.filter((b) => !needsSpecialVehicle(mobilityOf(b))),
   ];
+  // A ticked trip Auto-Assign does not take is named with the reason.
+  const notTaken = await whyNotTaken(
+    pickedBookings.filter((id) => !found.some((b) => String(b._id) === String(id))),
+    scope,
+  );
   if (!bookings.length) {
-    throw new UnrecoverableError(
-      "No unassigned bookings found to assign.",
+    return { totalBookings: 0, totalDrivers: 0, plan: [], skipped: notTaken };
+  }
+
+  // 2. On-duty drivers (User.isOnDuty is synced from duty sessions; re-check cache).
+  const driverFilter: Record<string, unknown> = {
+    ...ASSIGNABLE_DRIVER_FILTER,
+    isOnDuty: true,
+  };
+  const pickedDrivers = toObjectIds(payload.driverIds);
+  if (pickedDrivers.length) driverFilter._id = { $in: pickedDrivers };
+  const candidates = await User.find(driverFilter)
+    .select("firstName lastName")
+    .lean();
+  const onDutyFlags = await Promise.all(
+    candidates.map((d) => isDriverOnDuty(String(d._id))),
+  );
+  const onDuty = candidates.filter((_, i) => onDutyFlags[i]);
+  if (!onDuty.length) {
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      "No active (on-duty) drivers available to assign.",
     );
   }
 
@@ -133,7 +168,8 @@ const planBulkAssign = async (
   const vehicleOf = new Map(onDuty.map((d, i) => [String(d._id), vehicles[i]]));
   const drivers = onDuty.filter((_, i) => vehicles[i] !== null);
   if (!drivers.length) {
-    throw new UnrecoverableError(
+    throw new ApiError(
+      StatusCodes.CONFLICT,
       "No on-duty driver has an active vehicle. Assign vehicles in Fleet first.",
     );
   }
@@ -181,7 +217,7 @@ const planBulkAssign = async (
     emptyMiles: number | null;
     reason: string;
   }[] = [];
-  const skipped: { booking: (typeof found)[number]; reason: string }[] = [];
+  const skipped: SkippedTrip[] = [...notTaken];
   for (const booking of bookings) {
     const trip = toRankTrip(booking, startOf(booking));
     const fitting = drivers.filter((d) =>
@@ -258,6 +294,12 @@ export const bulkAssignDrivers = async (
 ): Promise<BulkAssignResult> => {
   const actorId = user.id?.toString();
   const planned = await planBulkAssign(user, payload);
+  if (!planned.totalBookings) {
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      planned.skipped[0]?.reason ?? `No unassigned trips for ${AUTO_ASSIGN_DAYS}.`,
+    );
+  }
   const shown = payload.shown && new Map(payload.shown.map((s) => [s.bookingId, s.driverId]));
   const assignments: BulkAssignResult["assignments"] = [];
   const skipped = planned.skipped.map((s) => String(s.booking._id));

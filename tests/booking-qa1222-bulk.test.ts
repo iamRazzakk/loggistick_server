@@ -18,12 +18,14 @@ const VEHICLE = "64b7f0c2a1b2c3d4e5f6e001";
 const trip = (id: string, pickupTime: string) => ({ _id: id, serviceDate: "2099-01-01", pickupTime });
 let open: any[] = [];
 let taken: any[] = [];
+let ticked: any[] = [];
 let vehicleOf: (driverId: string) => any = () => ({ vehicleId: VEHICLE });
 let vehicleExtra: (id: string) => any = () => ({});
 let driverIds: string[] = [];
 beforeEach(() => {
   open = [trip(BOOKING, "10:00")];
   taken = [];
+  ticked = [];
   vehicleOf = () => ({ vehicleId: VEHICLE });
   vehicleExtra = () => ({});
   driverIds = [DRIVER];
@@ -33,7 +35,8 @@ const findOneAndUpdate = jest.fn((_f: any, update: any) => makeQuery({ _id: BOOK
 jest.mock("../src/app/modules/booking/booking.model", () => ({
   Booking: {
     // The second find reads the trips the drivers already have.
-    find: (f: any) => makeQuery(f?.driverId?.$in?.[0] ? taken : open),
+    // Only "why not taken" looks trips up by id alone.
+    find: (f: any) => makeQuery(f?.driverId?.$in?.[0] ? taken : f?.isApproved ? open : ticked.filter((t) => f._id.$in.map(String).includes(t._id))),
     findOneAndUpdate: (f: any, u: any) => findOneAndUpdate(f, u),
     updateMany: jest.fn(async () => ({})),
   },
@@ -44,7 +47,8 @@ jest.mock("../src/app/modules/user", () => ({
     findById: () => makeQuery({ firstName: "Ann" }),
   },
 }));
-jest.mock("../src/app/modules/driverduty", () => ({ isDriverOnDuty: async () => true }));
+let onDuty = true;
+jest.mock("../src/app/modules/driverduty", () => ({ isDriverOnDuty: async () => onDuty }));
 jest.mock("../src/app/modules/vehicleassign", () => ({
   VehicleAssign: { findOne: (f: any) => makeQuery(vehicleOf(String(f.driverId))) },
 }));
@@ -150,5 +154,40 @@ describe("preview, reason and distance", () => {
   it("says why a trip has no driver", async () => {
     taken = [DRIVER, DRIVER2].map((driverId) => ({ driverId, ...trip(B2, "9:30 AM") }));
     expect((await previewBulkAssign(user, {})).skipped).toMatchObject([{ bookingId: BOOKING, reason: "No fitting driver is free at this time." }]);
+  });
+});
+
+describe("nothing to assign is an answer, not a server error (QA 24 Dec 2026)", () => {
+  const base = { isApproved: "approved", bookingStatus: "confirmed", driverId: null };
+  afterEach(() => (onDuty = true));
+  it("no trips: an empty preview, even with nobody on duty", async () => {
+    open = [];
+    onDuty = false;
+    expect(await previewBulkAssign(user, {})).toEqual({ totalBookings: 0, totalDrivers: 0, assignments: [], skipped: [] });
+  });
+  it("ticked trips it does not take are each named with the reason", async () => {
+    open = [];
+    ticked = [
+      { ...trip(BOOKING, "9:00 AM"), ...base },
+      { ...trip(B2, "9:00 AM"), ...base, driverId: DRIVER },
+      { ...trip(B3, "9:00 AM"), ...base, isApproved: "pending", bookingStatus: "pending" },
+    ];
+    const p = await previewBulkAssign(user, { bookingIds: [BOOKING, B2, B3] });
+    expect(p.skipped.map((s) => s.reason)).toEqual([
+      "Auto-Assign covers today and tomorrow only. Assign this trip by hand.",
+      "This trip already has a driver.",
+      "This trip is not approved yet.",
+    ]);
+    await expect(bulkAssignDrivers(user, { bookingIds: [BOOKING] })).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/today and tomorrow/) });
+  });
+  it("a mix: one is suggested, the other explained", async () => {
+    ticked = [{ ...trip(B2, "9:00 AM"), ...base }];
+    const p = await previewBulkAssign(user, { bookingIds: [BOOKING, B2] });
+    expect(p.assignments.map((a) => a.bookingId)).toEqual([BOOKING]);
+    expect(p.skipped.map((s) => s.bookingId)).toEqual([B2]);
+  });
+  it("nobody on duty: a clear 409", async () => {
+    onDuty = false;
+    await expect(previewBulkAssign(user, {})).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/^No active \(on-duty\) drivers available/) });
   });
 });
