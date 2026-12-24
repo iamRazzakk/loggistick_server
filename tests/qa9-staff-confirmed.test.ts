@@ -169,6 +169,7 @@ import {
   getCancelPreviewFromDB,
   updateBookingInDB,
 } from "../src/app/modules/booking/booking.update.service";
+import { describeCancelRules } from "../src/app/modules/booking/booking.cancelRules";
 import { chargeCopayOnArrival } from "../src/app/modules/booking/booking.copay";
 
 const lastUpdate = () => (findOneAndUpdate.mock.calls.slice(-1)[0] as any[])[1];
@@ -344,4 +345,39 @@ describe("shown before saving", () => {
       seriesOpenCount: 11,
     });
   });
+});
+
+describe("QA 24 Dec 2026: a driver never approves a trip on the way", () => {
+  it.each([
+    { driverId: DRIVER },
+    { driverId: DRIVER, bookingStatus: "assigned" },
+  ])("refuses %j on a trip in Pending Review", async (body) => {
+    bookingDoc = makeDoc({ bookingStatus: "pending", isApproved: "pending", driverId: undefined });
+    await expect(updateBookingInDB(BOOKING, body as any, admin as any)).rejects.toThrow(
+      "still in Pending Review",
+    );
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it("still allows an approval that names the driver, and an approved trip", async () => {
+    bookingDoc = makeDoc({ bookingStatus: "pending", isApproved: "pending", driverId: undefined });
+    await updateBookingInDB(
+      BOOKING,
+      { driverId: DRIVER, bookingStatus: "assigned", isApproved: "approved" } as any,
+      admin as any,
+    );
+    expect(lastUpdate()).toMatchObject({ bookingStatus: "assigned", isApproved: "approved" });
+    bookingDoc = makeDoc({ bookingStatus: "confirmed", isApproved: "approved", driverId: undefined });
+    await updateBookingInDB(BOOKING, { driverId: DRIVER, bookingStatus: "assigned" } as any, admin as any);
+    expect(lastUpdate()).toMatchObject({ bookingStatus: "assigned" });
+  });
+});
+
+it("cancel rules: no charge sentence when nobody is charged for a no-show", () => {
+  const fees = { noShowPassenger: 5, noShowFundingSource: 25 };
+  const rules = (noShowOutcome: any) =>
+    describeCancelRules({ fees: fees as any, fundingSourceName: "X", noShowOutcome }).noShow;
+  expect(rules("none")).toHaveLength(1);
+  expect(rules("none")[0]).toContain("nobody is charged");
+  expect(rules("both")).toHaveLength(2);
 });

@@ -40,6 +40,11 @@ jest.mock("../../src/app/modules/user", () => ({
     findByIdAndUpdate: (...a: any[]) => findOneAndUpdate(...a),
   },
 }));
+let tripRows: any[] = [];
+const tripAggregate = jest.fn(async (..._a: any[]) => tripRows);
+jest.mock("../../src/app/modules/booking", () => ({
+  Booking: { aggregate: (...a: any[]) => tripAggregate(...a) },
+}));
 jest.mock("../../src/app/modules/vehicleassign", () => ({
   VehicleAssign: {
     find: (...args: any[]) => {
@@ -414,4 +419,14 @@ describe("QA-13: required documents before approval (policy on)", () => {
     await ApplicationsServices.updateDriverApplicationsStatusToDB(ID, { applicationStatus: "rejected", reason: "No" });
     expect(activationBlockers).not.toHaveBeenCalled();
   });
+});
+
+it("GET /applications/drivers counts each driver's trips in one query", async () => {
+  userRows = [{ _id: "d1", trip: 0 }, { _id: "d2", trip: 0 }];
+  tripRows = [{ _id: "d1", count: 10 }];
+  tripAggregate.mockClear();
+  const { data } = await ApplicationsServices.getAllDriverFromDB({}, { role: "SUPER_ADMIN" } as any);
+  expect(data.map((d: any) => d.trip)).toEqual([10, 0]);
+  expect(tripAggregate).toHaveBeenCalledTimes(1);
+  expect((tripAggregate.mock.calls[0] as any)[0][0].$match.driverId).toEqual({ $in: ["d1", "d2"] });
 });

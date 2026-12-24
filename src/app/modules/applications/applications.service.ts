@@ -1,4 +1,6 @@
 import { StatusCodes } from "http-status-codes";
+import { JwtPayload } from "jsonwebtoken";
+import { addScopeToFilter, getDataScope } from "../../../helpers/dataScope";
 import ApiError from "../../../errors/ApiErrors";
 import { User } from "../user";
 import QueryBuilder from "../../builder/queryBuilder";
@@ -264,7 +266,26 @@ const toDriverSort = (value: unknown) => {
   return `${fields.join(" ")} _id`;
 };
 
-const getAllDriverFromDB = async (query: Record<string, any>) => {
+/**
+ * All trips of each driver, as on the driver's profile. The saved `trip`
+ * number on the user is never updated, so every row said "0 total".
+ */
+const tripTotals = async (driverIds: unknown[], user?: JwtPayload) => {
+  // Loaded on use: the booking module imports drivers and duty.
+  const { Booking } = await import("../booking");
+  const rows = await Booking.aggregate<{ _id: unknown; count: number }>([
+    {
+      $match: addScopeToFilter(
+        { driverId: { $in: driverIds } } as Record<string, unknown>,
+        await getDataScope(user),
+      ),
+    },
+    { $group: { _id: "$driverId", count: { $sum: 1 } } },
+  ]);
+  return new Map(rows.map((row) => [String(row._id), row.count]));
+};
+
+const getAllDriverFromDB = async (query: Record<string, any>, user?: JwtPayload) => {
   // Only pass what this list supports; bad page/limit fall back to safe values.
   const safeQuery: Record<string, unknown> = {
     page: Math.min(toPositiveInt(query.page, 1), DRIVER_LIST_MAX_PAGE),
@@ -319,8 +340,16 @@ const getAllDriverFromDB = async (query: Record<string, any>) => {
     errorLogger.error("Driver list: on-duty lookup failed", error);
   }
 
+  let totals: Map<string, number> | null = null;
+  try {
+    totals = await tripTotals(data.map((driver) => driver._id), user);
+  } catch (error) {
+    errorLogger.error("Driver list: trip totals failed", error);
+  }
+
   const enriched = data.map((driver) => ({
     ...driver,
+    ...(totals ? { trip: totals.get(String(driver._id)) ?? 0 } : {}),
     ...(onDuty ? { isOnDuty: onDuty.has(String(driver._id)) } : {}),
     vehicleAssign: assignmentByDriver.get(String(driver._id)) ?? null,
   }));

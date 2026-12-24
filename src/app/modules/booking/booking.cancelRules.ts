@@ -92,7 +92,12 @@ export const describeCancelRules = (params: {
       params.noShowOutcome ?? "both",
       name,
     )}.`,
-    "The no-show charge applies whenever the trip is marked as a no-show, however early it was booked.",
+    // Nobody pays: a sentence about the charge would contradict the line above.
+    ...(params.noShowOutcome === "none"
+      ? []
+      : [
+          "The no-show charge applies whenever the trip is marked as a no-show, however early it was booked.",
+        ]),
   ];
   return { cancel, noShow };
 };

@@ -25,7 +25,10 @@ const updateDriverApplicationsStatus = catchAsync(
 
 const getAllDriver = catchAsync(async (req: Request, res: Response) => {
   const { query } = req;
-  const { data, meta } = await ApplicationsServices.getAllDriverFromDB(query);
+  const { data, meta } = await ApplicationsServices.getAllDriverFromDB(
+    query,
+    req.user,
+  );
   sendResponse(res, {
     success: true,
     statusCode: StatusCodes.OK,
