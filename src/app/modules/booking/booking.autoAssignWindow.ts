@@ -7,6 +7,9 @@ const nextDay = (day: string): string => {
   return t.toISOString().slice(0, 10);
 };
 
+/** The window in words, for messages. */
+export const AUTO_ASSIGN_DAYS = "today and tomorrow";
+
 /**
  * Auto-Assign only works on today's and tomorrow's trips (business time zone):
  * never on past trips, never further ahead. `serviceDate` is stored as YYYY-MM-DD,

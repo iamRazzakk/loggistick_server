@@ -141,7 +141,7 @@ describe("Auto-Assign count = what the worker assigns (QA round 6 #2)", () => {
 
   it("the worker uses the same filter as the count", async () => {
     await getAllApprovedBookingsFromDB(admin, { unassign: "true", autoAssign: "true" });
-    await expect(bulkAssignDrivers(admin, {})).rejects.toThrow(/No unassigned bookings/);
+    await expect(bulkAssignDrivers(admin, {})).rejects.toThrow(/No unassigned trips for today and tomorrow/);
     const shared = autoAssignBookingFilter(NOW);
     for (const key of Object.keys(shared)) {
       expect(workerFilter[key]).toEqual(shared[key]);
