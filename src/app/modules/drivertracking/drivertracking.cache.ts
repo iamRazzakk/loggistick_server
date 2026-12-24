@@ -1,4 +1,5 @@
 import redisClient from "../../../config/redis.config";
+import { logger } from "../../../shared/logger";
 import {
   TRACKING_BUFFER_TTL,
   TRACKING_DIRTY_SET,
@@ -38,6 +39,22 @@ export const parseBufferedPoints = (raws: string[]) =>
 export const readLastKeptPoint = async (driverId: string) => {
   const raw = await redisClient.get(trackingLastKey(driverId));
   return raw ? parsePoint(raw) : null;
+};
+
+/** Last known position of each driver (missing = none kept). Never throws. */
+export const latestDriverPositions = async (driverIds: string[]) => {
+  const found = new Map<string, ITrackedPoint>();
+  if (!driverIds.length) return found;
+  try {
+    const raws = await redisClient.mget(...driverIds.map(trackingLastKey));
+    raws.forEach((raw, i) => {
+      const point = raw ? parsePoint(raw) : null;
+      if (point) found.set(driverIds[i], point);
+    });
+  } catch (error) {
+    logger.error(`Driver positions not read: ${(error as Error)?.message}`);
+  }
+  return found;
 };
 
 /** Buffers points for the next flush and remembers the latest one (live view). */

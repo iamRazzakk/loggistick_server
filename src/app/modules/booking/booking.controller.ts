@@ -238,6 +238,15 @@ const bulkAssignDrivers = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+const previewBulkAssign = catchAsync(async (req: Request, res: Response) => {
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Suggested drivers",
+    data: await BookingServices.previewBulkAssign(req.user, req.body ?? {}),
+  });
+});
+
 const getBookingById = catchAsync(async (req: Request, res: Response) => {
   const booking = await BookingServices.getBookingByIdFromDB(
     req.params.id,
@@ -479,6 +488,7 @@ export const BookingController = {
   updateBooking,
   requestWillCallReturn,
   bulkAssignDrivers,
+  previewBulkAssign,
   getBookingById,
   getScheduledBookings,
   getSingleRiderBookingHistory,

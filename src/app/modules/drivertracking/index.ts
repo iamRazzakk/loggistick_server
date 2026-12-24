@@ -12,4 +12,6 @@ export {
   FLUSH_DRIVER_TRACKING_JOB,
   TRACKING_FLUSH_EVERY_MS,
 } from "./drivertracking.constants";
+export { latestDriverPositions } from "./drivertracking.cache";
+export { gpsMilesBetween, type GpsMiles } from "./drivertracking.mileage";
 export { recordTripFix } from "./drivertracking.tripFix";

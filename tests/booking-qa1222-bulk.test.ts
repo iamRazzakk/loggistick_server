@@ -67,7 +67,7 @@ jest.mock("../src/app/modules/booking/booking.notify", () => ({
   coveredByNotify: jest.fn(() => ["rider", "driver"]),
 }));
 
-import { bulkAssignDrivers } from "../src/app/modules/booking/booking.bulkAssign";
+import { bulkAssignDrivers, previewBulkAssign } from "../src/app/modules/booking/booking.bulkAssign";
 
 it("bulk assign: $inc assignSeq and the driver's vehicle on each trip", async () => {
   const result = await bulkAssignDrivers({ id: "64b7f0c2a1b2c3d4e5f6a001", role: "SUPER_ADMIN" } as any, {});
@@ -123,4 +123,32 @@ it("a wheelchair rider only goes to a wheelchair vehicle, and is placed first", 
   const r = await bulkAssignDrivers(user, {});
   expect(r.assignments.map((a) => [a.bookingId, a.driverId])).toEqual([[B2, DRIVER2], [BOOKING, DRIVER]]);
   expect(r.skipped).toEqual([B3]);
+});
+
+describe("preview, reason and distance", () => {
+  const at = (mi: number) => [-77.5 + mi / 54.9, 37.4];
+  beforeEach(() => {
+    driverIds = [DRIVER, DRIVER2];
+    vehicleOf = (id) => ({ vehicleId: id === DRIVER2 ? "64b7f0c2a1b2c3d4e5f6e002" : VEHICLE });
+    vehicleExtra = (id) => ({ depotLocation: at(id === VEHICLE ? 40 : 1) });
+    open = [{ ...trip(BOOKING, "9:00 AM"), pickupLocation: at(0), dropOffLocation: at(5) }];
+  });
+  it("picks the closer driver, says why, and saves nothing", async () => {
+    findOneAndUpdate.mockClear();
+    const p = await previewBulkAssign(user, {});
+    expect(p.assignments).toMatchObject([{ bookingId: BOOKING, driverId: DRIVER2, pickupTime: "9:00 AM", reason: expect.stringMatching(/mi to the pickup from the depot/) }]);
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+    expect(await previewBulkAssign(user, {})).toEqual(p);
+  });
+  it("assigns only what was shown: a changed driver or an unseen trip is skipped", async () => {
+    const same = await bulkAssignDrivers(user, { shown: [{ bookingId: BOOKING, driverId: DRIVER2 }] });
+    expect(same.assigned).toBe(1);
+    const changed = await bulkAssignDrivers(user, { shown: [{ bookingId: BOOKING, driverId: DRIVER }] });
+    expect(changed).toMatchObject({ assigned: 0, skipped: [BOOKING] });
+    expect((await bulkAssignDrivers(user, { shown: [] })).assigned).toBe(0);
+  });
+  it("says why a trip has no driver", async () => {
+    taken = [DRIVER, DRIVER2].map((driverId) => ({ driverId, ...trip(B2, "9:30 AM") }));
+    expect((await previewBulkAssign(user, {})).skipped).toMatchObject([{ bookingId: BOOKING, reason: "No fitting driver is free at this time." }]);
+  });
 });

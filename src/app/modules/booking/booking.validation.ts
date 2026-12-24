@@ -79,6 +79,9 @@ const bookingBodySchema = z.object({
 
   driverId: checkValidID("Valid driverId is required").optional(),
 
+  // Why this driver despite a conflict (kept in the audit trail).
+  assignOverrideReason: z.string().trim().max(500, "Reason must be 500 characters or fewer").optional(),
+
   bookingStatus: z.enum(BOOKING_STATUSES).optional().default("pending"),
   // Required by the service when bookingStatus is "no-show".
   noShowReason: z.string().trim().min(1).max(500).optional(),
@@ -168,6 +171,8 @@ const updateBookingZodSchema = z.object({
         .optional(),
       /** QA 2026-12-22: optional note on a cancel / no-show (System Logs). */
       note: z.string().trim().max(500, "Note must be 500 characters or fewer").optional(),
+      /** Why staff assign despite a conflict / vehicle problem (audit trail). */
+      assignOverrideReason: z.string().trim().max(500, "Reason must be 500 characters or fewer").optional(),
       driverArrivedAt: tripTimestamp,
       driverPicupAt: tripTimestamp,
       driverDropOffAt: tripTimestamp,
@@ -205,6 +210,11 @@ const bulkAssignZodSchema = z.object({
       bookingIds: z.array(z.string()).optional(),
       driverIds: z.array(z.string()).optional(),
       countyId: z.string().optional(),
+      // The preview staff confirmed: nothing else is assigned.
+      shown: z
+        .array(z.object({ bookingId: z.string(), driverId: z.string() }))
+        .max(2000)
+        .optional(),
     })
     .optional()
     .default({}),

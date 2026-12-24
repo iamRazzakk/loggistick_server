@@ -101,6 +101,10 @@ export type IBooking = {
   };
   calculatedRouteMileage?: number | null;
   actualGpsMileage?: number | null;
+  /** Why the trip has no GPS miles. Server-set. */
+  gpsMileageNote?: string;
+  /** Co-pay held on the saved card before the trip. Server-set (booking.copayHold). */
+  copayHold?: CopayHold;
   straightLineMileage?: number;
   billingMileage?: number;
   billingMileageSource?: string;
@@ -140,6 +144,17 @@ export type IBooking = {
   noShowBy?: Types.ObjectId;
   /** Why the trip was cancelled (or a pending trip declined). */
   cancellationReason?: string;
+};
+
+export type CopayHold = {
+  /** placing -> held -> captured | released; or no_card / failed. */
+  status: "placing" | "held" | "captured" | "released" | "no_card" | "failed";
+  amount?: number;
+  intentId?: string;
+  /** Counts up: a new hold never reuses an old Stripe request. */
+  attempt: number;
+  at: Date;
+  reason?: string;
 };
 
 export type BookingModel = Model<IBooking>;

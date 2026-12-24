@@ -11,7 +11,11 @@ import {
 import { errorLogger } from "../../../shared/logger";
 import { isRiderFullyCovered } from "../funding_sources";
 import { User } from "../user";
+import { captureCopayHold } from "./booking.copayHold";
 import { Booking } from "./booking.model";
+
+const HOLD_UNKNOWN =
+  "The co-pay is held on the card but could not be collected right now. Please try again in a few minutes.";
 
 const coPayAmount = (booking: { passengerCoPay?: number; price?: number }) =>
   booking.passengerCoPay ?? booking.price ?? 0;
@@ -24,7 +28,7 @@ const coPayAmount = (booking: { passengerCoPay?: number; price?: number }) =>
  */
 export const handlePayment = async (id: string) => {
   const existing = await Booking.findById(id).select(
-    "price passengerCoPay userId countyId bookingStatus paymentStatus stripeCheckoutSessionId",
+    "price passengerCoPay userId countyId bookingStatus paymentStatus stripeCheckoutSessionId copayHold",
   );
   if (!existing) throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
   if (existing.bookingStatus !== "trip-completed") {
@@ -50,6 +54,13 @@ export const handlePayment = async (id: string) => {
     await existing.save();
     return { booking: existing.toObject(), checkoutUrl: null as string | null };
   }
+
+  const held = await captureCopayHold(id, existing.copayHold, amount);
+  if (held === "captured") {
+    const paid = await Booking.findById(id);
+    return { booking: (paid ?? existing).toObject(), checkoutUrl: null as string | null };
+  }
+  if (held === "unknown") throw new ApiError(StatusCodes.BAD_GATEWAY, HOLD_UNKNOWN);
 
   const rider = await User.findById(existing.userId)
     .select(
@@ -116,7 +127,7 @@ export const handlePayment = async (id: string) => {
 export const chargeCopayOnArrival = async (id: string) => {
   try {
     const booking = await Booking.findById(id).select(
-      "price passengerCoPay userId countyId paymentStatus stripeCheckoutSessionId",
+      "price passengerCoPay userId countyId paymentStatus stripeCheckoutSessionId copayHold",
     );
     if (!booking || booking.paymentStatus === "paid") return;
 
@@ -133,6 +144,13 @@ export const chargeCopayOnArrival = async (id: string) => {
         { _id: id, bookingStatus: "trip-completed", paymentStatus: "paid" },
         { $set: { bookingStatus: "completed" } },
       );
+      return;
+    }
+
+    const held = await captureCopayHold(id, booking.copayHold, amount);
+    if (held === "captured") return;
+    if (held === "unknown") {
+      await notifyAdminsAboutPayment({ bookingId: id, paid: false, amount, reason: "the card hold could not be collected; check it in Stripe" });
       return;
     }
 

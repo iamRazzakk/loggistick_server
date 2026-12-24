@@ -132,6 +132,15 @@ router
     validateRequest(BookingValidations.bulkAssignZodSchema),
     BookingController.bulkAssignDrivers,
   );
+// the same plan, shown before it is saved
+router
+  .route("/bulk-assign-preview")
+  .post(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    requireDispatcherAction("assign", "/bookings"),
+    validateRequest(BookingValidations.bulkAssignZodSchema),
+    BookingController.previewBulkAssign,
+  );
 // road line for the dashboard maps (server Google key)
 router
   .route("/route-line")

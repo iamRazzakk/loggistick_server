@@ -251,6 +251,25 @@ const bookingSchema = new Schema<IBooking, BookingModel>(
     },
     calculatedRouteMileage: { type: Number, required: false },
     actualGpsMileage: { type: Number, required: false },
+    gpsMileageNote: { type: String, required: false },
+    copayHold: {
+      type: new Schema(
+        {
+          status: {
+            type: String,
+            enum: ["placing", "held", "captured", "released", "no_card", "failed"],
+            required: true,
+          },
+          amount: Number,
+          intentId: String,
+          attempt: { type: Number, default: 0 },
+          at: Date,
+          reason: String,
+        },
+        { _id: false },
+      ),
+      required: false,
+    },
     straightLineMileage: { type: Number, required: false },
     billingMileage: { type: Number, required: false },
     billingMileageSource: { type: String, required: false },
@@ -374,4 +393,6 @@ bookingSchema.index({ isApproved: 1, createdAt: -1 });
 bookingSchema.index({ isApproved: 1, bookingStatus: 1, createdAt: -1 });
 // Driver's completed-trip count on GET /booking/:id (COUNT_SCAN).
 bookingSchema.index({ driverId: 1, bookingStatus: 1 });
+// Co-pay holds to release (only trips that ever had one are indexed).
+bookingSchema.index({ "copayHold.status": 1 }, { sparse: true });
 export const Booking = model<IBooking, BookingModel>("Booking", bookingSchema);
