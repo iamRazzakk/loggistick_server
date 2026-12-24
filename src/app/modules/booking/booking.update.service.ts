@@ -60,7 +60,7 @@ import { WILL_CALL } from "./booking.roundTrip";
 import { requestedDetails, unsavedFields, unsavedWarning } from "./booking.unsavedFields";
 import { clockToMinutes } from "../appApi";
 import { formatTripNumber } from "../../../util/tripNumber";
-import { businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTime";
+import { businessToday, businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTime";
 import { coveredByNotify, noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
 import {
   ASSIGN_SEQ_INC,
@@ -493,7 +493,11 @@ export const getCancelPreviewFromDB = async (id: string, user: JwtPayload) => {
   };
 };
 
-/** The other open leg of a round trip, and how many later trips of the series stay open. */
+/**
+ * The other open leg of a round trip, and how many trips of the series from
+ * today on stay open (past days never closed are not "active", and the linked
+ * leg has its own line).
+ */
 const relatedOpenTrips = async (existing: IBooking & { _id?: unknown }) => {
   const open = { $nin: [...CLOSED_TRIP_STATUSES] };
   const linked = existing.linkedLegId
@@ -509,7 +513,8 @@ const relatedOpenTrips = async (existing: IBooking & { _id?: unknown }) => {
   const seriesOpenCount = existing.recurringBatchId
     ? await Booking.countDocuments({
         recurringBatchId: existing.recurringBatchId,
-        _id: { $ne: existing._id },
+        _id: { $nin: [existing._id, ...(linked ? [linked._id] : [])] },
+        serviceDate: { $gte: businessToday() },
         bookingStatus: open,
       })
     : 0;
@@ -756,6 +761,20 @@ export const updateBookingInDB = async (
         "This Will Call return isn't active yet. Set its pickup time to activate it, then assign a driver.",
       );
     }
+  }
+
+  // QA 24 Dec 2026: giving a driver to a trip in Pending Review approved it on
+  // the way. Approving is its own decision; only a request that says so may do both.
+  if (
+    payload.driverId &&
+    awaitingApproval(existing) &&
+    payload.isApproved !== "approved" &&
+    !isManualComplete(existing, payload)
+  ) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "This trip is still in Pending Review. Approve it first, then assign a driver.",
+    );
   }
 
   // Only staff can (re)assign a driver, so only staff reach the duty lookup.

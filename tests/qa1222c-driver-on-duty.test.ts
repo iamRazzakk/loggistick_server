@@ -54,6 +54,8 @@ let userRows: any[] = [];
 jest.mock("../src/app/modules/user", () => ({
   User: { find: () => makeQuery(userRows) },
 }));
+// The list also counts each driver's trips.
+jest.mock("../src/app/modules/booking", () => ({ Booking: { aggregate: async () => [] } }));
 jest.mock("../src/app/modules/vehicleassign", () => ({
   VehicleAssign: { find: () => makeQuery([]) },
 }));
