@@ -46,7 +46,7 @@ import {
   returnScheduleError,
 } from "./booking.roundTrip";
 import { limitsIn, noticeBookingBlocked, noticeTripsCreated } from "./booking.notify";
-import { assignmentFields, assignWarnings, MutationWarnings } from "./booking.assignment";
+import { assignmentFields, assignIssues, MutationWarnings, requireAssignReason } from "./booking.assignment";
 import { manualPickupWarning, resolvePickupTimeSource } from "./booking.pickupTime";
 import { isDriverOnDuty } from "../driverduty";
 
@@ -110,6 +110,8 @@ export const createBookingIntoDB = async (
     delete payload[key];
   }
   const writable = payload as unknown as Record<string, unknown>;
+  // Server-set records; a client can never send them.
+  for (const key of ["copayHold", "gpsMileageNote"]) delete writable[key];
   // Request-only hints: whether the pickup is the suggestion or typed (D).
   const pickupHints = {
     pickupTimeSource: writable.pickupTimeSource,
@@ -120,6 +122,12 @@ export const createBookingIntoDB = async (
   const excludeDates = Array.isArray(writable.excludeDates)
     ? writable.excludeDates.map(String)
     : [];
+  // Request-only: why staff book this driver despite a conflict (audited).
+  const assignOverrideReason =
+    typeof writable.assignOverrideReason === "string"
+      ? writable.assignOverrideReason.trim().slice(0, 500)
+      : "";
+  delete writable.assignOverrideReason;
   delete writable.excludeDates;
   delete writable.suggestedPickupTime;
   delete writable.routeDurationMinutes;
@@ -335,18 +343,46 @@ export const createBookingIntoDB = async (
     }),
   ];
 
-  // QA 2026-12-22: warnings for the response (never block the booking).
+  // QA 2026-12-22: warnings for the response. A conflict needs a reason, the
+  // same as assigning later; every trip of the booking is checked.
   if (payload.driverId) {
     const onDuty = await isDriverOnDuty(String(payload.driverId)).catch(() => true);
-    warnings.push(
-      ...(await assignWarnings({
-        bookingId: null,
-        driverId: payload.driverId,
-        serviceDate: payload.serviceDate,
-        pickupTime: payload.pickupTime,
-        onDuty,
-      })),
-    );
+    const days =
+      payload.recurringBooking && payload.endDate && payload.selectedDate?.length
+        ? generateRecurringDates(
+            payload.serviceDate,
+            payload.endDate,
+            Array.isArray(payload.selectedDate) ? payload.selectedDate : [payload.selectedDate],
+            excludeDates,
+          )
+        : [payload.serviceDate];
+    const { returnTime } = payload;
+    const offset = daysFrom(payload.serviceDate, returnDay);
+    const trips = days.flatMap((day) => [
+      { serviceDate: day, pickupTime: payload.pickupTime },
+      ...(isRoundTrip && returnTime
+        ? [{ serviceDate: shiftDay(day, offset), pickupTime: returnTime }]
+        : []),
+    ]);
+    const issues = await assignIssues({
+      bookingId: null,
+      driverId: payload.driverId,
+      ...trips[0],
+      moreTrips: trips.slice(1),
+      onDuty,
+      mobilityRequirements: payload.mobilityRequirements,
+    });
+    const overridden = requireAssignReason(issues, assignOverrideReason);
+    if (overridden.length) {
+      payload.auditTrail.push(
+        await buildAuditEntry(user, "assigned", "Driver assigned at booking", {
+          role: actorRole,
+          reason: assignOverrideReason,
+          note: `Assigned anyway: ${overridden.join(" ")}`,
+        }),
+      );
+    }
+    warnings.push(...issues.map((i) => i.text));
   }
   if (payload.pickupTimeSource === "manual") {
     const late = await manualPickupWarning(payload, pickupHints.routeDurationMinutes);
@@ -376,6 +412,7 @@ export const createBookingIntoDB = async (
     // A Will Call return is not dispatched until dispatch activates it.
     if (leg.willCall) {
       delete leg.driverId;
+      leg.auditTrail = payload.auditTrail?.slice(0, 1);
       leg.vehicleId = null;
       leg.vehicle = null;
       leg.assignSeq = 0;

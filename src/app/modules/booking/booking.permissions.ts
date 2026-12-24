@@ -16,6 +16,8 @@ const ACTION_FIELDS = new Set([
   "isApproved",
   "bookingStatus",
   "driverId",
+  // Why a conflict was accepted; part of an assign.
+  "assignOverrideReason",
   "cancellationReason",
   // Optional note on a cancel / no-show (QA 2026-12-22).
   "note",

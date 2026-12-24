@@ -287,7 +287,7 @@ describe("QA round 8 P0: every edit-form field the dashboard sends is saved", ()
 
   it("driverId (assign) is stored", async () => {
     bookingDoc = openTrip({ driverId: undefined });
-    await updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER } as any, admin as any);
+    await updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER, assignOverrideReason: "only driver nearby" } as any, admin as any);
     expect(String(savedSet().driverId)).toBe(OTHER_DRIVER);
     await flush();
   });

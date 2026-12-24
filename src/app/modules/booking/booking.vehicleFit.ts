@@ -21,6 +21,8 @@ export type VehicleSpec = {
   wheelchairCapacity?: number;
   rampOrLift?: string;
   hasSecurement?: boolean;
+  /** [longitude, latitude] of where the vehicle starts its day. */
+  depotLocation?: number[];
 };
 
 /**

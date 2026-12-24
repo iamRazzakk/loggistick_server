@@ -9,11 +9,14 @@
  *   from the same assignment sent twice.
  */
 import { Types } from "mongoose";
+import { StatusCodes } from "http-status-codes";
+import ApiError from "../../../errors/ApiErrors";
 import { errorLogger } from "../../../shared/logger";
 import { User } from "../user";
 import { VehicleAssign } from "../vehicleassign";
 import { Vehicle } from "../vehicle";
 import { Mobility } from "../serviceAndTariff";
+import { OVERLAP_MINUTES } from "./booking.driverRank";
 import { vehicleFits, VehicleSpec } from "./booking.vehicleFit";
 import { clockToMinutes } from "../appApi";
 import type { BookingVehicle } from "./booking.interface";
@@ -85,7 +88,7 @@ export const workingVehicle = async (driverId: unknown): Promise<VehicleSpec | n
   const { vehicleId } = await driverVehicle(driverId);
   if (!vehicleId) return null;
   const v = (await Vehicle.findById(vehicleId)
-    .select("isActive configurationType wheelchairCapacity rampOrLift hasSecurement")
+    .select("isActive configurationType wheelchairCapacity rampOrLift hasSecurement depotLocation")
     .lean()) as (VehicleSpec & { isActive?: boolean }) | null;
   return v && v.isActive !== false ? v : null;
 };
@@ -123,55 +126,81 @@ const safely = async <T>(what: string, work: () => Promise<T>, fallback: T): Pro
   }
 };
 
-/** Driver has another open trip this close to the pickup = overlap. */
-export const OVERLAP_MINUTES = 60;
+export { OVERLAP_MINUTES };
 const CLOSED = ["cancelled", "completed", "trip-completed", "no-show"] as const;
+
+type OtherTrip = { _id: unknown; pickupTime?: string; serviceDate?: string };
+
+/** One problem with an assignment. */
+export type AssignIssue = {
+  text: string;
+  /** Staff must write why they assign anyway (kept in the trip's audit trail). */
+  needsReason: boolean;
+};
 
 /**
  * Warnings after a driver is put on a trip (assign or reassign). Off duty
  * (allowed when the pickup is far enough ahead), an overlapping trip, and a
  * required driver document that expires within 7 days.
  */
-export const assignWarnings = async (params: {
+export const assignIssues = async (params: {
   bookingId: unknown;
   driverId: unknown;
   serviceDate?: string;
   pickupTime?: string;
   onDuty: boolean;
   mobilityRequirements?: unknown;
-}): Promise<MutationWarnings> => {
+  /** The booking's other trips for this driver (return leg, recurring days). */
+  moreTrips?: { serviceDate: string; pickupTime: string }[];
+}): Promise<AssignIssue[]> => {
   const driverId = idText(params.driverId);
   if (!driverId) return [];
-  const warnings: MutationWarnings = [];
+  const issues: AssignIssue[] = [];
+  const add = (text: string, needsReason = false) => issues.push({ text, needsReason });
   const name = await safely("driver name", () => driverName(driverId), "The driver");
 
   if (!params.onDuty) {
-    warnings.push(`${name} is off duty.`);
+    add(`${name} is off duty.`);
   }
 
-  const pickup = clockToMinutes(String(params.pickupTime ?? ""));
-  if (pickup != null && params.serviceDate) {
+  const slots = [
+    { serviceDate: params.serviceDate ?? "", pickupTime: params.pickupTime },
+    ...(params.moreTrips ?? []),
+  ].flatMap((s) => {
+    const at = clockToMinutes(String(s.pickupTime ?? ""));
+    return at != null && s.serviceDate ? [{ day: s.serviceDate, at }] : [];
+  });
+  if (slots.length) {
     const others = await safely(
       "overlapping trips",
       async () =>
         (await Booking.find({
           _id: { $ne: params.bookingId },
           driverId: new Types.ObjectId(driverId),
-          serviceDate: params.serviceDate,
+          serviceDate: { $in: [...new Set(slots.map((s) => s.day))] },
           bookingStatus: { $nin: [...CLOSED] },
         })
-          .select("pickupTime")
-          .lean()) as { _id: unknown; pickupTime?: string }[],
-      [] as { _id: unknown; pickupTime?: string }[],
+          .select("pickupTime serviceDate")
+          .lean()) as OtherTrip[],
+      [] as OtherTrip[],
     );
-    const clash = (others ?? []).find((o) => {
+    const clashes = (others ?? []).filter((o) => {
       const t = clockToMinutes(String(o.pickupTime ?? ""));
-      return t != null && Math.abs(t - pickup) < OVERLAP_MINUTES;
+      return (
+        t != null &&
+        slots.some(
+          (s) => (o.serviceDate ?? s.day) === s.day && Math.abs(t - s.at) < OVERLAP_MINUTES,
+        )
+      );
     });
+    const [clash] = clashes;
     if (clash) {
       const at = clockToMinutes(String(clash.pickupTime));
-      warnings.push(
-        `${name} already has trip #${tripNumber(clash._id)} at ${at == null ? clash.pickupTime : minutesToClock12(at)}, less than an hour from this pickup.`,
+      add(
+        `${name} already has trip #${tripNumber(clash._id)} at ${at == null ? clash.pickupTime : minutesToClock12(at)}, less than an hour from this pickup.${
+          clashes.length > 1 ? ` ${clashes.length - 1} more of their trips overlap too.` : ""
+        }`,
+        true,
       );
     }
   }
@@ -179,11 +208,11 @@ export const assignWarnings = async (params: {
   // QA 23 Dec 2026: a driver without a (working) vehicle can't run the trip.
   const vehicle = await safely("driver vehicle", () => workingVehicle(driverId), undefined);
   if (vehicle === null) {
-    warnings.push(`${name} has no active vehicle.`);
+    add(`${name} has no active vehicle.`, true);
   } else if (vehicle !== undefined) {
     const mobility = await safely("mobility", () => mobilityName(params.mobilityRequirements), "");
     if (!vehicleFits(vehicle, mobility)) {
-      warnings.push(`${name}'s vehicle may not fit a ${mobility} rider.`);
+      add(`${name}'s vehicle may not fit a ${mobility} rider.`, true);
     }
   }
 
@@ -198,7 +227,22 @@ export const assignWarnings = async (params: {
     [] as { name: string; expiresOn: Date }[],
   );
   for (const doc of expiring) {
-    warnings.push(`${name}'s ${doc.name} expires on ${usDate(doc.expiresOn)}.`);
+    add(`${name}'s ${doc.name} expires on ${usDate(doc.expiresOn)}.`);
   }
-  return warnings;
+  return issues;
+};
+
+/**
+ * QA 23 Dec 2026 (D74-77): a conflict, no vehicle or a vehicle that may not fit
+ * is refused until staff say why. Returns what the reason was given for.
+ */
+export const requireAssignReason = (issues: readonly AssignIssue[], reason: string): string[] => {
+  const blocking = issues.filter((i) => i.needsReason).map((i) => i.text);
+  if (blocking.length && !reason) {
+    throw new ApiError(
+      StatusCodes.CONFLICT,
+      `${blocking.join(" ")} Enter a reason to assign anyway.`,
+    );
+  }
+  return blocking;
 };

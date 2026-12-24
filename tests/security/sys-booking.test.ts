@@ -790,7 +790,7 @@ describe("driver assignment eligibility", () => {
   const notEligible = () => userFindOne.mockReturnValueOnce(makeQuery(null));
 
   it("the eligibility lookup asks for an approved, verified, not banned DRIVER", async () => {
-    await BookingServices.createBookingIntoDB(admin as any, body({ driverId: DRIVER }));
+    await BookingServices.createBookingIntoDB(admin as any, body({ driverId: DRIVER, assignOverrideReason: "x" }));
     expect(userFindOne.mock.calls[0][0]).toEqual({
       _id: DRIVER,
       role: "DRIVER",
@@ -838,7 +838,7 @@ describe("driver assignment eligibility", () => {
     bookingDoc = makeDoc({ bookingStatus: "confirmed", driverId: undefined });
     isDriverOnDuty.mockResolvedValueOnce(false);
     await expect(
-      BookingServices.updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER } as any, admin),
+      BookingServices.updateBookingInDB(BOOKING, { driverId: OTHER_DRIVER, assignOverrideReason: "only driver nearby" } as any, admin),
     ).resolves.toBeTruthy();
   });
 
@@ -1244,8 +1244,9 @@ describe("round trip = two linked trips (QA-09/10/11/12)", () => {
   });
 
   it("no return time = Will Call leg: awaiting, no driver, WILL CALL time", async () => {
-    await BookingServices.createBookingIntoDB(admin as any, { ...base, userId: OTHER_RIDER, driverId: DRIVER } as any);
+    await BookingServices.createBookingIntoDB(admin as any, { ...base, userId: OTHER_RIDER, driverId: DRIVER, assignOverrideReason: "x" } as any);
     const { out, ret } = legs();
+    expect([out.auditTrail.length, ret.auditTrail.length]).toEqual([2, 1]);
     expect(ret).toMatchObject({ willCall: true, willCallStatus: "awaiting", pickupTime: "WILL CALL" });
     expect(ret.driverId).toBeUndefined();
     expect(ret.bookingStatus).toBe("confirmed");
@@ -1309,7 +1310,7 @@ describe("Will Call activation (QA-10)", () => {
     bookingDoc = willCallLeg();
     findOneAndUpdate.mockClear();
     findByIdAndUpdate.mockClear();
-    await BookingServices.updateBookingInDB(BOOKING, { pickupTime: "15:30", driverId: DRIVER } as any, admin as any);
+    await BookingServices.updateBookingInDB(BOOKING, { pickupTime: "15:30", driverId: DRIVER, assignOverrideReason: "only driver nearby" } as any, admin as any);
     const w = (findOneAndUpdate.mock.calls[0] ?? findByIdAndUpdate.mock.calls[0])?.[1] ?? {};
     const flat = { ...w, ...(w.$set ?? {}) };
     expect(flat.willCallStatus).toBe("activated");

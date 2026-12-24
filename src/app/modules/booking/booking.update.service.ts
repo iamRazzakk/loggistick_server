@@ -65,7 +65,9 @@ import { coveredByNotify, noticeTripUpdated, recordInvalidDriverStep } from "./b
 import {
   ASSIGN_SEQ_INC,
   assignmentFields,
-  assignWarnings,
+  AssignIssue,
+  assignIssues,
+  requireAssignReason,
   driverChanges,
   MutationWarnings,
 } from "./booking.assignment";
@@ -75,6 +77,7 @@ import {
   resolvePickupTimeSource,
 } from "./booking.pickupTime";
 import { cancelRules } from "./booking.cancelRules";
+import { scheduleGpsMileage } from "./booking.gpsMileage";
 import {
   assertCanSetCompleted,
   assertClosedTripEdit,
@@ -540,15 +543,18 @@ export const getAssignCheckFromDB = async (id: string, driverId: string, user: J
   if (!existing) throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
   assertRecordInScope(await getDataScope(user), existing.countyId, "Booking not found");
   await assertAssignableDriver(driverId);
+  const issues = await assignIssues({
+    bookingId: existing._id,
+    driverId,
+    serviceDate: existing.serviceDate,
+    pickupTime: existing.pickupTime,
+    onDuty: await isDriverOnDuty(String(driverId)),
+    mobilityRequirements: existing.mobilityRequirements,
+  });
   return {
-    warnings: await assignWarnings({
-      bookingId: existing._id,
-      driverId,
-      serviceDate: existing.serviceDate,
-      pickupTime: existing.pickupTime,
-      onDuty: await isDriverOnDuty(String(driverId)),
-      mobilityRequirements: existing.mobilityRequirements,
-    }),
+    warnings: issues.map((i) => i.text),
+    /** True = the assign is refused without `assignOverrideReason`. */
+    needsReason: issues.some((i) => i.needsReason),
   };
 };
 
@@ -566,9 +572,14 @@ const takeRequestExtras = (payload: IBooking) => {
     note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : "",
     correctionReason: body.correctionReason,
     markArrived: body.markArrived === true,
+    assignOverrideReason:
+      typeof body.assignOverrideReason === "string"
+        ? body.assignOverrideReason.trim().slice(0, 500)
+        : "",
   };
   for (const key of [
     "markArrived",
+    "assignOverrideReason",
     "pickupTimeSource",
     "suggestedPickupTime",
     "routeDurationMinutes",
@@ -932,6 +943,8 @@ export const updateBookingInDB = async (
   // Server-set audit fields; clients may only send noShowReason.
   delete (payload as Partial<IBooking>).ruleOverrides;
   delete (payload as Partial<IBooking>).auditTrail;
+  delete (payload as Partial<IBooking>).copayHold;
+  delete (payload as Partial<IBooking>).gpsMileageNote;
   // Server-kept record of the quote (set on cancel / no-show below).
   delete (payload as Partial<IBooking>).originalQuote;
   delete (payload as Partial<IBooking>).bookingChannel;
@@ -1211,6 +1224,26 @@ export const updateBookingInDB = async (
     payload.bookingStatus = "completed";
   }
 
+  // A conflict is an explicit choice: refused until staff say why (audited
+  // below). "Complete manually" records a trip that already happened.
+  let assignProblems: AssignIssue[] = [];
+  if (driverChanging && payload.driverId) {
+    assignProblems = await assignIssues({
+      bookingId: existing._id,
+      driverId: payload.driverId,
+      serviceDate: payload.serviceDate ?? existing.serviceDate,
+      pickupTime: payload.pickupTime ?? existing.pickupTime,
+      onDuty: assignedOnDuty,
+      mobilityRequirements: payload.mobilityRequirements ?? existing.mobilityRequirements,
+    });
+    if (!manualComplete) requireAssignReason(assignProblems, requestExtras.assignOverrideReason);
+  }
+  const overriding =
+    driverChanging && Boolean(payload.driverId) && Boolean(requestExtras.assignOverrideReason);
+  const overriddenProblems = overriding
+    ? assignProblems.filter((i) => i.needsReason).map((i) => i.text)
+    : [];
+
   // Write only if nobody changed the status since we read it (driver
   // completing while the rider cancels, two dispatchers assigning…). The
   // checks above were made against `existing`; a lost update would bypass them.
@@ -1275,11 +1308,17 @@ export const updateBookingInDB = async (
       correction ? `. Correction reason: ${correction.reason}` : ""
     }`,
     changes,
-    ...(closingNote || correction
+    ...(closingNote || correction || overriding
       ? {
           metadata: {
             ...(closingNote ? { note: closingNote } : {}),
             ...(correction ? { correctionReason: correction.reason } : {}),
+            ...(overriding
+              ? {
+                  assignOverrideReason: requestExtras.assignOverrideReason,
+                  overridden: overriddenProblems,
+                }
+              : {}),
           },
         }
       : {}),
@@ -1316,6 +1355,7 @@ export const updateBookingInDB = async (
     const extras = payload as Record<string, unknown>;
     const reason = [
       correction?.reason,
+      overriding ? requestExtras.assignOverrideReason : undefined,
       extras.adminOverrideReason,
       extras.noShowReason,
       extras.cancellationReason,
@@ -1327,7 +1367,9 @@ export const updateBookingInDB = async (
         await buildAuditEntry(user, action, correctionSummary(summary, correction), {
           changes: auditChanges,
           reason,
-          note: closingNote,
+          note:
+            closingNote ??
+            (overriddenProblems.length ? `Assigned anyway: ${overriddenProblems.join(" ")}` : undefined),
         }),
       );
     }
@@ -1349,16 +1391,7 @@ export const updateBookingInDB = async (
   }
   // QA 2026-12-22: warnings for the one toast (never block the save).
   if (driverChanging && booking.driverId) {
-    warnings.push(
-      ...(await assignWarnings({
-        bookingId: booking._id,
-        driverId: booking.driverId,
-        serviceDate: booking.serviceDate,
-        pickupTime: booking.pickupTime,
-        onDuty: assignedOnDuty,
-        mobilityRequirements: booking.mobilityRequirements,
-      })),
-    );
+    warnings.push(...assignProblems.map((i) => i.text));
   }
   if (
     STAFF.has(user.role) &&
@@ -1373,6 +1406,17 @@ export const updateBookingInDB = async (
       requestExtras.routeDurationMinutes,
     );
     if (late) warnings.push(late);
+  }
+
+  // The driven miles are read from the GPS track once the phone has sent it.
+  if (
+    booking.driverId &&
+    booking.driverPicupAt &&
+    booking.driverDropOffAt &&
+    (booking.driverPicupAt !== existing.driverPicupAt ||
+      booking.driverDropOffAt !== existing.driverDropOffAt)
+  ) {
+    await scheduleGpsMileage(id);
   }
 
   // Dashboard "Recent Activity": on the way / arrived / onboard / dropped off.

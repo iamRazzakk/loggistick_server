@@ -13,7 +13,7 @@ export const isLngLat = (value: LngLat) =>
   Math.abs(value[0]) <= 180 &&
   Math.abs(value[1]) <= 90;
 
-const milesBetween = (from: LngLat, to: LngLat) => {
+export const milesBetween = (from: LngLat, to: LngLat) => {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(to[1] - from[1]);
   const dLng = toRad(to[0] - from[0]);

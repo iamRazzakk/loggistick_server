@@ -7,3 +7,5 @@
  */
 export { bulkAssignDrivers } from "./booking.bulkAssign";
 export { buildTripHistoryFile } from "./booking.tripHistory.service";
+export { GPS_MILEAGE_JOB, recordGpsMileage } from "./booking.gpsMileage";
+export { COPAY_HOLD_JOB, startCopayHoldSweep, sweepCopayHolds } from "./booking.copayHold";

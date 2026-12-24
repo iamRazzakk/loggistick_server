@@ -195,6 +195,7 @@ beforeEach(() => {
 
 describe("assignSeq", () => {
   it("goes up by 1 on assign, reassign and unassign (and not on other edits)", async () => {
+    vehicleLink = { vehicleId: VEHICLE };
     bookingDoc = makeDoc({ driverId: undefined, bookingStatus: "confirmed", assignSeq: 0 });
     const assigned: any = await updateBookingInDB(BOOKING, { driverId: DRIVER } as any, admin as any);
     expect(lastUpdate().$inc).toEqual({ assignSeq: 1 });
@@ -233,7 +234,7 @@ describe("vehicle only when really assigned", () => {
 
   it("is null when the driver has no vehicle (no placeholder)", async () => {
     bookingDoc = makeDoc({ driverId: undefined, bookingStatus: "confirmed" });
-    const out: any = await updateBookingInDB(BOOKING, { driverId: DRIVER } as any, admin as any);
+    const out: any = await updateBookingInDB(BOOKING, { driverId: DRIVER, assignOverrideReason: "only driver nearby" } as any, admin as any);
     expect(lastUpdate()).toMatchObject({ vehicleId: null, vehicle: null });
     expect(out.vehicle).toBeNull();
   });
@@ -303,6 +304,7 @@ describe("staff-chosen pickup times", () => {
 
 describe("assign warnings", () => {
   it("off-duty driver assigned ahead of time: allowed, with a plain warning", async () => {
+    vehicleLink = { vehicleId: VEHICLE };
     isDriverOnDuty.mockResolvedValueOnce(false);
     bookingDoc = makeDoc({ driverId: undefined, bookingStatus: "confirmed" });
     const warnings: string[] = [];
@@ -314,7 +316,7 @@ describe("assign warnings", () => {
     bookingFind.mockReturnValueOnce(makeQuery([{ _id: "64b7f0c2a1b2c3d4e5abcdef", pickupTime: "10:30" }]));
     bookingDoc = makeDoc({ driverId: undefined, bookingStatus: "confirmed" });
     const warnings: string[] = [];
-    await updateBookingInDB(BOOKING, { driverId: DRIVER } as any, admin as any, warnings);
+    await updateBookingInDB(BOOKING, { driverId: DRIVER, assignOverrideReason: "only driver nearby" } as any, admin as any, warnings);
     expect(warnings).toContain(
       "Hasib Rahmani already has trip #LOGISS-ABCDEF at 10:30 AM, less than an hour from this pickup.",
     );
@@ -350,6 +352,40 @@ describe("trip number and labelled times on the create response", () => {
     const out: any = await createBookingIntoDB(admin as any, body({ userId: RIDER, driverId: DRIVER }));
     expect(bookingCreate.mock.calls[0][0]).toMatchObject({ assignSeq: 1, vehicleId: VEHICLE });
     expect(out.vehicle).toMatchObject({ make: "Toyota", plate: "ABC123" });
+  });
+});
+
+describe("booking with a driver who has a conflict (QA 23 Dec 2026)", () => {
+  const body = (over: any = {}) =>
+    ({
+      userId: RIDER, driverId: DRIVER, pickupLocation: [1, 1], dropOffLocation: [2, 2],
+      mobilityRequirements: "64b7f0c2a1b2c3d4e5f6d001", tripType: "one-way", tripReason: "Medical",
+      passengerSeats: 1, serviceDate: "2099-01-01", appointmentTime: "11:00 AM", pickupTime: "10:00 AM", ...over,
+    }) as any;
+  const other = (serviceDate: string, pickupTime: string) =>
+    bookingFind.mockReturnValueOnce(makeQuery([{ _id: "64b7f0c2a1b2c3d4e5abcdef", serviceDate, pickupTime }]));
+  beforeEach(() => (vehicleLink = { vehicleId: VEHICLE }));
+
+  it("is refused without a reason, nothing created", async () => {
+    other("2099-01-01", "10:30 AM");
+    await expect(createBookingIntoDB(admin as any, body())).rejects.toMatchObject({ statusCode: 409 });
+    expect(bookingCreate).not.toHaveBeenCalled();
+  });
+  it("is created with one, and the reason is in the audit trail", async () => {
+    other("2099-01-01", "10:30 AM");
+    await createBookingIntoDB(admin as any, body({ assignOverrideReason: "rider asked", copayHold: { status: "held" }, gpsMileageNote: "x" }));
+    const saved = bookingCreate.mock.calls[0][0];
+    expect(saved.auditTrail).toHaveLength(2);
+    expect(saved.auditTrail[1]).toMatchObject({ reason: "rider asked", note: expect.stringMatching(/ABCDEF/) });
+    for (const key of ["assignOverrideReason", "copayHold", "gpsMileageNote"]) expect(saved).not.toHaveProperty(key);
+  });
+  it("a later day of a recurring booking counts; another day at the same time does not", async () => {
+    const weekly = { recurringBooking: true, selectedDate: ["thursday"], endDate: "2099-01-20" };
+    other("2099-01-08", "10:30 AM");
+    await expect(createBookingIntoDB(admin as any, body(weekly))).rejects.toMatchObject({ statusCode: 409 });
+    other("2099-01-09", "10:30 AM");
+    await createBookingIntoDB(admin as any, body());
+    expect(bookingCreate).toHaveBeenCalledTimes(1);
   });
 });
 

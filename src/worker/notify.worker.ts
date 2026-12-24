@@ -25,6 +25,13 @@ import {
   deliverStaffNotice,
   setStaffJobQueue,
 } from "../helpers/notificationsHelper";
+import {
+  COPAY_HOLD_JOB,
+  GPS_MILEAGE_JOB,
+  recordGpsMileage,
+  startCopayHoldSweep,
+  sweepCopayHolds,
+} from "../app/modules/booking/jobs";
 import { logger } from "../shared/logger";
 
 /** Staff bell rows + live events (HLD 2026-12-22 §3G): a failed write is retried. */
@@ -49,6 +56,10 @@ const scheduleWorker = new Worker(
         return processEscalation(job.data);
       case "hourly-tick":
         return processHourlyTick();
+      case GPS_MILEAGE_JOB:
+        return recordGpsMileage(job.data);
+      case COPAY_HOLD_JOB:
+        return sweepCopayHolds();
       case STAFF_FANOUT_JOB:
         return runStaffFanOut(job.data as StaffFanOutJob, (job.attemptsMade ?? 0) + 1 >= (job.opts.attempts ?? 1));
       case STAFF_NOTICE_JOB:
@@ -67,6 +78,7 @@ scheduleWorker.on("ready", () => {
     notifyScheduleQueue.add(name, data, { attempts: 5, backoff: { type: "exponential", delay: 2_000 } }),
   );
   void startNotifyTick();
+  void startCopayHoldSweep();
 });
 scheduleWorker.on("failed", (job, err) => {
   logger.error(`notify job ${job?.name} failed: ${err.message}`);

@@ -41,6 +41,7 @@ export type TripHistoryBooking = {
   totalPrice?: number;
   calculatedRouteMileage?: number | null;
   actualGpsMileage?: number | null;
+  gpsMileageNote?: string;
   straightLineMileage?: number | null;
   billingMileage?: number | null;
   billingMileageSource?: string;
@@ -351,6 +352,13 @@ const COLUMNS: TripColumn[] = [
     key: "actualGpsMileage",
     width: 14,
     pick: (booking) => text(booking.actualGpsMileage),
+  },
+  {
+    // Why there are no GPS miles (no track, a gap in it).
+    header: "GPS Mileage Note",
+    key: "gpsMileageNote",
+    width: 28,
+    pick: (booking) => text(booking.gpsMileageNote),
   },
   {
     header: "Billing Mileage",

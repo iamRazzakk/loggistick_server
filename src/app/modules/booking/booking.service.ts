@@ -4,6 +4,7 @@
  */
 import { createBookingIntoDB } from "./booking.create.service";
 import { bulkAssignDriversInDB } from "./booking.dispatch.service";
+import { previewBulkAssign } from "./booking.bulkAssign";
 import { calculateTotalTripPrice } from "./booking.pricing.service";
 import {
   getAllApprovedBookingsFromDB,
@@ -54,5 +55,6 @@ export const BookingServices = {
   getTripHistoryExportFields,
   getCountyReportFields,
   bulkAssignDriversInDB,
+  previewBulkAssign,
   requestWillCallReturn,
 };

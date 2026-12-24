@@ -330,7 +330,8 @@ describe("no-show before the pickup time", () => {
 describe("shown before saving", () => {
   it("assign check: overlap and missing vehicle, nothing saved", async () => {
     bookingFind.mockReturnValueOnce(makeQuery([{ _id: "64b7f0c2a1b2c3d4e5970fe9", pickupTime: "10:00" }]));
-    const { warnings } = await getAssignCheckFromDB(BOOKING, DRIVER, admin as any);
+    const { warnings, needsReason } = await getAssignCheckFromDB(BOOKING, DRIVER, admin as any);
+    expect(needsReason).toBe(true);
     expect(warnings.join(" ")).toMatch(/LOGISS-970FE9/);
     expect(warnings.join(" ")).toMatch(/no active vehicle/);
     expect(findOneAndUpdate).not.toHaveBeenCalled();
@@ -360,6 +361,7 @@ describe("QA 24 Dec 2026: a driver never approves a trip on the way", () => {
   });
 
   it("still allows an approval that names the driver, and an approved trip", async () => {
+    vehicleLink = { vehicleId: VEHICLE };
     bookingDoc = makeDoc({ bookingStatus: "pending", isApproved: "pending", driverId: undefined });
     await updateBookingInDB(
       BOOKING,
@@ -380,4 +382,49 @@ it("cancel rules: no charge sentence when nobody is charged for a no-show", () =
   expect(rules("none")).toHaveLength(1);
   expect(rules("none")[0]).toContain("nobody is charged");
   expect(rules("both")).toHaveLength(2);
+});
+
+describe("QA 23 Dec 2026 (D74-77): a conflict needs a reason", () => {
+  const clash = () =>
+    bookingFind.mockReturnValueOnce(makeQuery([{ _id: "64b7f0c2a1b2c3d4e5970fe9", pickupTime: "10:30" }]));
+  const free = () => (bookingDoc = makeDoc({ driverId: undefined, bookingStatus: "confirmed" }));
+  const assign = (extra: any = {}) =>
+    updateBookingInDB(BOOKING, { driverId: DRIVER, ...extra } as any, admin as any);
+
+  it.each([undefined, "", "   ", 5])("refused without one (%p), nothing saved", async (assignOverrideReason) => {
+    vehicleLink = { vehicleId: VEHICLE };
+    free();
+    clash();
+    await expect(assign({ assignOverrideReason })).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringMatching(/LOGISS-970FE9.*Enter a reason to assign anyway/),
+    });
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+  });
+  it("saved with one; the reason is logged and never stored as a trip field", async () => {
+    vehicleLink = { vehicleId: VEHICLE };
+    free();
+    clash();
+    await assign({ assignOverrideReason: " only wheelchair van today " });
+    expect(lastUpdate()).not.toHaveProperty("assignOverrideReason");
+    expect(createSystemLog.mock.calls.slice(-1)[0][0].metadata).toMatchObject({
+      assignOverrideReason: "only wheelchair van today",
+      overridden: [expect.stringMatching(/LOGISS-970FE9/)],
+    });
+  });
+  it("no conflict or off duty only: no reason asked; unassign never asks", async () => {
+    vehicleLink = { vehicleId: VEHICLE };
+    isDriverOnDuty.mockResolvedValueOnce(false);
+    free();
+    await assign();
+    bookingDoc = makeDoc();
+    vehicleLink = null;
+    await updateBookingInDB(BOOKING, { driverId: null } as any, admin as any);
+    expect(findOneAndUpdate).toHaveBeenCalledTimes(2);
+  });
+  it("a client can't write the hold or GPS note", async () => {
+    await updateBookingInDB(BOOKING, { tripNote: "x", copayHold: { status: "held" }, gpsMileageNote: "y" } as any, admin as any);
+    expect(lastUpdate()).not.toHaveProperty("copayHold");
+    expect(lastUpdate()).not.toHaveProperty("gpsMileageNote");
+  });
 });

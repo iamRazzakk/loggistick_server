@@ -20,6 +20,8 @@ export default {
   stripe: {
     stripeSecretKey: process.env.STRIPE_SECRET_KEY,
     webhookSecret: process.env.STRIPE_WEBHOOK_SECRET,
+    /** Hold co-pays on saved cards before the trip (see booking.copayHold). */
+    copayHoldEnabled: process.env.COPAY_HOLD_ENABLED === "true",
     paymentSuccess: process.env.PAYMENT_SUCCESS_URL,
     paymentCancel: process.env.PAYMENT_CANCEL_URL,
   },
