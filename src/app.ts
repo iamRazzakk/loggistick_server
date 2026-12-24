@@ -1,6 +1,7 @@
 import express, { Request, Response } from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
+import compression from "compression";
 import { StatusCodes } from "http-status-codes";
 import { Morgan } from "./shared/morgan";
 import globalErrorHandler from "./app/middlewares/globalErrorHandler";
@@ -14,6 +15,7 @@ import sanitizeInput from "./app/middlewares/sanitizeInput";
 import handleStripeWebhook from "./helpers/handleStripeWebhook";
 import { corsOrigins } from "./config/corsOrigins";
 const app = express();
+const CORS_MAX_AGE = 7200;
 
 // Behind a reverse proxy / dev tunnel every request comes from the proxy's IP,
 // so the rate limiter would count ALL users as one client. TRUST_PROXY=1
@@ -43,13 +45,18 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
 // → only those sites may call the API with cookies. If it is not set, any
 // site may call the API but browsers won't send cookies (Bearer still works;
 // mobile apps are not affected by CORS).
+// maxAge: browsers keep the CORS check of a URL for 2 hours (Chrome's limit);
+// without it Chrome repeats it after 5 s, one more round trip per request.
 app.use(
   cors(
     corsOrigins.length
-      ? { origin: corsOrigins, credentials: true }
-      : { origin: true, credentials: false },
+      ? { origin: corsOrigins, credentials: true, maxAge: CORS_MAX_AGE }
+      : { origin: true, credentials: false, maxAge: CORS_MAX_AGE },
   ),
 );
+// QA 24 Dec 2026: trip lists went out uncompressed (nginx only gzips HTML), so
+// the first load waited on the download; a repeat was a small 304.
+app.use(compression());
 app.use(cookieParser());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));

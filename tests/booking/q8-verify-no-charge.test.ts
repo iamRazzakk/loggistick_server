@@ -100,6 +100,7 @@ jest.mock("../../src/app/modules/driverDocuments", () => ({
 }));
 /** The driver's vehicle link + vehicle (null = no vehicle). */
 let vehicleLink: any = null;
+jest.mock("../../src/app/modules/payment", () => ({ Payment: { findOne: () => makeQuery(null) } }));
 jest.mock("../../src/app/modules/vehicleassign", () => ({
   VehicleAssign: { findOne: () => makeQuery(vehicleLink) },
 }));
@@ -353,10 +354,10 @@ describe("VERIFY: \"Mark completed\" never charges a card", () => {
     ["no-show, $7 fee still pending", { bookingStatus: "no-show", passengerCoPay: 7, organizationContribution: 9, totalPrice: 16, paymentStatus: "pending" }],
     ["no-show, $0 nothing owed", { bookingStatus: "no-show", passengerCoPay: 0, organizationContribution: 0, totalPrice: 0, paymentStatus: "paid" }],
   ];
-  it.each(cases)("%s: dispatcher and admin; fare and payment kept", async (_name, fareOver) => {
+  it.each(cases)("%s: dispatcher and admin; without a saved quote the fare is kept", async (_name, fareOver) => {
     for (const actor of [dispatcher, admin]) {
       jest.clearAllMocks();
-      bookingDoc = makeDoc({ isApproved: "approved", ...fareOver });
+      bookingDoc = makeDoc({ isApproved: "approved", serviceDate: "2026-12-16", ...fareOver });
       // What the dashboard sends (mapPatchToApiPayload of the Mark completed patch).
       await updateBookingInDB(
         BOOKING,
@@ -368,6 +369,18 @@ describe("VERIFY: \"Mark completed\" never charges a card", () => {
       for (const k of FARE_KEYS) expect(set).not.toHaveProperty(k);
       expectNoMoneyMoved();
     }
+  });
+
+  // QA 24 Dec 2026 #1: the saved quote comes back, still without a charge.
+  it("no-show with a saved quote: fare back, co-pay owed, no charge", async () => {
+    bookingDoc = makeDoc({
+      isApproved: "approved", serviceDate: "2026-12-16", bookingStatus: "no-show", paymentStatus: "paid",
+      passengerCoPay: 0, organizationContribution: 0, totalPrice: 0,
+      originalQuote: { totalPrice: 29.97, passengerCoPay: 5, organizationContribution: 24.97, recordedAt: new Date() },
+    });
+    await updateBookingInDB(BOOKING, { bookingStatus: "completed", driverId: DRIVER } as any, admin as any);
+    expect(savedSet()).toMatchObject({ totalPrice: 29.97, passengerCoPay: 5, paymentStatus: "pending" });
+    expectNoMoneyMoved();
   });
 
   it("control: a normal completion of a dropped-off unpaid trip does go to the co-pay charge (the spy works)", async () => {

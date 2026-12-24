@@ -105,6 +105,9 @@ jest.mock("../../src/app/modules/vehicle", () => ({
       makeQuery({ _id: VEHICLE, manufacturer: "Toyota", model: "Sienna", licensePlateNumber: "ABC123" }),
   },
 }));
+/** Co-pay already collected for the trip (Transactions). */
+let paidRow: any = null;
+jest.mock("../../src/app/modules/payment", () => ({ Payment: { findOne: () => makeQuery(paidRow) } }));
 let mockCounty: any = null;
 jest.mock("../../src/app/modules/serviceAndTariff", () => ({
   County: { findById: () => makeQuery(mockCounty) },
@@ -193,6 +196,7 @@ beforeEach(() => {
   bookingDoc = makeDoc({ bookingStatus: "completed", isApproved: "approved", tripNote: "old", passengerSeats: 1 });
   vehicleLink = null;
   mockCounty = null;
+  paidRow = null;
   jest.clearAllMocks();
   findOneAndUpdate.mockImplementation(async (_f: any, update: any) => {
     const { $inc, ...set } = update;
@@ -266,7 +270,7 @@ describe("Closed trip: dispatcher", () => {
   });
 
   it("Complete manually (cancelled -> completed) works as before", async () => {
-    bookingDoc = makeDoc({ bookingStatus: "cancelled", isApproved: "approved" });
+    bookingDoc = makeDoc({ bookingStatus: "cancelled", isApproved: "approved", serviceDate: "2026-12-16" });
     await expect(
       updateBookingInDB(BOOKING, { bookingStatus: "completed", driverId: DRIVER } as any, dispatcher as any),
     ).resolves.toBeTruthy();
@@ -355,13 +359,14 @@ describe("Complete manually (cancelled / no-show -> completed)", () => {
     }) as any;
 
   it.each(["no-show", "cancelled"])(
-    "%s: dispatcher and admin complete it; fare and payment are kept, no charge",
+    "%s: dispatcher and admin complete it; without a saved quote the fare is kept, no charge",
     async (status) => {
       for (const actor of [dispatcher, admin]) {
         jest.clearAllMocks();
         bookingDoc = makeDoc({
           bookingStatus: status,
           isApproved: "approved",
+          serviceDate: "2026-12-16",
           passengerCoPay: 0,
           totalPrice: 0,
           organizationContribution: 0,
@@ -386,8 +391,46 @@ describe("Complete manually (cancelled / no-show -> completed)", () => {
     },
   );
 
+  // QA 24 Dec 2026 #1 (EB4DEC, 29B994): completed after a no-show, still $0.00.
+  const QUOTE = { totalPrice: 47.38, passengerCoPay: 10, organizationContribution: 37.38, recordedAt: new Date() };
+  const noShow = (over: any = {}) =>
+    makeDoc({
+      bookingStatus: "no-show", isApproved: "approved", serviceDate: "2026-12-16", paymentStatus: "paid",
+      totalPrice: 0, passengerCoPay: 0, organizationContribution: 0, originalQuote: QUOTE, ...over,
+    });
+
+  it("the saved quote comes back, the co-pay is owed and no card is charged", async () => {
+    bookingDoc = noShow();
+    await updateBookingInDB(BOOKING, manualPayload(), dispatcher as any);
+    expect(findOneAndUpdate.mock.calls[0][1]).toMatchObject({
+      bookingStatus: "completed", totalPrice: 47.38, passengerCoPay: 10,
+      organizationContribution: 37.38, paymentStatus: "pending",
+    });
+    expect(handlePayment).not.toHaveBeenCalled();
+    expect(auditEntries()[0].changes).toEqual(
+      expect.arrayContaining([expect.objectContaining({ field: "totalPrice" })]),
+    );
+  });
+
+  it.each([[10, "paid"], [5, "pending"]])("$%s already collected: payment is %s", async (price, status) => {
+    paidRow = { price };
+    bookingDoc = noShow();
+    await updateBookingInDB(BOOKING, manualPayload(), dispatcher as any);
+    expect(findOneAndUpdate.mock.calls[0][1].paymentStatus).toBe(status);
+  });
+
+  it("no driver, or a future date: refused (400) with the trip number", async () => {
+    bookingDoc = noShow({ driverId: null });
+    const noDriver = await failure(updateBookingInDB(BOOKING, { bookingStatus: "completed" } as any, admin as any));
+    expect([noDriver.statusCode, noDriver.message]).toEqual([400, expect.stringMatching(/^#LOGISS-F6B001 has no driver/)]);
+    bookingDoc = noShow({ serviceDate: "2099-01-01" });
+    const future = await failure(updateBookingInDB(BOOKING, manualPayload(), admin as any));
+    expect([future.statusCode, future.message]).toEqual([400, expect.stringMatching(/^#LOGISS-F6B001 is scheduled for a future date/)]);
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
   it("keeps a drop-off time the trip already has", async () => {
-    bookingDoc = makeDoc({ bookingStatus: "no-show", isApproved: "approved", driverDropOffAt: "2026-12-16 10:40:00" });
+    bookingDoc = makeDoc({ bookingStatus: "no-show", isApproved: "approved", serviceDate: "2026-12-16", driverDropOffAt: "2026-12-16 10:40:00" });
     await updateBookingInDB(BOOKING, manualPayload(), dispatcher as any);
     expect(findOneAndUpdate.mock.calls[0][1].driverDropOffAt).toBeUndefined();
   });
@@ -420,7 +463,7 @@ describe("Complete manually (cancelled / no-show -> completed)", () => {
   });
 
   it("changing the driver while completing is a correction (dispatcher 403)", async () => {
-    bookingDoc = makeDoc({ bookingStatus: "no-show", isApproved: "approved" });
+    bookingDoc = makeDoc({ bookingStatus: "no-show", isApproved: "approved", serviceDate: "2026-12-16" });
     const err = await failure(
       updateBookingInDB(BOOKING, { ...manualPayload(), driverId: OTHER_DRIVER }, dispatcher as any),
     );

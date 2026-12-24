@@ -4,6 +4,7 @@ import { County } from "../serviceAndTariff";
 import { JwtPayload } from "jsonwebtoken";
 import { addScopeToFilter, getDataScope } from "../../../helpers/dataScope";
 import { businessToday } from "../../../util/businessTime";
+import { clockToMinutes } from "../appApi";
 
 const SCHEDULE_MAX_LIMIT = 200;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -16,6 +17,28 @@ const toPositiveInt = (value: unknown, fallback: number) => {
 
 const escapeRegex = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+type LegRow = { legRole?: string; linkedLegId?: unknown; returnTime?: string };
+
+/**
+ * QA 24 Dec 2026: an outbound leg keeps the return time typed at booking, so a
+ * Will Call return activated later showed none (and a moved one the old time).
+ * The return leg's own pickup is the time to show. Display only, never saved.
+ */
+const showReturnLegTime = async (rows: LegRow[]) => {
+  const outbound = rows.filter((r) => r.legRole === "outbound" && r.linkedLegId);
+  if (!outbound.length) return;
+  const legs = (await Booking.find({ _id: { $in: outbound.map((r) => r.linkedLegId) } })
+    .select("pickupTime")
+    .lean()) as unknown as { _id: unknown; pickupTime?: string }[];
+  const timeOf = new Map(legs.map((l) => [String(l._id), String(l.pickupTime ?? "")]));
+  for (const row of outbound) {
+    const time = timeOf.get(String(row.linkedLegId));
+    if (time === undefined) continue; // return leg not found: keep what is saved
+    // "WILL CALL" has no time yet.
+    row.returnTime = clockToMinutes(time) == null ? undefined : time;
+  }
+};
 
 const getAllBookingScheduledTodayFromDB = async (
   query: Record<string, any>,
@@ -90,6 +113,7 @@ const getAllBookingScheduledTodayFromDB = async (
     qb.getPaginationInfo(),
     qb.modelQuery.exec(),
   ]);
+  await showReturnLegTime(data as unknown as LegRow[]);
   return { meta, data };
 };
 

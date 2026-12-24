@@ -57,6 +57,8 @@ import {
   SHORT_TRIP_FLAG_SECONDS,
 } from "./booking.tripSequence";
 import { WILL_CALL } from "./booking.roundTrip";
+import { assertCanCompleteManually, fareOnManualComplete } from "./booking.manualComplete";
+import { Payment } from "../payment";
 import { requestedDetails, unsavedFields, unsavedWarning } from "./booking.unsavedFields";
 import { clockToMinutes } from "../appApi";
 import { formatTripNumber } from "../../../util/tripNumber";
@@ -678,7 +680,7 @@ export const updateBookingInDB = async (
   // PREVIOUS BEHAVIOUR: the dashboard sends serviceDate with a pickup-time
   // change, `shouldReprice` fired on its presence and the normal contract
   // price replaced the $0 / fee outcome (86819E, 29BA43: $0 -> $10 Pending).
-  // ("Complete manually" is handled by the manualComplete block: no re-price, no charge.)
+  // ("Complete manually" is handled by booking.manualComplete.ts: the saved quote comes back, no charge.)
   const fareFrozen = isClosedTrip(existing);
   // Closed trip: re-sending the status it already has (a full form) is not a
   // cancel / no-show / completion again (no new charge, no new stamp).
@@ -689,6 +691,7 @@ export const updateBookingInDB = async (
   if (resentClosedStatus) delete (payload as Partial<IBooking>).bookingStatus;
   // "Complete manually": cancelled / no-show -> completed, see below.
   const manualComplete = STAFF.has(user.role) && isManualComplete(existing, payload);
+  if (manualComplete) assertCanCompleteManually(existing, payload);
 
   // Arrived / Drop off: the driver's fresh GPS must be at the place. No fresh
   // GPS does not block (flagged for review below); dispatch can correct.
@@ -926,8 +929,7 @@ export const updateBookingInDB = async (
   if (manualComplete) {
     // The trip happened: it gets a drop-off time (kept if it has one).
     if (!payload.driverDropOffAt && !existing.driverDropOffAt) payload.driverDropOffAt = now;
-    // Places sent as they are saved are not a route change: the fare and
-    // payment stay as they are (no re-price, no card charge).
+    // Places sent as they are saved are not a route change (no re-price).
     for (const key of PRICING_INPUTS) {
       if (
         payload[key] !== undefined &&
@@ -1210,6 +1212,16 @@ export const updateBookingInDB = async (
     }
     Object.assign(payload, adjusted);
     if (!isNoShow) payload.cancelledBy = new Types.ObjectId(user.id);
+  }
+
+  // The trip was driven after all: its saved quote replaces the $0 / fee.
+  if (manualComplete) {
+    const payment = await Payment.findOne({ bookingId: id, paymentStatus: "paid" })
+      .select("price")
+      .lean();
+    const restored = fareOnManualComplete(existing, payment?.price ?? 0);
+    Object.assign(payload, restored.fare);
+    if (restored.warning) warnings.push(restored.warning);
   }
 
   // Driver taps "I've Arrived" (isDriverArrival above): the passenger co-pay
