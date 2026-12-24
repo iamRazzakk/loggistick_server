@@ -12,7 +12,8 @@
  * - SUPER_ADMIN: any change, with `correctionReason` (>= 5 characters, 400
  *   without). The reason goes on the trip's audit entry with every change.
  * - Cancelled / no-show -> completed ("Complete manually") stays as before
- *   for all staff: it is a status action, not a correction of details.
+ *   for all staff: it is a status action, not a correction of details. See
+ *   booking.manualComplete.ts for its driver, date and fare rules.
  */
 import { StatusCodes } from "http-status-codes";
 import { Types } from "mongoose";
