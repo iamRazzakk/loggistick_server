@@ -6,7 +6,7 @@ import { Types } from "mongoose";
 import QueryBuilder from "../../builder/queryBuilder";
 import { USER_ROLES } from "../../../enums/user";
 import { presentBookingsForViewer } from "./booking.presenter";
-import { buildTripHistoryFilter } from "./booking.query";
+import { applyAssignedFilter, buildTripHistoryFilter } from "./booking.query";
 import {
   getExportableTripColumns,
   TripHistoryBooking,
@@ -130,11 +130,7 @@ export const getTripHistoryFromDB = async (
 
   const bookingFilter = await buildTripHistoryFilter(query);
 
-  if (String(unassign).toLowerCase() === "true") {
-    // Only trips without a driver: drop the "had a driver or was closed" rule.
-    delete bookingFilter.$and;
-    bookingFilter.driverId = { $in: [null] };
-  }
+  applyAssignedFilter(bookingFilter, unassign);
   applyScope(bookingFilter, scopeOf(_user));
   // QA-17: only the user's Funding Sources ($and, so ?countyId= only narrows).
   addScopeToFilter(bookingFilter, await getDataScope(_user));
@@ -216,10 +212,7 @@ export const buildTripHistoryFile = async (
   query: Record<string, any>,
 ) => {
   const bookingFilter = await buildTripHistoryFilter(query);
-  if (String(query.unassign ?? "").toLowerCase() === "true") {
-    delete bookingFilter.$and;
-    bookingFilter.driverId = { $in: [null] };
-  }
+  applyAssignedFilter(bookingFilter, query.unassign);
   applyScope(bookingFilter, {
     userId: query.scopeUserId,
     driverId: query.scopeDriverId,

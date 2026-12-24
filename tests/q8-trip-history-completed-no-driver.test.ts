@@ -9,7 +9,7 @@ jest.mock("../src/app/modules/user", () => ({
 
 import sift from "sift";
 import { Types } from "mongoose";
-import { buildTripHistoryFilter } from "../src/app/modules/booking/booking.query";
+import { applyAssignedFilter, buildTripHistoryFilter } from "../src/app/modules/booking/booking.query";
 
 const driver = new Types.ObjectId();
 const trip = (over: Record<string, unknown>) => ({
@@ -64,5 +64,31 @@ describe("Trip History keeps every closed trip, with or without a driver", () =>
   it("a driver filter still narrows the list", async () => {
     const other = new Types.ObjectId();
     expect(await matches(trip({ bookingStatus: "completed" }), { driverId: String(other) })).toBe(false);
+  });
+});
+
+// QA 24 Dec 2026: Assigned showed every trip; Unassigned added open Confirmed trips.
+describe('Trip History "Assigned" filter', () => {
+  const shows = async (over: Record<string, unknown>, unassign: string) => {
+    const filter = await buildTripHistoryFilter({});
+    applyAssignedFilter(filter, unassign);
+    return [trip(over)].filter(sift(filter as any)).length === 1;
+  };
+
+  it("Assigned: only trips with a driver", async () => {
+    expect(await shows({ bookingStatus: "completed", driverId: driver }, "false")).toBe(true);
+    expect(await shows({ bookingStatus: "cancelled" }, "false")).toBe(false);
+  });
+
+  it("Unassigned: only closed trips without a driver, never open ones", async () => {
+    expect(await shows({ bookingStatus: "cancelled" }, "true")).toBe(true);
+    expect(await shows({ bookingStatus: "confirmed" }, "true")).toBe(false);
+    expect(await shows({ bookingStatus: "completed", driverId: driver }, "true")).toBe(false);
+  });
+
+  it("keeps a chosen driver", async () => {
+    const filter = await buildTripHistoryFilter({ driverId: String(driver) });
+    applyAssignedFilter(filter, "false");
+    expect(String(filter.driverId)).toBe(String(driver));
   });
 });

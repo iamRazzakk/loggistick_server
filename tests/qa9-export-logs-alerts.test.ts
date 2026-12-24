@@ -55,3 +55,13 @@ describe("outdated alerts", () => {
     expect(outdatedAlerts(base, { ...base, tripNote: "x" })).toEqual([]);
   });
 });
+
+// QA 24 Dec 2026: one row said "8:33 PM" while the others said "09:00 AM".
+it("export times are written one way", () => {
+  const cell = (key: string, booking: any) => row(booking)[key];
+  expect(cell("pickupTime", { pickupTime: "8:33 PM" })).toBe("08:33 PM");
+  expect(cell("pickupTime", { pickupTime: "12:05 AM" })).toBe("12:05 AM");
+  expect(cell("returnTime", { returnTime: "14:00" })).toBe("02:00 PM");
+  expect(cell("pickupTime", { pickupTime: "WILL CALL" })).toBe("WILL CALL");
+  expect(cell("returnTime", {})).toBe("");
+});
