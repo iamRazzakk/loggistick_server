@@ -13,6 +13,8 @@ import { errorLogger } from "../../../shared/logger";
 import { User } from "../user";
 import { VehicleAssign } from "../vehicleassign";
 import { Vehicle } from "../vehicle";
+import { Mobility } from "../serviceAndTariff";
+import { vehicleFits, VehicleSpec } from "./booking.vehicleFit";
 import { clockToMinutes } from "../appApi";
 import type { BookingVehicle } from "./booking.interface";
 import { Booking } from "./booking.model";
@@ -78,6 +80,24 @@ export const assignmentFields = async (nextDriverId: unknown) => {
   return driverVehicle(nextDriverId);
 };
 
+/** The driver's vehicle, or null when they have none that is in service. */
+export const workingVehicle = async (driverId: unknown): Promise<VehicleSpec | null> => {
+  const { vehicleId } = await driverVehicle(driverId);
+  if (!vehicleId) return null;
+  const v = (await Vehicle.findById(vehicleId)
+    .select("isActive configurationType wheelchairCapacity rampOrLift hasSecurement")
+    .lean()) as (VehicleSpec & { isActive?: boolean }) | null;
+  return v && v.isActive !== false ? v : null;
+};
+
+/** "Wheelchair" for a booking's mobility id; "" when it can't be read. */
+const mobilityName = async (mobilityId: unknown): Promise<string> => {
+  const id = idText(mobilityId);
+  if (!/^[0-9a-f]{24}$/i.test(id)) return "";
+  const m = (await Mobility.findById(id).select("name").lean()) as { name?: string } | null;
+  return m?.name ?? "";
+};
+
 /** `$inc` part of the update for a driver change. */
 export const ASSIGN_SEQ_INC = { $inc: { assignSeq: 1 } } as const;
 
@@ -118,6 +138,7 @@ export const assignWarnings = async (params: {
   serviceDate?: string;
   pickupTime?: string;
   onDuty: boolean;
+  mobilityRequirements?: unknown;
 }): Promise<MutationWarnings> => {
   const driverId = idText(params.driverId);
   if (!driverId) return [];
@@ -152,6 +173,17 @@ export const assignWarnings = async (params: {
       warnings.push(
         `${name} already has trip #${tripNumber(clash._id)} at ${at == null ? clash.pickupTime : minutesToClock12(at)}, less than an hour from this pickup.`,
       );
+    }
+  }
+
+  // QA 23 Dec 2026: a driver without a (working) vehicle can't run the trip.
+  const vehicle = await safely("driver vehicle", () => workingVehicle(driverId), undefined);
+  if (vehicle === null) {
+    warnings.push(`${name} has no active vehicle.`);
+  } else if (vehicle !== undefined) {
+    const mobility = await safely("mobility", () => mobilityName(params.mobilityRequirements), "");
+    if (!vehicleFits(vehicle, mobility)) {
+      warnings.push(`${name}'s vehicle may not fit a ${mobility} rider.`);
     }
   }
 

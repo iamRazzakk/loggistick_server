@@ -116,6 +116,11 @@ export const createBookingIntoDB = async (
     suggestedPickupTime: writable.suggestedPickupTime,
     routeDurationMinutes: writable.routeDurationMinutes,
   };
+  // Request-only: days of a recurring booking without a trip (holidays).
+  const excludeDates = Array.isArray(writable.excludeDates)
+    ? writable.excludeDates.map(String)
+    : [];
+  delete writable.excludeDates;
   delete writable.suggestedPickupTime;
   delete writable.routeDurationMinutes;
   for (const key of SERVER_OWNED_FIELDS) delete writable[key];
@@ -446,6 +451,7 @@ export const createBookingIntoDB = async (
     payload.serviceDate,
     payload.endDate,
     selectedDays,
+    excludeDates,
   );
   if (!recurringDates.length) {
     throw new ApiError(

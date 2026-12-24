@@ -97,12 +97,27 @@ const buildActorRoleFilter = async (actorRole: string) => {
   };
 };
 
+/**
+ * QA 23 Dec 2026: staff search by the trip number they see ("LOGISS-970FF7",
+ * "#970FF7", "970FF7" = the end of the id) as well as by the full id.
+ */
+export const entityIdFilter = (value: unknown): Record<string, unknown> => {
+  if (typeof value !== "string" || !value.trim()) return {};
+  const term = value.trim().replace(/^#/, "").replace(/^LOGISS-?/i, "").trim();
+  if (/^[0-9a-f]{4,23}$/i.test(term)) {
+    return { entityId: { $regex: `${term}$`, $options: "i" } };
+  }
+  return { entityId: term || value.trim() };
+};
+
 const getSystemLogsFromDB = async (query: Record<string, unknown>) => {
-  const { actorRole: actorRoleQuery, ...restQuery } = query;
-  const baseFilter =
+  const { actorRole: actorRoleQuery, entityId, ...restQuery } = query;
+  const baseFilter: Record<string, unknown> =
     typeof actorRoleQuery === "string" && actorRoleQuery.trim()
       ? await buildActorRoleFilter(actorRoleQuery.trim())
       : {};
+
+  Object.assign(baseFilter, entityIdFilter(entityId));
 
   const qb = new QueryBuilder(
     SystemLog.find(baseFilter).populate(

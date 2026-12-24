@@ -59,6 +59,7 @@ import {
 import { WILL_CALL } from "./booking.roundTrip";
 import { requestedDetails, unsavedFields, unsavedWarning } from "./booking.unsavedFields";
 import { clockToMinutes } from "../appApi";
+import { formatTripNumber } from "../../../util/tripNumber";
 import { businessDateTimeToInstant, timeZoneOf } from "../../../util/businessTime";
 import { coveredByNotify, noticeTripUpdated, recordInvalidDriverStep } from "./booking.notify";
 import {
@@ -209,6 +210,67 @@ const assertCanMarkNoShow = (
       "A reason is required to mark a trip as no-show.",
     );
   }
+  // QA 23 Dec 2026: nobody can miss a pickup that has not come yet. Drivers
+  // are already held to their GPS arrival above; an unreadable time (Will
+  // Call) is not judged.
+  if (STAFF.has(user.role)) {
+    const minutes = clockToMinutes(String(payload.pickupTime ?? existing.pickupTime ?? ""));
+    const pickupAt =
+      minutes == null
+        ? null
+        : businessDateTimeToInstant(
+            String(payload.serviceDate ?? existing.serviceDate ?? ""),
+            minutes,
+          );
+    if (pickupAt != null && pickupAt > Date.now()) {
+      throw new ApiError(
+        StatusCodes.BAD_REQUEST,
+        "This trip can't be marked as no-show before its pickup time. Cancel it instead.",
+      );
+    }
+  }
+};
+
+/**
+ * QA 23 Dec 2026 (P0, D78-81): what "confirmed" means when staff send it for
+ * a trip that has a driver. The driver app uses the same word for "arrived at
+ * pickup", so LOGISS-970FF7 got an arrival time and a co-pay charge attempt
+ * from a status dropdown.
+ *
+ *  - `markArrived: true`: staff record the arrival for the driver.
+ *  - approving a trip that already has its driver: it stays "assigned".
+ *  - assigned -> confirmed: back to Ready to Assign, so the driver comes off
+ *    through the normal unassign path (vehicle, assignSeq, audit, notices).
+ *  - en route -> confirmed: refused with what to do instead.
+ */
+const resolveStaffConfirmed = (
+  existing: IBooking,
+  payload: IBooking,
+  markArrived: boolean,
+) => {
+  if (payload.bookingStatus !== "confirmed" || !existing.driverId) return;
+  if (driverChanges(existing.driverId, payload.driverId)) return;
+  if (markArrived) return;
+  if (existing.bookingStatus === "assigned") {
+    if (payload.isApproved === "approved" && existing.isApproved !== "approved") {
+      payload.bookingStatus = "assigned" as IBooking["bookingStatus"];
+      return;
+    }
+    if (payload.driverId === undefined) {
+      payload.driverId = null as unknown as IBooking["driverId"];
+      return;
+    }
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "A trip with a driver stays Assigned. Remove the driver to move it back to Confirmed.",
+    );
+  }
+  if (existing.bookingStatus === "in-progress") {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "The driver is already on the way. Remove the driver to move this trip back to Confirmed.",
+    );
+  }
 };
 
 const TRIP_TIMESTAMP_FIELDS = [
@@ -311,6 +373,19 @@ const loadBooking = async (id: string) => {
 };
 
 /**
+ * Funding Source setting "Capture copay after a completed trip"
+ * (QA 23 Dec 2026: it was saved but the card was still charged at arrival).
+ * On: the card is charged at drop-off. Off or never set: at arrival, as before.
+ */
+const capturesCopayAfterTrip = async (countyId: unknown): Promise<boolean> => {
+  if (!countyId) return false;
+  const county = await County.findById(countyId)
+    .select("captureCopayAfterCompletedTrip")
+    .lean();
+  return county?.captureCopayAfterCompletedTrip === true;
+};
+
+/**
  * Cancellation / no-show charges for a trip, before the charge outcome
  * (who pays) is applied. Used by the cancel itself and by the cancel preview
  * the dashboard shows before staff confirm (QA 2026-12-19).
@@ -409,10 +484,66 @@ export const getCancelPreviewFromDB = async (id: string, user: JwtPayload) => {
     };
   };
   return {
+    // QA 23 Dec 2026: what this cancel does NOT touch (older dashboards ignore it).
+    related: await relatedOpenTrips(existing),
     cancel: await preview(false),
     noShow: await preview(true),
     // QA 2026-12-22: the Funding Source's rules in words, no-show separate.
     rules: await cancelRules(existing),
+  };
+};
+
+/** The other open leg of a round trip, and how many later trips of the series stay open. */
+const relatedOpenTrips = async (existing: IBooking & { _id?: unknown }) => {
+  const open = { $nin: [...CLOSED_TRIP_STATUSES] };
+  const linked = existing.linkedLegId
+    ? ((await Booking.findOne({ _id: existing.linkedLegId, bookingStatus: open })
+        .select("_id legRole serviceDate pickupTime")
+        .lean()) as {
+        _id: unknown;
+        legRole?: string;
+        serviceDate?: string;
+        pickupTime?: string;
+      } | null)
+    : null;
+  const seriesOpenCount = existing.recurringBatchId
+    ? await Booking.countDocuments({
+        recurringBatchId: existing.recurringBatchId,
+        _id: { $ne: existing._id },
+        bookingStatus: open,
+      })
+    : 0;
+  return {
+    linkedLeg: linked
+      ? {
+          tripNumber: formatTripNumber(linked._id),
+          legRole: linked.legRole ?? null,
+          serviceDate: linked.serviceDate ?? null,
+          pickupTime: linked.pickupTime ?? null,
+        }
+      : null,
+    seriesOpenCount,
+  };
+};
+
+/**
+ * QA 23 Dec 2026: the warnings an assignment would give, before it is saved,
+ * so the confirm dialog can show them. Reads only.
+ */
+export const getAssignCheckFromDB = async (id: string, driverId: string, user: JwtPayload) => {
+  const existing = await loadBooking(id);
+  if (!existing) throw new ApiError(StatusCodes.NOT_FOUND, "Booking not found");
+  assertRecordInScope(await getDataScope(user), existing.countyId, "Booking not found");
+  await assertAssignableDriver(driverId);
+  return {
+    warnings: await assignWarnings({
+      bookingId: existing._id,
+      driverId,
+      serviceDate: existing.serviceDate,
+      pickupTime: existing.pickupTime,
+      onDuty: await isDriverOnDuty(String(driverId)),
+      mobilityRequirements: existing.mobilityRequirements,
+    }),
   };
 };
 
@@ -429,8 +560,10 @@ const takeRequestExtras = (payload: IBooking) => {
     routeDurationMinutes: body.routeDurationMinutes,
     note: typeof body.note === "string" ? body.note.trim().slice(0, 500) : "",
     correctionReason: body.correctionReason,
+    markArrived: body.markArrived === true,
   };
   for (const key of [
+    "markArrived",
     "pickupTimeSource",
     "suggestedPickupTime",
     "routeDurationMinutes",
@@ -686,10 +819,24 @@ export const updateBookingInDB = async (
   ) {
     payload.driverId = null as unknown as IBooking["driverId"];
   }
+  // QA 23 Dec 2026 (P0, D78-81): "confirmed" from staff is an administrative
+  // status, never a driver arrival. See resolveStaffConfirmed.
+  if (STAFF.has(user.role)) {
+    resolveStaffConfirmed(existing, payload, requestExtras.markArrived);
+  }
   const driverChanging =
     STAFF.has(user.role) && driverChanges(existing.driverId, payload.driverId);
   if (driverChanging) {
     Object.assign(payload, await assignmentFields(payload.driverId));
+    // The arrival belonged to the driver who was on the trip (kept in the
+    // audit trail). A time staff typed in this same request wins.
+    if (
+      existing.driverArrivedAt &&
+      payload.driverArrivedAt === undefined &&
+      ["assigned", "in-progress", "confirmed"].includes(existing.bookingStatus)
+    ) {
+      payload.driverArrivedAt = "";
+    }
     // Unassigned: an "assigned" trip goes back to waiting for a driver.
     if (!payload.driverId && payload.bookingStatus === undefined && existing.bookingStatus === "assigned") {
       payload.bookingStatus = "confirmed" as IBooking["bookingStatus"];
@@ -728,7 +875,10 @@ export const updateBookingInDB = async (
   // the trip has a driver and was assigned / en route. An approve, a plain
   // edit or unassign + "confirmed" is not an arrival (QA 2026-12-22 R3-7:
   // approving a trip used to write a "Driver Arrived" time).
+  // QA 23 Dec 2026 (P0): only the driver's own step, or staff who say so
+  // (markArrived), is an arrival; a staff status edit is not.
   const isDriverArrival =
+    (user.role === USER_ROLES.DRIVER || requestExtras.markArrived) &&
     payload.bookingStatus === "confirmed" &&
     !driverChanging &&
     Boolean(existing.driverId) &&
@@ -1073,7 +1223,14 @@ export const updateBookingInDB = async (
       },
     );
   }
-  if (isDriverArrival) {
+  // Arrival or drop-off, never both: the Funding Source says which one.
+  const droppedOff =
+    payload.bookingStatus === "trip-completed" && existing.bookingStatus !== "trip-completed";
+  if (
+    (isDriverArrival || droppedOff) &&
+    booking.paymentStatus !== "paid" &&
+    (await capturesCopayAfterTrip(booking.countyId)) === droppedOff
+  ) {
     await chargeCopayOnArrival(id);
     booking = (await Booking.findById(id)) ?? booking;
   }
@@ -1180,6 +1337,7 @@ export const updateBookingInDB = async (
         serviceDate: booking.serviceDate,
         pickupTime: booking.pickupTime,
         onDuty: assignedOnDuty,
+        mobilityRequirements: booking.mobilityRequirements,
       })),
     );
   }

@@ -93,11 +93,17 @@ const CLOSED_TRIP = ["cancelled", "completed", "trip-completed", "no-show"];
  * Marks its open urgent / must-acknowledge alerts resolved (history is kept),
  * so the bell stops showing them as actionable.
  */
-export const resolveTripAlerts = async (bookingId: string, reason: string) => {
+export const resolveTripAlerts = async (
+  bookingId: string,
+  reason: string,
+  /** Only these events (default: every open alert of the trip). */
+  events?: readonly string[],
+) => {
   const res = await Notification.updateMany(
     {
       entityType: { $in: ["booking", "booking_series"] },
       entityId: String(bookingId),
+      ...(events ? { event: { $in: [...events] } } : {}),
       $or: [{ urgency: "urgent" }, { ackRequired: true }],
       acknowledgedAt: null,
       resolvedAt: null,

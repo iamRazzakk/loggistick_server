@@ -7,6 +7,7 @@ export type IPayment = {
   paymentStatus: "pending" | "paid" | "failed";
   userId: Types.ObjectId;
   txnNumber: string;
+  failureReason?: string;
 };
 
 export type PaymentModel = Model<IPayment>;

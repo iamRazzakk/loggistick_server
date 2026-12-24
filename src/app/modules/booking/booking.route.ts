@@ -87,6 +87,15 @@ router
   .route("/history/export-fields")
   .get(...tripHistoryAuth, BookingController.getTripHistoryExportFields);
 
+// GET /api/v1/booking/history/county-report-fields?countyId= — the funding source's report columns
+router
+  .route("/history/county-report-fields")
+  .get(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    requireDispatcherAction("export", "/trips"),
+    BookingController.getCountyReportFields,
+  );
+
 // GET /api/v1/booking/history/export?type=excel|csv|pdf — file download
 // POST /api/v1/booking/history/export — file download with JSON body
 // GET /api/v1/booking/history/excel — same handler (legacy path)
@@ -159,6 +168,46 @@ router
     auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
     checkDispatcherRoute("/bookings"),
     BookingController.getCancelPreview,
+  );
+// QA 23 Dec 2026: conflicts / no vehicle / off duty, shown before the assign is saved.
+router
+  .route("/:id/assign-check")
+  .get(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    checkDispatcherRoute("/bookings"),
+    BookingController.getAssignCheck,
+  );
+// QA 23 Dec 2026: both legs of a round trip / the trips of a recurring booking.
+router
+  .route("/:id/series")
+  .get(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    checkDispatcherRoute("/bookings"),
+    BookingController.getBookingSeries,
+  );
+router
+  .route("/:id/series-cancel")
+  .post(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    requireDispatcherAction("cancel", "/bookings"),
+    validateRequest(BookingValidations.seriesCancelZodSchema),
+    BookingController.cancelBookingSeries,
+  );
+router
+  .route("/:id/series-times")
+  .post(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    requireDispatcherAction("edit", "/bookings"),
+    validateRequest(BookingValidations.seriesTimesZodSchema),
+    BookingController.updateBookingSeriesTimes,
+  );
+router
+  .route("/:id/series-extend")
+  .post(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    requireDispatcherAction("create", "/bookings"),
+    validateRequest(BookingValidations.seriesExtendZodSchema),
+    BookingController.extendBookingSeries,
   );
 // Will Call: the rider (or staff for them) asks for the return ride.
 router

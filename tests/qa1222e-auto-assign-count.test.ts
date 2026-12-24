@@ -36,7 +36,7 @@ jest.mock("../src/app/modules/booking/booking.model", () => ({
       const q = makeQuery([], (cf) => (countFilter = cf)).find(f);
       const select = q.select;
       q.select = (s: string) => {
-        if (s === "_id serviceDate pickupTime") workerFilter = f;
+        if (s.startsWith("_id serviceDate pickupTime")) workerFilter = f;
         return select(s);
       };
       return q;

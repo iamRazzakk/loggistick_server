@@ -150,6 +150,19 @@ const upsertPaymentRow = async (
   txnNumber: string,
   amountPaid?: number,
 ) => {
+  // An earlier failed attempt has this booking's one row: it becomes the paid one.
+  const retried = await Payment.updateOne(
+    { bookingId: booking._id as Types.ObjectId, paymentStatus: "failed" },
+    {
+      $set: {
+        price: amountPaid ?? booking.passengerCoPay ?? 0,
+        paymentStatus: "paid",
+        txnNumber,
+      },
+      $unset: { failureReason: 1 },
+    },
+  );
+  if (retried?.matchedCount) return;
   await Payment.updateOne(
     { bookingId: booking._id as Types.ObjectId },
     {
@@ -167,6 +180,40 @@ const upsertPaymentRow = async (
     },
     { upsert: true },
   );
+};
+
+/**
+ * QA 23 Dec 2026 (D78-81): a co-pay that could not be collected is listed in
+ * Transactions as "failed" with the reason. One row per booking: a retry
+ * updates it, a later success turns it into the paid row, and a paid row is
+ * never changed back. Never throws.
+ */
+export const recordFailedPayment = async (params: {
+  bookingId: string;
+  userId?: unknown;
+  amount?: number | null;
+  reason?: string;
+}) => {
+  if (!params.userId) return;
+  try {
+    await Payment.updateOne(
+      { bookingId: new Types.ObjectId(params.bookingId), paymentStatus: { $ne: "paid" } },
+      {
+        $set: {
+          price: params.amount ?? 0,
+          paymentStatus: "failed",
+          userId: params.userId as Types.ObjectId,
+          txnNumber: "not-charged",
+          failureReason: params.reason ?? "",
+        },
+      },
+      { upsert: true },
+    );
+  } catch (error) {
+    // The booking already has a paid row (unique bookingId): keep it.
+    if ((error as { code?: number })?.code === 11000) return;
+    logger.error(`Failed payment row not saved for ${params.bookingId}: ${error}`);
+  }
 };
 
 /**
@@ -190,6 +237,14 @@ export const notifyAdminsAboutPayment = async (params: {
       .select(`userId driverId serviceDate pickupTime passengerCoPay countyId pickupAddress dropOffAddress`)
       .lean();
     if (!booking) return;
+    if (!params.paid) {
+      await recordFailedPayment({
+        bookingId: params.bookingId,
+        userId: booking.userId,
+        amount: params.amount ?? booking.passengerCoPay,
+        reason: params.reason,
+      });
+    }
     // QA-14 N-68: the rider is told too (staff hear it from the notice below).
     if (!params.paid) {
       void notify("payment.declined", {

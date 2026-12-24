@@ -132,6 +132,15 @@ const getTripHistoryExportFields = catchAsync(
   },
 );
 
+const getCountyReportFields = catchAsync(async (req: Request, res: Response) => {
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Report columns retrieved successfully",
+    data: await BookingServices.getCountyReportFields(req.user, req.query.countyId),
+  });
+});
+
 const requestWillCallReturn = catchAsync(async (req: Request, res: Response) => {
   const booking = await BookingServices.requestWillCallReturn(req.user, req.params.id);
   sendResponse(res, {
@@ -164,6 +173,55 @@ const updateBooking = catchAsync(async (req: Request, res: Response) => {
     data: booking,
     warnings,
     ignoredFields: report.ignoredFields,
+  });
+});
+
+const getBookingSeries = catchAsync(async (req: Request, res: Response) => {
+  const data = await BookingServices.getBookingSeriesFromDB(req.params.id, req.user);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Linked trips fetched successfully",
+    data,
+  });
+});
+
+/** "11 trips cancelled. 1 trip was not." */
+const seriesMessage = (done: string, r: { updated: string[]; failed: unknown[]; notChanged: number }) => {
+  const trips = (n: number) => `${n} ${n === 1 ? "trip" : "trips"}`;
+  const left = r.failed.length + r.notChanged;
+  return `${trips(r.updated.length)} ${done}${left ? `. ${trips(left)} could not be changed` : ""}`;
+};
+
+const cancelBookingSeries = catchAsync(async (req: Request, res: Response) => {
+  const data = await BookingServices.cancelSeriesInDB(req.params.id, req.body, req.user);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: seriesMessage("cancelled", data),
+    data,
+    warnings: data.failed.map((f) => `${f.tripNumber}: ${f.message}`),
+  });
+});
+
+const updateBookingSeriesTimes = catchAsync(async (req: Request, res: Response) => {
+  const data = await BookingServices.updateSeriesTimesInDB(req.params.id, req.body, req.user);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: seriesMessage("updated", data),
+    data,
+    warnings: data.failed.map((f) => `${f.tripNumber}: ${f.message}`),
+  });
+});
+
+const extendBookingSeries = catchAsync(async (req: Request, res: Response) => {
+  const data = await BookingServices.extendSeriesInDB(req.params.id, req.body, req.user);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: `${data.added} trips added to the recurring booking, waiting for approval`,
+    data,
   });
 });
 
@@ -201,6 +259,21 @@ const getCancelPreview = catchAsync(async (req: Request, res: Response) => {
     statusCode: StatusCodes.OK,
     success: true,
     message: "Cancellation preview",
+    data,
+  });
+});
+
+/** Warnings an assignment would give, before it is saved (reads only). */
+const getAssignCheck = catchAsync(async (req: Request, res: Response) => {
+  const data = await BookingServices.getAssignCheckFromDB(
+    req.params.id,
+    String(req.query.driverId ?? ""),
+    req.user,
+  );
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Assignment check",
     data,
   });
 });
@@ -387,10 +460,16 @@ const getRouteLine = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const BookingController = {
+  getCountyReportFields,
+  getBookingSeries,
+  cancelBookingSeries,
+  updateBookingSeriesTimes,
+  extendBookingSeries,
   getRouteLine,
   checkContractRules,
   suggestPickup,
   getCancelPreview,
+  getAssignCheck,
   createBooking,
   getAllMyBookings,
   getAllBookings,

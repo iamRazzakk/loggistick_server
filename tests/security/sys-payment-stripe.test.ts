@@ -160,7 +160,7 @@ describe("Stripe webhook", () => {
         },
       },
     });
-    const upsert = (paymentUpdateOne.mock.calls[0] as any[])[1].$setOnInsert;
+    const upsert = (paymentUpdateOne.mock.calls as any[][]).find((c) => c[1].$setOnInsert)![1].$setOnInsert;
     expect(upsert.price).toBe(10);
     expect(upsert.txnNumber).toBe("pi_9");
   });

@@ -12,6 +12,17 @@ import {
   tripHistoryTable,
 } from "./booking.export";
 import {
+  COUNTY_REPORT_STATUSES,
+  countyReportColumns,
+  countyReportTable,
+} from "./booking.countyReport";
+import { countyIdsFromQuery } from "./booking.query";
+import { County } from "../serviceAndTariff";
+import { RiderEligibility } from "../riderEligibility";
+import { timeZoneOf } from "../../../util/businessTime";
+import ApiError from "../../../errors/ApiErrors";
+import { StatusCodes } from "http-status-codes";
+import {
   exportTypeFromQuery,
   writeTabularExport,
 } from "../../../shared/tabularExport";
@@ -21,6 +32,7 @@ import { pageParams, withoutOwnerKeys } from "./booking.read.service";
 import {
   DATA_SCOPE_QUERY_KEYS,
   addScopeToFilter,
+  assertRecordInScope,
   getDataScope,
   scopeFromQuery,
   scopeToQuery,
@@ -161,6 +173,42 @@ export const getTripHistoryFromDB = async (
   };
 };
 
+type ReportCounty = {
+  _id: Types.ObjectId;
+  timezone?: string | null;
+  reporting?: { templateName?: string; columns?: string[] };
+};
+
+/** The one Funding Source a county report is for. */
+const reportCounty = async (countyId: unknown): Promise<ReportCounty> => {
+  const ids = countyIdsFromQuery(countyId as string);
+  const county =
+    ids.length === 1
+      ? ((await County.findById(ids[0]).select("reporting timezone").lean()) as ReportCounty | null)
+      : null;
+  if (!county) {
+    throw new ApiError(
+      StatusCodes.BAD_REQUEST,
+      "Choose one funding source to export its report.",
+    );
+  }
+  return county;
+};
+
+/** GET /booking/history/county-report-fields?countyId= */
+export const getCountyReportFields = async (user: JwtPayload, countyId: unknown) => {
+  const county = await reportCounty(countyId);
+  assertRecordInScope(await getDataScope(user), county._id, "Funding source not found");
+  return {
+    templateName: county.reporting?.templateName?.trim() || "County Report",
+    /** False = Funding Source Setup has no columns; the standard ones are used. */
+    configured: Boolean(county.reporting?.columns?.length),
+    columns: countyReportColumns(county.reporting?.columns),
+  };
+};
+
+const isTrue = (value: unknown) => String(value ?? "").toLowerCase() === "true";
+
 export const buildTripHistoryFile = async (
   role: string | undefined,
   query: Record<string, any>,
@@ -175,6 +223,14 @@ export const buildTripHistoryFile = async (
     driverId: query.scopeDriverId,
   });
   addScopeToFilter(bookingFilter, scopeFromQuery(query));
+  // The Funding Source's own report: billable trips only, its own columns.
+  const county = isTrue(query.countyReport) ? await reportCounty(query.countyId) : null;
+  if (county) {
+    bookingFilter.$and = [
+      ...((bookingFilter.$and as unknown[]) ?? []),
+      { bookingStatus: { $in: COUNTY_REPORT_STATUSES }, isApproved: { $ne: "rejected" } },
+    ];
+  }
   const bookings = await Booking.find(bookingFilter)
     .select(role === USER_ROLES.SUPER_ADMIN ? "+adminStatus" : "")
     .sort(toTripSort(query.sort))
@@ -189,6 +245,32 @@ export const buildTripHistoryFile = async (
       },
     ])
     .lean();
+
+  if (county) {
+    const riders = bookings.flatMap((b) => {
+      const riderId = (b.userId as { _id?: Types.ObjectId } | null)?._id;
+      return riderId ? [riderId] : [];
+    });
+    const approvals = (await RiderEligibility.find({
+      countyId: county._id,
+      linkedUserId: { $in: riders },
+    })
+      .select("authorizationId linkedUserId")
+      .lean()) as { authorizationId: string; linkedUserId?: unknown }[];
+    return writeTabularExport({
+      format: exportTypeFromQuery(query),
+      ...countyReportTable(
+        bookings as TripHistoryBooking[],
+        { templateName: county.reporting?.templateName, columns: county.reporting?.columns },
+        {
+          authorizationIds: new Map(
+            approvals.map((a) => [String(a.linkedUserId), a.authorizationId]),
+          ),
+          timeZone: timeZoneOf(county),
+        },
+      ),
+    });
+  }
 
   const selectedFields = query.fields ?? query.selectedFields ?? query.columns;
 
@@ -207,6 +289,14 @@ export const getTripHistoryInExcelFromDB = async (
 ) => {
   // The worker only gets (role, query): carry the caller's scope inside the
   // query, after dropping any scope key the client sent itself.
+  // Riders and drivers get their own trips, never a funding source's report.
+  if (isTrue(query.countyReport)) {
+    if (user.role !== USER_ROLES.SUPER_ADMIN && user.role !== USER_ROLES.DISPATCHER) {
+      throw new ApiError(StatusCodes.FORBIDDEN, "Only staff can export this report.");
+    }
+    // Refused here, before a job is queued.
+    await getCountyReportFields(user, query.countyId);
+  }
   const scopedQuery: Record<string, any> = { ...query };
   for (const key of SCOPE_KEYS) delete scopedQuery[key];
   const scope = scopeOf(user);

@@ -18,6 +18,8 @@ const inLngLatRange = (p: number[]) =>
 const LNG_LAT_MESSAGE =
   "Location must be [longitude, latitude] (longitude -180..180, latitude -90..90). Pick the address from the suggestions.";
 
+const dayText = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD");
+
 const bookingBodySchema = z.object({
   userId: checkValidID("Valid userId is required").optional(),
 
@@ -72,6 +74,8 @@ const bookingBodySchema = z.object({
   recurringBooking: z.boolean().optional().default(false),
   selectedDate: z.array(z.enum(WEEKDAYS)).optional(),
   endDate: z.string().optional(),
+  // Days of a recurring booking without a trip (holidays).
+  excludeDates: z.array(dayText).max(100).optional(),
 
   driverId: checkValidID("Valid driverId is required").optional(),
 
@@ -206,7 +210,38 @@ const bulkAssignZodSchema = z.object({
     .default({}),
 });
 
+const seriesIds = z.array(checkValidID("Valid booking id is required")).min(1).max(750);
+
+const seriesCancelZodSchema = z.object({
+  body: z.object({
+    scope: z.enum(["both", "future", "series"]),
+    // The trips the dialog listed: nothing staff did not see is cancelled.
+    bookingIds: seriesIds,
+    bookingStatus: z.literal("cancelled"),
+    cancellationReason: z.string().trim().min(1, "A reason is required").max(500),
+    note: z.string().trim().max(500, "Note must be 500 characters or fewer").optional(),
+  }),
+});
+
+const seriesTimesZodSchema = z.object({
+  body: z
+    .object({
+      scope: z.enum(["future", "series"]),
+      bookingIds: seriesIds,
+      pickupTime: notClearable("Pickup time"),
+      appointmentTime: notClearable("Appointment time"),
+    })
+    .refine((b) => b.pickupTime || b.appointmentTime, "Enter a new time"),
+});
+
+const seriesExtendZodSchema = z.object({
+  body: z.object({ endDate: dayText, excludeDates: z.array(dayText).max(100).optional() }),
+});
+
 export const BookingValidations = {
+  seriesCancelZodSchema,
+  seriesTimesZodSchema,
+  seriesExtendZodSchema,
   bulkAssignZodSchema,
   createBookingZodSchema,
   updateBookingZodSchema,

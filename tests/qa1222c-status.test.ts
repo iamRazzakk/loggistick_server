@@ -225,8 +225,10 @@ describe("R3-7: driverArrivedAt is only written by an arrival", () => {
     expect(lastUpdate().driverArrivedAt).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   });
 
+  // QA 23 Dec 2026 (P0): staff must say it is an arrival; a bare "confirmed"
+  // is an administrative status (see qa9-staff-confirmed.test.ts).
   it("is written when staff mark an assigned trip as arrived", async () => {
-    await updateBookingInDB(BOOKING, { bookingStatus: "confirmed" } as any, admin as any);
+    await updateBookingInDB(BOOKING, { bookingStatus: "confirmed", markArrived: true } as any, admin as any);
     expect(lastUpdate().driverArrivedAt).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
   });
 
@@ -282,6 +284,7 @@ describe("R3-3 / R3-4: no-show contract (unchanged)", () => {
   });
 
   it("bookingStatus no-show + noShowReason (+ note) saves a No Show", async () => {
+    bookingDoc = makeDoc({ serviceDate: "2020-01-02" }); // the pickup time has passed
     const res: any = await updateBookingInDB(
       BOOKING,
       { bookingStatus: "no-show", noShowReason: " Rider No-Show ", note: "Waited 10 min" } as any,

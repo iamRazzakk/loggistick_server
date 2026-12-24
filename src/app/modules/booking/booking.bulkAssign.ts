@@ -14,7 +14,14 @@ import { emitBookingStatus } from "./booking.events";
 import { buildAuditEntry, pushAudit } from "./booking.audit";
 import { coveredByNotify, noticeDriverAssigned } from "./booking.notify";
 import { scheduleTripTimers } from "../notify";
-import { ASSIGN_SEQ_INC, assignmentFields } from "./booking.assignment";
+import {
+  ASSIGN_SEQ_INC,
+  assignmentFields,
+  workingVehicle,
+  OVERLAP_MINUTES,
+} from "./booking.assignment";
+import { clockToMinutes } from "../appApi";
+import { needsSpecialVehicle, vehicleFits } from "./booking.vehicleFit";
 import { autoAssignBookingFilter } from "./booking.autoAssignWindow";
 
 export type BulkAssignPayload = {
@@ -34,7 +41,10 @@ export type BulkAssignResult = {
 /**
  * Randomly assign on-duty drivers to unassigned, approved bookings.
  * Drivers are shuffled and handed one booking at a time (round-robin), so the
- * load is spread evenly. Each driver (and the trip's rider) gets a push for
+ * load is spread evenly. A driver without an active vehicle gets nothing, a
+ * wheelchair / stretcher rider only goes to a matching vehicle, and a
+ * trip less than an hour from another one of theirs goes to the next driver
+ * (QA 23 Dec 2026); a trip nobody can take is skipped. Each driver (and the trip's rider) gets a push for
  * every trip assigned.
  */
 const shuffle = <T>(list: T[]): T[] => {
@@ -70,8 +80,8 @@ export const bulkAssignDrivers = async (
   const onDutyFlags = await Promise.all(
     candidates.map((d) => isDriverOnDuty(String(d._id))),
   );
-  const drivers = shuffle(candidates.filter((_, i) => onDutyFlags[i]));
-  if (!drivers.length) {
+  const onDuty = candidates.filter((_, i) => onDutyFlags[i]);
+  if (!onDuty.length) {
     throw new UnrecoverableError(
       "No active (on-duty) drivers available to assign.",
     );
@@ -87,15 +97,59 @@ export const bulkAssignDrivers = async (
   // QA-17: never assign trips outside the user's Funding Sources.
   addScopeToFilter(bookingFilter, await getDataScope(user));
 
-  const bookings = await Booking.find(bookingFilter)
-    .select("_id serviceDate pickupTime")
+  const found = await Booking.find(bookingFilter)
+    .select("_id serviceDate pickupTime mobilityRequirements")
     .sort({ serviceDate: 1, pickupTime: 1 })
+    .populate("mobilityRequirements", "name")
     .lean();
+  const mobilityOf = (b: (typeof found)[number]) =>
+    (b.mobilityRequirements as unknown as { name?: string } | null | undefined)?.name;
+  // Wheelchair / stretcher trips first: few vehicles fit them, so a walking
+  // rider must not take their slot.
+  const bookings = [
+    ...found.filter((b) => needsSpecialVehicle(mobilityOf(b))),
+    ...found.filter((b) => !needsSpecialVehicle(mobilityOf(b))),
+  ];
   if (!bookings.length) {
     throw new UnrecoverableError(
       "No unassigned bookings found to assign.",
     );
   }
+
+  const vehicles = await Promise.all(onDuty.map((d) => workingVehicle(d._id)));
+  const vehicleOf = new Map(onDuty.map((d, i) => [String(d._id), vehicles[i]]));
+  const drivers = shuffle(onDuty.filter((_, i) => vehicles[i] !== null));
+  if (!drivers.length) {
+    throw new UnrecoverableError(
+      "No on-duty driver has an active vehicle. Assign vehicles in Fleet first.",
+    );
+  }
+
+  // Pickups each driver already has, per day ("driver|day" -> minutes).
+  const busy = new Map<string, number[]>();
+  const slot = (driverId: unknown, day: unknown) => `${String(driverId)}|${String(day)}`;
+  const addBusy = (driverId: unknown, day: unknown, pickupTime: unknown) => {
+    const at = clockToMinutes(String(pickupTime ?? ""));
+    if (at == null) return;
+    const key = slot(driverId, day);
+    busy.set(key, [...(busy.get(key) ?? []), at]);
+  };
+  const taken = await Booking.find({
+    driverId: { $in: drivers.map((d) => d._id) },
+    serviceDate: { $in: [...new Set(bookings.map((b) => b.serviceDate))] },
+    bookingStatus: { $in: ["assigned", "in-progress", "confirmed", "trip-started"] },
+  })
+    .select("driverId serviceDate pickupTime")
+    .lean();
+  for (const t of taken) addBusy(t.driverId, t.serviceDate, t.pickupTime);
+  const isFree = (driverId: unknown, day: unknown, pickupTime: unknown) => {
+    const at = clockToMinutes(String(pickupTime ?? ""));
+    return (
+      at == null ||
+      !(busy.get(slot(driverId, day)) ?? []).some((t) => Math.abs(t - at) < OVERLAP_MINUTES)
+    );
+  };
+  let turn = 0;
 
   // 3. One booking at a time, round-robin across the shuffled drivers.
   const assignments: {
@@ -108,7 +162,17 @@ export const bulkAssignDrivers = async (
 
   for (let i = 0; i < bookings.length; i += 1) {
     const booking = bookings[i];
-    const driver = drivers[i % drivers.length];
+    const order = drivers.map((_, k) => (turn + k) % drivers.length);
+    const pick = order.find(
+      (k) =>
+        vehicleFits(vehicleOf.get(String(drivers[k]._id)), mobilityOf(booking)) &&
+        isFree(drivers[k]._id, booking.serviceDate, booking.pickupTime),
+    );
+    if (pick === undefined) {
+      skipped.push(String(booking._id));
+      continue;
+    }
+    const driver = drivers[pick];
     const driverId = String(driver._id);
 
     // Guard against a race: only take the booking if it is still unassigned.
@@ -130,6 +194,8 @@ export const bulkAssignDrivers = async (
       continue;
     }
 
+    turn = (pick + 1) % drivers.length;
+    addBusy(driverId, booking.serviceDate, booking.pickupTime);
     const bookingId = String(booking._id);
     assignments.push({
       bookingId,

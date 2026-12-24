@@ -14,16 +14,32 @@ import {
   getSingleRiderBookingHistoryFromDB,
 } from "./booking.read.service";
 import {
+  getCountyReportFields,
   getTripHistoryExportFields,
   getTripHistoryFromDB,
   getTripHistoryInExcelFromDB,
 } from "./booking.tripHistory.service";
-import { getCancelPreviewFromDB, updateBookingInDB } from "./booking.update.service";
+import {
+  getAssignCheckFromDB,
+  getCancelPreviewFromDB,
+  updateBookingInDB,
+} from "./booking.update.service";
+import {
+  cancelSeriesInDB,
+  extendSeriesInDB,
+  getBookingSeriesFromDB,
+  updateSeriesTimesInDB,
+} from "./booking.series.service";
 import { requestWillCallReturn } from "./booking.willCall";
 
 
 export const BookingServices = {
   getCancelPreviewFromDB,
+  getAssignCheckFromDB,
+  getBookingSeriesFromDB,
+  cancelSeriesInDB,
+  updateSeriesTimesInDB,
+  extendSeriesInDB,
   createBookingIntoDB,
   getAllMyBookingsFromDB,
   getAllBookingsFromDB,
@@ -36,6 +52,7 @@ export const BookingServices = {
   calculateTotalTripPrice,
   getTripHistoryInExcelFromDB,
   getTripHistoryExportFields,
+  getCountyReportFields,
   bulkAssignDriversInDB,
   requestWillCallReturn,
 };
