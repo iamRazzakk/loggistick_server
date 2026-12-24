@@ -6,6 +6,7 @@ import { addScopeToFilter, getDataScope } from "../../../helpers/dataScope";
 import { businessToday } from "../../../util/businessTime";
 
 const SCHEDULE_MAX_LIMIT = 200;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const toPositiveInt = (value: unknown, fallback: number) => {
   if (typeof value !== "string" && typeof value !== "number") return fallback;
@@ -20,7 +21,7 @@ const getAllBookingScheduledTodayFromDB = async (
   query: Record<string, any>,
   user?: JwtPayload,
 ) => {
-  const { date, serviceDate, searchTerm, countyId, unassign, ...restQuery } =
+  const { date, serviceDate, searchTerm, countyId, unassign, startDate, endDate, ...restQuery } =
     query;
   const targetDate =
     (date as string) ||
@@ -29,7 +30,12 @@ const getAllBookingScheduledTodayFromDB = async (
     businessToday();
 
   // Filter by county: ?countyId=<id>[,<id>] and/or ?searchTerm=<county name>.
-  const filter: Record<string, unknown> = { serviceDate: targetDate };
+  // Both ends given = the "Next 7 days" view, oldest first; else one day.
+  const range =
+    DAY.test(String(startDate ?? "")) && DAY.test(String(endDate ?? ""))
+      ? { $gte: String(startDate), $lte: String(endDate) }
+      : null;
+  const filter: Record<string, unknown> = { serviceDate: range ?? targetDate };
   const countyIds = countyIdsFromQuery(countyId);
   const term = String(searchTerm ?? "").trim();
   if (term) {
@@ -67,7 +73,10 @@ const getAllBookingScheduledTodayFromDB = async (
   // Staff-only list, but one request must not pull a whole day unbounded.
   restQuery.limit = Math.min(toPositiveInt(restQuery.limit, 10), SCHEDULE_MAX_LIMIT);
   restQuery.page = Math.min(toPositiveInt(restQuery.page, 1), 10_000);
-  const qb = new QueryBuilder(Booking.find(filter), restQuery)
+  const qb = new QueryBuilder(
+    range ? Booking.find(filter).sort({ serviceDate: 1, _id: 1 }) : Booking.find(filter),
+    restQuery,
+  )
     .filter()
     .paginate()
     // QA 12/22 round 5 #3: populate the mobility like the Bookings lists do.

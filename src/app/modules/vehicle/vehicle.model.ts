@@ -10,6 +10,12 @@ const vehicleSchema = new Schema<IVehicle, VehicleModel>(
     vinNumber: { type: String, required: true },
     configurationType: { type: String, required: true },
     maxPassengers: { type: Number, required: true },
+    // QA 23 Dec 2026: what the vehicle can carry. Not set on older vehicles.
+    wheelchairCapacity: { type: Number, min: 0 },
+    rampOrLift: { type: String, enum: ["none", "ramp", "lift"] },
+    hasSecurement: { type: Boolean },
+    depotAddress: { type: String, trim: true, maxlength: 300 },
+    depotLocation: { type: [Number], default: undefined },
     odometer: { type: Number, required: true },
     nextServiceDate: { type: Date, required: true },
     carrierProvider: { type: String, required: true },

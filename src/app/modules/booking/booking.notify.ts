@@ -438,6 +438,27 @@ export const coveredByNotify = (params: TripUpdateInput): TripAudience[] => {
   return [...covered];
 };
 
+/**
+ * Urgent alerts that stop being true after this change: the passenger was
+ * picked up, a driver was assigned, or the pickup moved. Other urgent alerts
+ * stay until staff acknowledge them.
+ */
+export const outdatedAlerts = (
+  before: Record<string, any>,
+  after: Record<string, any>,
+): string[] => {
+  const out = new Set<string>();
+  const pickup = ["trip.unassigned_near_pickup", "trip.driver_late", "trip.pickup_missed"];
+  if (after.bookingStatus === "trip-started" && before.bookingStatus !== "trip-started") {
+    pickup.forEach((k) => out.add(k));
+  }
+  if (!before.driverId && after.driverId) out.add("trip.unassigned_near_pickup");
+  if (before.serviceDate !== after.serviceDate || before.pickupTime !== after.pickupTime) {
+    pickup.forEach((k) => out.add(k));
+  }
+  return [...out];
+};
+
 export const noticeTripUpdated = (params: TripUpdateInput & {
   gpsFlags?: string[];
   overridden?: boolean;
@@ -471,6 +492,13 @@ export const noticeTripUpdated = (params: TripUpdateInput & {
         id,
         p.rejected ? "Trip declined" : `Trip ${String(p.closedNow).replace("trip-", "")}`,
       ).catch((e: Error) => errorLogger.error(`resolveTripAlerts failed: ${e?.message}`));
+    }
+    // QA 23 Dec 2026: the problem an alert was about is over (history is kept).
+    const over = outdatedAlerts(before, after);
+    if (over.length && !p.closedNow && !p.rejected) {
+      await resolveTripAlerts(id, "No longer applies", over).catch((e: Error) =>
+        errorLogger.error(`resolveTripAlerts failed: ${e?.message}`),
+      );
     }
     if (p.cancelledBy === "rider") {
       await notify("trip.cancelled_by_rider", { booking: after, ...riderSelf });

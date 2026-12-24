@@ -15,27 +15,42 @@ const DRIVER = "64b7f0c2a1b2c3d4e5f60003";
 const BOOKING = "64b7f0c2a1b2c3d4e5f6b001";
 const VEHICLE = "64b7f0c2a1b2c3d4e5f6e001";
 
+const trip = (id: string, pickupTime: string) => ({ _id: id, serviceDate: "2099-01-01", pickupTime });
+let open: any[] = [];
+let taken: any[] = [];
+let vehicleOf: (driverId: string) => any = () => ({ vehicleId: VEHICLE });
+let vehicleExtra: (id: string) => any = () => ({});
+let driverIds: string[] = [];
+beforeEach(() => {
+  open = [trip(BOOKING, "10:00")];
+  taken = [];
+  vehicleOf = () => ({ vehicleId: VEHICLE });
+  vehicleExtra = () => ({});
+  driverIds = [DRIVER];
+});
+
 const findOneAndUpdate = jest.fn((_f: any, update: any) => makeQuery({ _id: BOOKING, ...update }));
 jest.mock("../src/app/modules/booking/booking.model", () => ({
   Booking: {
-    find: () => makeQuery([{ _id: BOOKING, serviceDate: "2099-01-01", pickupTime: "10:00" }]),
+    // The second find reads the trips the drivers already have.
+    find: (f: any) => makeQuery(f?.driverId?.$in?.[0] ? taken : open),
     findOneAndUpdate: (f: any, u: any) => findOneAndUpdate(f, u),
     updateMany: jest.fn(async () => ({})),
   },
 }));
 jest.mock("../src/app/modules/user", () => ({
   User: {
-    find: () => makeQuery([{ _id: DRIVER, firstName: "Hasib", lastName: "Rahmani" }]),
+    find: () => makeQuery(driverIds.map((_id) => ({ _id, firstName: "Hasib", lastName: "Rahmani" }))),
     findById: () => makeQuery({ firstName: "Ann" }),
   },
 }));
 jest.mock("../src/app/modules/driverduty", () => ({ isDriverOnDuty: async () => true }));
 jest.mock("../src/app/modules/vehicleassign", () => ({
-  VehicleAssign: { findOne: () => makeQuery({ vehicleId: VEHICLE }) },
+  VehicleAssign: { findOne: (f: any) => makeQuery(vehicleOf(String(f.driverId))) },
 }));
 jest.mock("../src/app/modules/vehicle", () => ({
   Vehicle: {
-    findById: () => makeQuery({ _id: VEHICLE, manufacturer: "Toyota", model: "Sienna", licensePlateNumber: "ABC123" }),
+    findById: (id: any) => makeQuery({ _id: String(id), manufacturer: "Toyota", model: "Sienna", licensePlateNumber: "ABC123", ...vehicleExtra(String(id)) }),
   },
 }));
 jest.mock("../src/helpers/dataScope", () => ({
@@ -64,4 +79,48 @@ it("bulk assign: $inc assignSeq and the driver's vehicle on each trip", async ()
     vehicle: { make: "Toyota", model: "Sienna", color: null, plate: "ABC123" },
   });
   expect(String(update.vehicleId)).toBe(VEHICLE);
+});
+
+// QA 23 Dec 2026 (D36-44): no vehicle = no trip, and no accidental overlaps.
+const DRIVER2 = "64b7f0c2a1b2c3d4e5f60004";
+const B2 = "64b7f0c2a1b2c3d4e5f6b002";
+const B3 = "64b7f0c2a1b2c3d4e5f6b003";
+const user = { id: "64b7f0c2a1b2c3d4e5f6a001", role: "SUPER_ADMIN" } as any;
+
+it("never picks a driver without a vehicle", async () => {
+  driverIds = [DRIVER, DRIVER2];
+  vehicleOf = (id) => (id === DRIVER2 ? { vehicleId: VEHICLE } : null);
+  open = [trip(BOOKING, "8:00 AM"), trip(B2, "11:00 AM")];
+  const r = await bulkAssignDrivers(user, {});
+  expect(r.assignments.map((a) => a.driverId)).toEqual([DRIVER2, DRIVER2]);
+  vehicleOf = () => null;
+  await expect(bulkAssignDrivers(user, {})).rejects.toThrow(/active vehicle/);
+});
+
+it("two 9 AM trips go to two drivers; the third is skipped", async () => {
+  driverIds = [DRIVER, DRIVER2];
+  open = [trip(BOOKING, "9:00 AM"), trip(B2, "9:00 AM"), trip(B3, "9:30 AM")];
+  const r = await bulkAssignDrivers(user, {});
+  expect(new Set(r.assignments.map((a) => a.driverId)).size).toBe(2);
+  expect(r.skipped).toEqual([B3]);
+});
+
+it("respects the trips a driver already has", async () => {
+  taken = [{ driverId: DRIVER, ...trip(B2, "9:30 AM") }];
+  open = [trip(BOOKING, "9:00 AM"), trip(B3, "1:00 PM")];
+  const r = await bulkAssignDrivers(user, {});
+  expect(r.assignments.map((a) => a.bookingId)).toEqual([B3]);
+  expect(r.skipped).toEqual([BOOKING]);
+});
+
+it("a wheelchair rider only goes to a wheelchair vehicle, and is placed first", async () => {
+  const VAN = "64b7f0c2a1b2c3d4e5f6e002";
+  driverIds = [DRIVER, DRIVER2];
+  vehicleOf = (id) => ({ vehicleId: id === DRIVER2 ? VAN : VEHICLE });
+  vehicleExtra = (id) => ({ configurationType: id === VAN ? "wheelchair_van" : "Sedan" });
+  const wheelchair = { mobilityRequirements: { name: "Power Wheelchair" } };
+  open = [trip(BOOKING, "9:00 AM"), { ...trip(B2, "9:00 AM"), ...wheelchair }, { ...trip(B3, "9:15 AM"), ...wheelchair }];
+  const r = await bulkAssignDrivers(user, {});
+  expect(r.assignments.map((a) => [a.bookingId, a.driverId])).toEqual([[B2, DRIVER2], [BOOKING, DRIVER]]);
+  expect(r.skipped).toEqual([B3]);
 });

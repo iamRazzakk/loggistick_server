@@ -105,7 +105,8 @@ export const handlePayment = async (id: string) => {
 };
 
 /**
- * Collect the passenger co-pay when the driver taps "I've Arrived".
+ * Collect the passenger co-pay when the driver taps "I've Arrived", or at
+ * drop-off when the Funding Source captures after the trip.
  * - 100% free rider or zero co-pay: marked paid, no Stripe call.
  * - Saved card: charged off-session right away.
  * - No card, or the charge fails: payment stays open. The trip goes on, and
@@ -126,6 +127,11 @@ export const chargeCopayOnArrival = async (id: string) => {
       await Booking.updateOne(
         { _id: id, paymentStatus: { $ne: "paid" } },
         { $set: { paymentStatus: "paid" } },
+      );
+      // At drop-off nothing is left to collect: the trip is finished.
+      await Booking.updateOne(
+        { _id: id, bookingStatus: "trip-completed", paymentStatus: "paid" },
+        { $set: { bookingStatus: "completed" } },
       );
       return;
     }

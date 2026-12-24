@@ -14,6 +14,13 @@ const vehicleBodySchema = z.object({
     .min(1, "Configuration type is required")
     .max(100, "Configuration type must be at most 100 characters"),
   maxPassengers: z.number(requiredError("Max passengers is required")),
+  wheelchairCapacity: z.number().int().min(0).max(20).optional(),
+  rampOrLift: z.enum(["none", "ramp", "lift"]).optional(),
+  hasSecurement: z.boolean().optional(),
+  depotAddress: z.string().trim().max(300).optional(),
+  depotLocation: z
+    .tuple([z.number().min(-180).max(180), z.number().min(-90).max(90)])
+    .optional(),
   odometer: z.number(requiredError("Odometer is required")),
   nextServiceDate: z.coerce.date(requiredError("Next service date is required")),
   carrierProvider: z.string(requiredError("Carrier provider is required")),

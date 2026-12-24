@@ -142,10 +142,10 @@ describe("payments", () => {
   it("sums revenue of in-scope trips only", async () => {
     await PaymentServices.getPaymentOverViewFromDB(scoped);
     expect(paymentAggregate.mock.calls[0][0][0]).toEqual({
-      $match: { bookingId: { $in: [IN_TRIP] } },
+      $match: { bookingId: { $in: [IN_TRIP] }, paymentStatus: "paid" },
     });
     await PaymentServices.getPaymentOverViewFromDB(admin);
-    expect(paymentAggregate.mock.calls[1][0][0]).toEqual({ $match: {} });
+    expect(paymentAggregate.mock.calls[1][0][0]).toEqual({ $match: { paymentStatus: "paid" } });
   });
 
   it("export job carries the user's scope, never the client's own keys", async () => {

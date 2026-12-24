@@ -50,7 +50,10 @@ export type TripHistoryBooking = {
   noShowReason?: string;
   bookingStatus?: string;
   adminStatus?: string;
-  price?: number;
+  legRole?: string;
+  /** Fare per leg, with the zone (inside / outside) it was priced for. */
+  pricingLegs?: { zone?: string }[];
+  originalQuote?: { totalPrice?: number } | null;
   passengerCoPay?: number;
   organizationContribution?: number;
   isApproved?: string;
@@ -212,7 +215,9 @@ const COLUMNS: TripColumn[] = [
     header: "Appointment Time",
     key: "appointmentTime",
     width: 18,
-    pick: (booking) => text(booking.appointmentTime),
+    // A return leg has no appointment (the stored value repeats its pickup).
+    pick: (booking) =>
+      booking.legRole === "return" ? "" : text(booking.appointmentTime),
   },
   {
     header: "Pickup Time",
@@ -274,18 +279,27 @@ const COLUMNS: TripColumn[] = [
     width: 16,
     pick: (booking) => text(booking.bookingStatus),
   },
+  // QA 23 Dec 2026: "Admin Status" (always "completed") and "Price" (never
+  // stored) are gone: they read as a finished trip and a missing amount.
   {
-    header: "Admin Status",
-    key: "adminStatus",
-    width: 16,
-    onlyFor: USER_ROLES.SUPER_ADMIN,
-    pick: (booking) => text(booking.adminStatus),
+    header: "Cancelled",
+    key: "isCancelled",
+    width: 12,
+    pick: (booking) => (booking.bookingStatus === "cancelled" ? "yes" : "no"),
   },
   {
-    header: "Price",
-    key: "price",
+    header: "No-show",
+    key: "isNoShow",
     width: 12,
-    pick: (booking) => text(booking.price),
+    pick: (booking) => (booking.bookingStatus === "no-show" ? "yes" : "no"),
+  },
+  {
+    // The fare before a cancel / no-show changed it.
+    header: "Original Quote",
+    key: "originalQuote",
+    width: 14,
+    hiddenFrom: USER_ROLES.USER,
+    pick: (booking) => text(booking.originalQuote?.totalPrice ?? booking.totalPrice),
   },
   {
     header: "Passenger Copay",
@@ -351,13 +365,14 @@ const COLUMNS: TripColumn[] = [
     pick: (booking) => text(booking.billingMileageSource),
   },
   {
-    header: "Cancellation",
+    // Who the policy charges, not whether the trip was cancelled.
+    header: "Cancellation Charge Policy",
     key: "cancellationOutcome",
     width: 16,
     pick: (booking) => text(booking.cancellationOutcome),
   },
   {
-    header: "No Show",
+    header: "No-show Charge Policy",
     key: "noShowOutcome",
     width: 14,
     pick: (booking) => text(booking.noShowOutcome),

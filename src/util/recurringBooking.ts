@@ -47,8 +47,11 @@ export const generateRecurringDates = (
   startDate: string,
   endDate: string,
   selectedDays: string[],
+  /** Holidays and other days without a trip ("YYYY-MM-DD"). */
+  excludeDates: string[] = [],
 ): string[] => {
   if (!selectedDays?.length) return [];
+  const skipped = new Set(excludeDates);
   const start = parseUtcDate(startDate);
   const end = parseUtcDate(endDate);
   if (end.getTime() < start.getTime()) return [];
@@ -58,7 +61,8 @@ export const generateRecurringDates = (
     const date = new Date(time);
     const dayName = WEEKDAYS[date.getUTCDay()];
     if (!selected.has(dayName)) continue;
-    dates.push(date.toISOString().slice(0, 10));
+    const day = date.toISOString().slice(0, 10);
+    if (!skipped.has(day)) dates.push(day);
   }
   return dates;
 };

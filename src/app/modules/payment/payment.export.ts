@@ -11,6 +11,7 @@ export type PaymentExportRow = {
   txnNumber?: string;
   price?: number;
   paymentStatus?: string;
+  failureReason?: string;
   userId?: PaymentUser;
   bookingId?: unknown;
   createdAt?: Date | string;
@@ -41,6 +42,12 @@ const COLUMNS: PaymentColumn[] = [
     key: "paymentStatus",
     width: 18,
     pick: (payment) => text(payment.paymentStatus),
+  },
+  {
+    header: "Failure Reason",
+    key: "failureReason",
+    width: 32,
+    pick: (payment) => text(payment.failureReason),
   },
   {
     header: "Email",

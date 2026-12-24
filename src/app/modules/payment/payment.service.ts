@@ -62,7 +62,8 @@ const getAllPaymentsFromDB = async (query: Record<string, any>, user?: JwtPayloa
 const getPaymentOverViewFromDB = async (user?: JwtPayload) => {
   // Summed in MongoDB: O(1) memory (was: every payment loaded into Node).
   const [row] = await Payment.aggregate<{ total: number }>([
-    { $match: await paymentScopeFilter(await getDataScope(user)) },
+    // Collected money only: failed attempts are listed too (QA 23 Dec 2026).
+    { $match: { ...(await paymentScopeFilter(await getDataScope(user))), paymentStatus: "paid" } },
     { $group: { _id: null, total: { $sum: { $ifNull: ["$price", 0] } } } },
   ]);
   return row?.total ?? 0;

@@ -27,6 +27,8 @@ const paymentSchema = new Schema<IPayment, PaymentModel>(
       type: String,
       required: true,
     },
+    // Why the last attempt failed (plain words); only on a "failed" row.
+    failureReason: { type: String, required: false },
   },
   {
     timestamps: true,
