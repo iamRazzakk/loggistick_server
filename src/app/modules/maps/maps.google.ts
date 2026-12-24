@@ -1,7 +1,7 @@
 import config from "../../../config";
 import { errorLogger } from "../../../shared/logger";
-import { decodePolyline } from "../booking/pricing/routeLine";
-import type { LngLat } from "../booking/pricing/tripDistance";
+import { decodePolyline } from "../booking";
+import type { LngLat } from "../booking";
 
 /**
  * Server-side Google Maps calls for the dashboard, made with the backend key

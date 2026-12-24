@@ -28,6 +28,7 @@ jest.mock("../src/app/modules/booking", () => ({
     aggregate: (pipeline: any[]) => aggregate(pipeline),
   },
   countyIdsFromQuery: () => [],
+  showReturnLegTime: async () => {},
 }));
 jest.mock("../src/app/modules/serviceAndTariff", () => ({
   County: { find: () => makeQuery([]) },

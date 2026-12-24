@@ -11,9 +11,13 @@ export type { IBooking } from "./booking.interface";
 export { emitBookingStatus } from "./booking.events";
 export { buildTripContext, copayPaidCopy } from "./booking.notificationCopy";
 export { countyIdsFromQuery, pendingReviewFilter } from "./booking.query";
+export { showReturnLegTime } from "./booking.returnTime";
 export { registerBookingLocationSocket } from "./booking.socket";
 export { presentBookingForViewer, withBookingFields } from "./booking.presenter";
 export { bracketError } from "./pricing/tripPricing";
+export { decodePolyline } from "./pricing/routeLine";
+export { isLngLat } from "./pricing/tripDistance";
+export type { LngLat } from "./pricing/tripDistance";
 export type {
   ChargeOutcome,
   MileageBracket,
