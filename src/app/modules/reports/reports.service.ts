@@ -6,6 +6,7 @@ import { IReports } from "./reports.interface";
 import { Reports } from "./reports.model";
 import { Booking } from "../booking";
 import { User } from "../user";
+import { County } from "../serviceAndTariff";
 import { randomUUID } from "crypto";
 import { emailTemplate } from "../../../shared/emailTemplate";
 import { reportAssignedQueue } from "../../../queue/email.queue";
@@ -22,6 +23,30 @@ import { errorLogger } from "../../../shared/logger";
 const URGENT_REPORT = /\b(accident|collision|crash|injur(?:y|ies|ed)|hurt|emergency|sos|911)\b/i;
 export const isUrgentReport = (reason: string, filedByDriver: boolean) =>
   filedByDriver || URGENT_REPORT.test(reason);
+
+type ReportDeadlines = {
+  complaintResponseDeadlineHours?: number;
+  safetyIncidentReportingDeadlineHours?: number;
+};
+
+/**
+ * Funding Source Setup → Reporting: safety incidents 24 h, everything else is a
+ * complaint, 72 h (both can be changed there; 0 = no deadline).
+ */
+export const respondByFor = (
+  category: string | undefined,
+  reason: string,
+  deadlines?: ReportDeadlines | null,
+  now = Date.now(),
+): Date | undefined => {
+  const safety = category
+    ? ["safety", "medical", "vehicle"].includes(category)
+    : URGENT_REPORT.test(reason);
+  const hours = safety
+    ? (deadlines?.safetyIncidentReportingDeadlineHours ?? 24)
+    : (deadlines?.complaintResponseDeadlineHours ?? 72);
+  return hours > 0 ? new Date(now + hours * 3_600_000) : undefined;
+};
 
 const nameOfUser = async (id: unknown) => {
   if (!isObjectId(String(id ?? ""))) return "";
@@ -114,14 +139,26 @@ const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
   }
 
   // Whitelist: status, assignee and internal note are staff-only fields.
+  const reason = String(payload.reason ?? "").trim();
   const doc: Record<string, unknown> = {
     userId: reportedId,
     tripId,
-    reason: String(payload.reason ?? "").trim(),
+    reason,
     reportedBy: user.id,
   };
   if (typeof payload.documents === "string") doc.documents = payload.documents;
+  // Everyone may say what kind of incident it was and when; the rest is staff's.
+  const county = trip.countyId
+    ? await County.findById(trip.countyId).select("reporting").lean<{ reporting?: ReportDeadlines }>()
+    : null;
+  const category = payload.category ?? undefined;
+  if (category) doc.category = category;
+  if (payload.occurredAt) doc.occurredAt = payload.occurredAt;
+  doc.respondBy = respondByFor(category, reason, county?.reporting);
   if (isStaff) {
+    if (payload.severity) doc.severity = payload.severity;
+    if (payload.evidence) doc.evidence = payload.evidence;
+    if (payload.outcome) doc.outcome = payload.outcome;
     if (typeof payload.internalNote === "string") doc.internalNote = payload.internalNote;
     if (payload.reportStatus) doc.reportStatus = payload.reportStatus;
     if (payload.assignedUserId) {
@@ -141,12 +178,11 @@ const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
   // emergencies and driver incident reports are also urgent.
   try {
     const name = (await nameOfUser(user.id)) || "Someone";
-    const reason = String(doc.reason || "a problem");
     const ctx = {
       countyId: (trip as { countyId?: unknown }).countyId,
       entityType: "report" as const,
       entityId: report._id,
-      vars: { name, reason, details: "" },
+      vars: { name, reason: reason || "a problem", details: "" },
     };
     void notify("report.submitted", {
       ...ctx,
@@ -155,7 +191,7 @@ const createReportIntoDB = async (user: JwtPayload, payload: IReports) => {
       actorId: isStaff ? user.id : undefined,
     });
     const byDriver = trip.driverId != null && String(trip.driverId) === String(user.id);
-    if (isUrgentReport(reason, byDriver)) void notify("report.urgent", ctx);
+    if (isUrgentReport(reason, byDriver) || doc.severity === "high") void notify("report.urgent", ctx);
   } catch (error) {
     errorLogger.error(`Report notice failed for ${String(report._id)}`, error);
   }
@@ -176,7 +212,8 @@ const getAllReportsFromDB = async (query: Record<string, any>, user?: JwtPayload
   }
   const qb = new QueryBuilder(
     Reports.find(filter).populate([
-      { path: "tripId", select: "tripType" },
+      { path: "tripId", select: "tripType serviceDate pickupTime bookingStatus" },
+      { path: "assignedUserId", select: "firstName lastName email" },
       { path: "reportedBy", select: "firstName middleName lastName email" },
       { path: "userId", select: "firstName middleName lastName email" },
     ]),
@@ -247,6 +284,9 @@ const updateReportInDB = async (id: string, body: Partial<IReports>, user?: JwtP
   if (body?.reportStatus !== undefined) payload.reportStatus = body.reportStatus;
   if (body?.internalNote !== undefined) payload.internalNote = body.internalNote;
   if (body?.documents !== undefined) payload.documents = body.documents;
+  for (const key of ["category", "severity", "occurredAt", "evidence", "outcome"] as const) {
+    if (body?.[key] !== undefined) Object.assign(payload, { [key]: body[key] });
+  }
   if (body?.assignedUserId !== undefined) payload.assignedUserId = body.assignedUserId;
 
   const reportData = await Reports.findById(id).lean<IReports>();
@@ -270,6 +310,21 @@ const updateReportInDB = async (id: string, body: Partial<IReports>, user?: JwtP
     assignedUser = await assertStaffAssignee(String(payload.assignedUserId));
   } else if (isNoteUpdated && targetUserId) {
     assignedUser = await User.findById(targetUserId).lean();
+  }
+
+  // Another kind of incident can have another deadline, from the filing time.
+  if (payload.category !== undefined && payload.category !== reportData.category) {
+    const trip = await Booking.findById(reportData.tripId).select("countyId").lean();
+    const county = trip?.countyId
+      ? await County.findById(trip.countyId).select("reporting").lean<{ reporting?: ReportDeadlines }>()
+      : null;
+    const filedAt = (reportData as { createdAt?: Date }).createdAt;
+    payload.respondBy = respondByFor(
+      payload.category,
+      reportData.reason,
+      county?.reporting,
+      filedAt ? new Date(filedAt).getTime() : Date.now(),
+    );
   }
 
   const report = await Reports.findByIdAndUpdate(

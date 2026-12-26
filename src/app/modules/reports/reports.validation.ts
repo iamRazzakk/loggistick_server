@@ -1,5 +1,17 @@
 import { z } from "zod";
 import { requiredError } from "../../../shared/zodRequired";
+import { REPORT_CATEGORIES, REPORT_SEVERITIES } from "./reports.interface";
+const detailFields = {
+  category: z.enum(REPORT_CATEGORIES).optional(),
+  severity: z.enum(REPORT_SEVERITIES).optional(),
+  occurredAt: z.coerce
+    .date({ error: "Enter a valid date and time" })
+    .refine((d) => d.getTime() <= Date.now() + 5 * 60_000, "The incident time can't be in the future")
+    .optional(),
+  evidence: z.string().trim().max(2000).optional(),
+  outcome: z.string().trim().max(2000).optional(),
+};
+
 const reportZodSchema = z.object({
   userId: z
     .string(requiredError("User ID is required"))
@@ -19,6 +31,7 @@ const reportZodSchema = z.object({
   reportStatus: z.enum(["pending", "approved", "rejected"]).optional(),
   assignedUserId: z.string().optional(),
   internalNote: z.string().optional(),
+  ...detailFields,
 });
 
 const objectId = (label: string) =>
@@ -43,6 +56,7 @@ const createReportZodSchema = z.object({
     reportStatus: z.enum(["pending", "approved", "rejected"]).optional(),
     assignedUserId: objectId("Assigned user").optional(),
     internalNote: z.string().trim().max(2000).optional(),
+    ...detailFields,
   }),
 });
 const updateReportZodSchema = z.object({

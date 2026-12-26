@@ -59,6 +59,11 @@ export type EventDef = {
   legacy?: Partial<Record<Audience, Channel[]>>;
   /** rider/driver/user text, and `staff` for dispatch + admin. */
   templates: Partial<Record<"rider" | "driver" | "user" | "staff", Template>>;
+  /**
+   * What dispatch reads to a rider who has no app and no texts. Only needed
+   * when the rider text tells them to do something in the app.
+   */
+  callScript?: string;
   /** Dashboard page a dispatcher must be allowed to view to get it. */
   staffRoute?: DispatcherFrontendRoute;
   /** Security / legally required: preferences can't switch it off. */
@@ -66,6 +71,9 @@ export type EventDef = {
   /** Urgent staff notice: escalate to admins if nobody acknowledges in time. */
   ackRequired?: boolean;
 };
+
+/** An escalation carries the key of the alert it is about: prefix + key. */
+export const ESCALATION_PREFIX = "system.escalation:";
 
 const T = (title: string, body: string): Template => ({ title, body });
 const TRIP = "Trip #{{tripNo}}";
@@ -579,11 +587,13 @@ const defs: EventDef[] = [
     key: "trip.will_call_pending",
     ids: ["N-57"],
     label: "Outbound completed; Will Call return pending",
+    callScript: "Your return trip is on Will Call. When you're ready, please call dispatch to request your pickup.",
     category: "trip",
     urgency: "normal",
     channels: { rider: ["push"], dispatch: ["dashboard"] },
     staffRoute: "/bookings",
     templates: {
+      // QA 25 Dec 2026: read out by phone, so no app instruction (callScript).
       rider: T("Ready for your return?", "When you're ready to go back, request your return ride in the app or call dispatch."),
       staff: T("Will Call return pending", `{{riderName}}'s outbound trip is done; return (${TRIP}) is on Will Call.`),
     },
@@ -1005,10 +1015,10 @@ export const NOT_APPLICABLE: Record<string, { title: string; reason: string }> =
   "N-31": { title: "Driver acknowledges assignment", reason: "Drivers don't acknowledge assignments: an assigned trip goes straight to en route." },
   "N-32": { title: "Driver declines assignment, where allowed", reason: "Drivers can't decline an assignment in the app; dispatch reassigns." },
   "N-33": { title: "Driver fails to acknowledge assignment", reason: "Depends on N-31 (no acknowledgement step)." },
-  "N-65": { title: "Payment preauthorization successful", reason: "No card preauthorization; the co-pay is charged on arrival." },
-  "N-66": { title: "Payment preauthorization failed", reason: "No card preauthorization; a failed charge is covered by N-68 (payment declined)." },
-  "N-70": { title: "Cancellation fee actually charged", reason: "Decision pending: late-cancellation fees are calculated into the fare but not charged automatically (billed offline)." },
-  "N-71": { title: "No-show fee actually charged", reason: "Decision pending: no-show fees are calculated into the fare but not charged automatically (billed offline)." },
+  "N-65": { title: "Payment preauthorization successful", reason: "No separate notice. When a funding source has \"Authorize copay at booking\" on and card holds are enabled on the server, the hold is written to the trip's audit trail." },
+  "N-66": { title: "Payment preauthorization failed", reason: "No separate notice. A failed hold is written to the trip's audit trail and tried again; a failed charge is covered by N-68 (payment declined)." },
+  "N-70": { title: "Cancellation fee actually charged", reason: "Decision pending: the late-cancellation fee is calculated into the fare. It is not charged to the card automatically." },
+  "N-71": { title: "No-show fee actually charged", reason: "Decision pending: the no-show fee is calculated into the fare. It is not charged to the card automatically." },
   "N-75": { title: "County or agency invoice generated", reason: "No county / agency invoicing in the product." },
   "N-89": { title: "Vehicle inspection failed", reason: "No vehicle inspection workflow in the product." },
 };

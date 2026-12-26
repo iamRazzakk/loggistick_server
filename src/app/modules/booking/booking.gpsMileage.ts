@@ -4,6 +4,7 @@
  * a trip. The phone uploads its points every few minutes (later when it was
  * offline), so the track is read a while after drop-off, and once more.
  */
+import { tripStampInstant } from "../../../util/tripStamp";
 import { notifyScheduleQueue } from "../../../queue/notifySchedule.queue";
 import { logger } from "../../../shared/logger";
 import { gpsMilesBetween } from "../drivertracking";
@@ -26,8 +27,7 @@ export const scheduleGpsMileage = async (bookingId: string, retry = false) => {
   }
 };
 
-/** Trip times are saved as "yyyy-MM-dd HH:mm:ss" in the server's time zone. */
-const instant = (value: unknown) => new Date(String(value ?? "").replace(" ", "T")).getTime();
+const instant = (value: unknown) => tripStampInstant(value)?.getTime() ?? NaN;
 
 export const recordGpsMileage = async ({ bookingId, retry }: Job) => {
   const trip = await Booking.findById(bookingId)

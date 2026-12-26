@@ -18,6 +18,13 @@ router.get(
   checkDispatcherRoute("/transactions", "/finance"),
   PaymentController.getAllPayments,
 );
+// Test or live keys, and whether card holds are on (no key is ever returned).
+router.get(
+  "/processor",
+  auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),
+  checkDispatcherRoute("/transactions", "/finance", "/funding-source-setup"),
+  PaymentController.getProcessorInfo,
+);
 router.get(
   "/overview",
   auth(USER_ROLES.SUPER_ADMIN, USER_ROLES.DISPATCHER),

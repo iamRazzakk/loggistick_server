@@ -29,6 +29,8 @@ export const DISPATCHER_FRONTEND_ROUTES = [
   "/funding-sources",
   "/funding-source-setup",
   "/driver-tracking",
+  // QA 25 Dec 2026: Notification Management was reachable by Super Admin only.
+  "/settings/notifications",
 ] as const;
 
 export type DispatcherFrontendRoute =

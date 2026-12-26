@@ -1,3 +1,4 @@
+import { CALL_OUTCOMES } from "./booking.callLog";
 import { z } from "zod";
 import { checkValidID } from "../../../shared/checkValidID";
 import { WEEKDAYS } from "./booking.constant";
@@ -248,7 +249,20 @@ const seriesExtendZodSchema = z.object({
   body: z.object({ endDate: dayText, excludeDates: z.array(dayText).max(100).optional() }),
 });
 
+const callLogZodSchema = z.object({
+  body: z.object({
+    outcome: z.enum(CALL_OUTCOMES, { error: "Choose how the call went" }),
+    note: z.string().trim().max(500, "Note must be 500 characters or fewer").optional(),
+  }),
+});
+
+const countyReportCheckZodSchema = z.object({
+  body: z.object({ columns: z.array(z.string().max(100)).max(100) }),
+});
+
 export const BookingValidations = {
+  callLogZodSchema,
+  countyReportCheckZodSchema,
   seriesCancelZodSchema,
   seriesTimesZodSchema,
   seriesExtendZodSchema,

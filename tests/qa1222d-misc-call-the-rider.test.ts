@@ -132,3 +132,19 @@ describe("QA 12/22 #10: 'Call the rider' goes to staff only", () => {
     expect(bell.map((d: any) => String(d.receiver))).toEqual([ADMIN]);
   });
 });
+
+it("QA 25 Dec 2026: the Will Call script for a rider without the app never mentions the app", async () => {
+  await notify("trip.will_call_pending", { booking });
+  await new Promise((r) => setTimeout(r, 20));
+  const call = mockDeliveries.find((d) => d.event === "rider.unreachable");
+  expect(call.body).toContain("please call dispatch to request your pickup");
+  expect(call.body).not.toMatch(/in the app/i);
+});
+
+it("a rider text that needs the app has a phone version", () => {
+  for (const ev of Object.values(NOTIFY_EVENTS)) {
+    if (ev.category === "trip" && /in the app/i.test(ev.templates.rider?.body ?? "")) {
+      expect([ev.key, Boolean(ev.callScript)]).toEqual([ev.key, true]);
+    }
+  }
+});

@@ -9,6 +9,9 @@ import { runExportJob } from "../../../helpers/runExportJob";
 import { EXPORT_PAYMENTS_JOB } from "../../../queue/export.queue";
 import { JwtPayload } from "jsonwebtoken";
 import { Booking } from "../booking";
+import { User } from "../user";
+import config from "../../../config";
+import { tripNumberFilter } from "../../../util/tripNumberSearch";
 import {
   DATA_SCOPE_QUERY_KEYS,
   DataScope,
@@ -26,6 +29,55 @@ const paymentScopeFilter = async (scope: DataScope | null): Promise<Record<strin
   scope ? { bookingId: { $in: await Booking.distinct("_id", fundingSourceFilter(scope)) } } : {};
 
 const PAYMENT_LIST_MAX_LIMIT = 100;
+const SEARCH_MAX_USERS = 500;
+
+/**
+ * QA 25 Dec 2026: the field promised rider and email but only looked at the
+ * TXN number. Now: TXN, status, trip number (LOGISS-D06685), rider name, email.
+ */
+export const paymentSearchFilter = async (value: unknown): Promise<Record<string, unknown>> => {
+  if (typeof value !== "string" || !value.trim()) return {};
+  const term = value.trim().slice(0, 100);
+  const like = (text: string) => ({
+    $regex: text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+    $options: "i",
+  });
+  // Every word must be in the name: "ann lee" finds Ann Lee.
+  const users = await User.find({
+    $or: [
+      { email: like(term) },
+      {
+        $and: term.split(/\s+/).map((word) => ({
+          $or: [{ firstName: like(word) }, { lastName: like(word) }],
+        })),
+      },
+    ],
+  })
+    .select("_id")
+    .limit(SEARCH_MAX_USERS)
+    .lean();
+  const trip = tripNumberFilter(term, "bookingId");
+  return {
+    $or: [
+      { txnNumber: like(term) },
+      { paymentStatus: like(term) },
+      { userId: { $in: users.map((u) => u._id) } },
+      ...(trip ? [trip] : []),
+    ],
+  };
+};
+
+/** How co-pays are really handled on this server, for the setup and payment pages. */
+export const getPaymentProcessorInfo = () => ({
+  /** "test" = Stripe test keys: no real money moves. */
+  mode: /^(sk|rk)_test_/.test(config.stripe.stripeSecretKey ?? "")
+    ? "test"
+    : /^(sk|rk)_live_/.test(config.stripe.stripeSecretKey ?? "")
+      ? "live"
+      : "not_configured",
+  /** False = "Authorize copay at booking" is saved but no card is held yet. */
+  copayHoldEnabled: Boolean(config.stripe.copayHoldEnabled),
+});
 
 const toPositiveInt = (value: unknown, fallback: number) => {
   if (typeof value !== "string" && typeof value !== "number") return fallback;
@@ -40,9 +92,9 @@ const getAllPaymentsFromDB = async (query: Record<string, any>, user?: JwtPayloa
     page: Math.min(toPositiveInt(query.page, 1), 10_000),
     limit: Math.min(toPositiveInt(query.limit, 10), PAYMENT_LIST_MAX_LIMIT),
   };
-  const qb = new QueryBuilder(Payment.find(), safeQuery)
+  const matches = await paymentSearchFilter(query.searchTerm);
+  const qb = new QueryBuilder(Payment.find(matches), safeQuery)
     .filter()
-    .search(["txnNumber", "paymentStatus"])
     .sort()
     .paginate()
     .populate(["userId"], {

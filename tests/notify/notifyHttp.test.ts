@@ -149,8 +149,30 @@ describe("acknowledge", () => {
   it("acknowledges every copy of the alert and logs it", async () => {
     mockRow = { _id: "n1", dedupeKey: "trip.driver_late:x", text: "Driver late" };
     await acknowledgeNotice("64b0000000000000000000bb", admin);
-    expect((mockNotifUpdate.mock.calls[0] as any[])[0]).toEqual({ dedupeKey: "trip.driver_late:x", acknowledgedAt: null });
+    expect((mockNotifUpdate.mock.calls[0] as any[])[0]).toEqual({
+      dedupeKey: { $in: ["trip.driver_late:x", "system.escalation:trip.driver_late:x"] },
+      acknowledgedAt: null,
+    });
     expect(mockLog).toHaveBeenCalled();
+  });
+
+  it("QA 25 Dec 2026: the escalation and its alert are one event, in either order", async () => {
+    mockNotifUpdate.mockClear();
+    mockRow = { _id: "n2", dedupeKey: "system.escalation:trip.driver_late:x", text: "Not acknowledged" };
+    await acknowledgeNotice("64b0000000000000000000bb", admin);
+    expect((mockNotifUpdate.mock.calls[0] as any[])[0].dedupeKey).toEqual({
+      $in: ["trip.driver_late:x", "system.escalation:trip.driver_late:x"],
+    });
+  });
+
+  it("a repeat changes nothing and keeps the first time", async () => {
+    const at = new Date("2026-12-24T10:00:00Z");
+    mockNotifUpdate.mockClear();
+    mockLog.mockClear();
+    mockRow = { _id: "n1", dedupeKey: "trip.driver_late:x", text: "Driver late", acknowledgedAt: at };
+    expect(await acknowledgeNotice("64b0000000000000000000bb", admin)).toEqual({ acknowledgedAt: at });
+    expect(mockNotifUpdate).not.toHaveBeenCalled();
+    expect(mockLog).not.toHaveBeenCalled();
   });
 
   it("someone else's notification is not found", async () => {

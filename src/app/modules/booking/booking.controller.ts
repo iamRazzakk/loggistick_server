@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { BookingServices } from "./booking.service";
+import { COUNTY_REPORT_COLUMN_NAMES, countyReportColumns } from "./booking.countyReport";
 import catchAsync from "../../../shared/catchAsync";
 import sendResponse from "../../../shared/sendResponse";
 import { StatusCodes } from "http-status-codes";
@@ -138,6 +139,46 @@ const getCountyReportFields = catchAsync(async (req: Request, res: Response) => 
     success: true,
     message: "Report columns retrieved successfully",
     data: await BookingServices.getCountyReportFields(req.user, req.query.countyId),
+  });
+});
+
+const getCountyReportCount = catchAsync(async (req: Request, res: Response) => {
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Trips in the report",
+    data: await BookingServices.getCountyReportCount(req.user, {
+      ...req.query,
+      ...(req.body && typeof req.body === "object" ? req.body : {}),
+    }),
+  });
+});
+
+/** Which of these column names the report can fill (Funding Source Setup). */
+const checkCountyReportColumns = catchAsync(async (req: Request, res: Response) => {
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Report columns checked",
+    data: { columns: countyReportColumns(req.body.columns), available: COUNTY_REPORT_COLUMN_NAMES },
+  });
+});
+
+const getDaySummary = catchAsync(async (req: Request, res: Response) => {
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Day summary",
+    data: await BookingServices.getDaySummary(req.user, req.query),
+  });
+});
+
+const logRiderCall = catchAsync(async (req: Request, res: Response) => {
+  sendResponse(res, {
+    statusCode: StatusCodes.CREATED,
+    success: true,
+    message: "Call saved",
+    data: await BookingServices.logRiderCall(req.user, String(req.params.id), req.body),
   });
 });
 
@@ -469,6 +510,10 @@ const getRouteLine = catchAsync(async (req: Request, res: Response) => {
 });
 
 export const BookingController = {
+  getCountyReportCount,
+  checkCountyReportColumns,
+  getDaySummary,
+  logRiderCall,
   getCountyReportFields,
   getBookingSeries,
   cancelBookingSeries,

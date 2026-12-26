@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from "express";
-import { PaymentServices } from "./payment.service";
+import { PaymentServices, getPaymentProcessorInfo } from "./payment.service";
 import { PaymentCardServices } from "./payment.card.service";
 import { StatusCodes } from "http-status-codes";
 import catchAsync from "../../../shared/catchAsync";
@@ -60,7 +60,17 @@ const getCardStatus = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+const getProcessorInfo = catchAsync(async (_req: Request, res: Response) => {
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Payment processor",
+    data: getPaymentProcessorInfo(),
+  });
+});
+
 export const PaymentController = {
+  getProcessorInfo,
   startCardSetup,
   getCardStatus,
   getAllPayments,

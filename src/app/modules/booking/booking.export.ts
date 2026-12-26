@@ -1,8 +1,8 @@
-import { format } from "date-fns";
 import { USER_ROLES } from "../../../enums/user";
 import { ExportCell, ExportColumn } from "../../../shared/tabularExport";
 import { displayName, joinList } from "../../../util/formatText";
 import { formatTripNumber } from "../../../util/tripNumber";
+import { formatInstant, formatTripStamp } from "../../../util/tripStamp";
 import { clockToMinutes } from "../appApi";
 import { minutesToClock12 } from "./booking.pickupSuggestion";
 import { paymentLabelOf } from "./pricing/paymentLabel";
@@ -79,9 +79,6 @@ const clock = (value?: string) => {
   const minutes = clockToMinutes(String(value ?? ""));
   return minutes == null ? text(value) : minutesToClock12(minutes).padStart(8, "0");
 };
-
-const localIso = (value?: Date | string) =>
-  value ? format(new Date(value), "yyyy-MM-dd'T'HH:mm:ssXXX") : "";
 
 /**
  * QA 2026-12-19: the street address as booked. Older trips without one show
@@ -244,19 +241,19 @@ const COLUMNS: TripColumn[] = [
     header: "Driver Arrived At",
     key: "driverArrivedAt",
     width: 22,
-    pick: (booking) => text(booking.driverArrivedAt),
+    pick: (booking) => formatTripStamp(booking.driverArrivedAt, undefined, true),
   },
   {
     header: "Driver Pickup At",
     key: "driverPicupAt",
     width: 22,
-    pick: (booking) => text(booking.driverPicupAt),
+    pick: (booking) => formatTripStamp(booking.driverPicupAt, undefined, true),
   },
   {
     header: "Driver Drop-off At",
     key: "driverDropOffAt",
     width: 22,
-    pick: (booking) => text(booking.driverDropOffAt),
+    pick: (booking) => formatTripStamp(booking.driverDropOffAt, undefined, true),
   },
   {
     header: "Recurring",
@@ -408,7 +405,7 @@ const COLUMNS: TripColumn[] = [
     header: "Created At",
     key: "createdAt",
     width: 24,
-    pick: (booking) => localIso(booking.createdAt),
+    pick: (booking) => formatInstant(booking.createdAt, undefined, true),
   },
 ];
 
