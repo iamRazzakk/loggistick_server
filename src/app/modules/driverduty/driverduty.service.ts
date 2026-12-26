@@ -90,6 +90,41 @@ const applyDutyDateFilter = (
   }
 };
 
+/**
+ * QA 25 Dec 2026: a session left open on Dec 19 was missing on Dec 25, because
+ * logs are stored under the day the session began. Adds the earlier logs whose
+ * session is still open or ended inside the asked range.
+ */
+export const withOverlappingSessions = (filter: Record<string, unknown>) => {
+  const range = filter.date as { $gte?: string } | undefined;
+  if (!range || typeof range !== "object" || !range.$gte) return filter;
+  const { date, ...rest } = filter;
+  return {
+    ...rest,
+    $or: [
+      { date },
+      {
+        date: { $lt: range.$gte },
+        sessions: {
+          $elemMatch: {
+            $or: [{ endTime: null }, { endTime: { $gte: new Date(`${range.$gte}T00:00:00Z`) } }],
+          },
+        },
+      },
+    ],
+  };
+};
+
+const reachesInto = (
+  day: { sessions?: { endTime?: Date | string | null }[] },
+  filter: Record<string, unknown>,
+) => {
+  const from = (filter.date as { $gte?: string } | undefined)?.$gte;
+  if (!from) return false;
+  const start = Date.parse(`${from}T00:00:00Z`);
+  return (day.sessions ?? []).some((s) => !s.endTime || new Date(s.endTime).getTime() >= start);
+};
+
 const dateInFilter = (date: string, filter: Record<string, unknown>) => {
   const value = filter.date;
   if (!value) return true;
@@ -137,7 +172,9 @@ const overlayCachedDays = (
   );
   for (const [id, state] of states) {
     for (const day of Object.values(state.days)) {
-      if (!dateInFilter(day.date, filter)) continue;
+      const before = (filter.date as { $gte?: string } | undefined)?.$gte;
+      const earlier = Boolean(before && day.date < before && reachesInto(day, filter));
+      if (!dateInFilter(day.date, filter) && !earlier) continue;
       const key = `${id}|${day.date}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -317,7 +354,7 @@ const getDutyLogsFromDB = async (query: Record<string, unknown>) => {
   await syncDirtyDutyToDB(parsedDriverId ? [parsedDriverId] : undefined);
 
   const qb = new QueryBuilder(
-    DriverDuty.find(filter),
+    DriverDuty.find(withOverlappingSessions(filter)),
     withSafePaging({ sort: "-date", ...restQuery }),
   )
     .filter()

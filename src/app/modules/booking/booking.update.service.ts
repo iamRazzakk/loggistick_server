@@ -10,10 +10,10 @@ import { JwtPayload } from "jsonwebtoken";
 import ApiError from "../../../errors/ApiErrors";
 import { StatusCodes } from "http-status-codes";
 import { Types } from "mongoose";
-import { format } from "date-fns";
 import { User } from "../user";
 import { USER_ROLES } from "../../../enums/user";
 import { chargeCopayOnArrival, handlePayment } from "./booking.copay";
+import { tripStampInstant, tripStampNow } from "../../../util/tripStamp";
 import { presentBookingForViewer } from "./booking.presenter";
 import {
   applyServerFare,
@@ -734,7 +734,7 @@ export const updateBookingInDB = async (
       gpsFlags.push(reviewFlags[reviewFlags.length - 1]);
     }
     if (payload.bookingStatus === "trip-completed" && existing.driverPicupAt) {
-      const pickedUp = new Date(String(existing.driverPicupAt).replace(" ", "T")).getTime();
+      const pickedUp = tripStampInstant(existing.driverPicupAt)?.getTime() ?? NaN;
       const seconds = (Date.now() - pickedUp) / 1000;
       if (Number.isFinite(seconds) && seconds >= 0 && seconds < SHORT_TRIP_FLAG_SECONDS) {
         reviewFlags.push(
@@ -914,7 +914,7 @@ export const updateBookingInDB = async (
     delete payload[field];
   }
 
-  const now = format(new Date(), "yyyy-MM-dd HH:mm:ss");
+  const now = tripStampNow();
   // "confirmed" means two things: dispatch approved the booking (or a staff
   // edit sent the status the trip already has), or the driver arrived at the
   // pickup. Only an arrival is stamped (and charges the co-pay, see below):
@@ -1012,7 +1012,7 @@ export const updateBookingInDB = async (
   if (isNoShow) {
     assertCanMarkNoShow(existing, payload, user);
     payload.noShowReason = payload.noShowReason?.trim();
-    payload.noShowAt = format(new Date(), "yyyy-MM-dd HH:mm:ss");
+    payload.noShowAt = tripStampNow();
     payload.noShowBy = new Types.ObjectId(user.id);
   } else if (payload.bookingStatus !== undefined) {
     delete payload.noShowReason;

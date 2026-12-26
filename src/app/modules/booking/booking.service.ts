@@ -15,6 +15,7 @@ import {
   getSingleRiderBookingHistoryFromDB,
 } from "./booking.read.service";
 import {
+  getCountyReportCount,
   getCountyReportFields,
   getTripHistoryExportFields,
   getTripHistoryFromDB,
@@ -32,6 +33,8 @@ import {
   updateSeriesTimesInDB,
 } from "./booking.series.service";
 import { requestWillCallReturn } from "./booking.willCall";
+import { getDaySummary } from "./booking.daySummary";
+import { logRiderCall } from "./booking.callLog";
 
 
 export const BookingServices = {
@@ -54,6 +57,9 @@ export const BookingServices = {
   getTripHistoryInExcelFromDB,
   getTripHistoryExportFields,
   getCountyReportFields,
+  getCountyReportCount,
+  getDaySummary,
+  logRiderCall,
   bulkAssignDriversInDB,
   previewBulkAssign,
   requestWillCallReturn,

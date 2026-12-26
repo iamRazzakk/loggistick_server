@@ -20,8 +20,7 @@ import {
   NOTIFY_EVENTS,
   NOT_APPLICABLE,
   STAFF_AUDIENCES,
-  renderTemplate,
-} from "./notify.catalog";
+  renderTemplate, ESCALATION_PREFIX } from "./notify.catalog";
 import { EventOverride, INotifySettings, NotificationDelivery } from "./notify.model";
 import { effectiveEvent, getNotifySettings, updateNotifySettings } from "./notify.settings";
 import { dispatchJob, maskEmail } from "./notify.service";
@@ -442,13 +441,23 @@ export const handleInboundSms = async (from: unknown, body: unknown) => {
 
 // ---------- urgent notices ----------
 
-/** Staff acknowledges an urgent notice: every copy of it (same key) counts as handled. */
+/**
+ * Staff acknowledges an urgent notice: every copy of it counts as handled, and
+ * so does the other half of the pair (the alert and its escalation are one
+ * event, QA 25 Dec 2026). Repeating it changes nothing and logs nothing.
+ */
 export const acknowledgeNotice = async (notificationId: string, actor: JwtPayload) => {
   if (!Types.ObjectId.isValid(notificationId)) throw new ApiError(StatusCodes.NOT_FOUND, "Notification not found");
   const row = await Notification.findOne({ _id: notificationId, receiver: actor.id }).lean();
   if (!row) throw new ApiError(StatusCodes.NOT_FOUND, "Notification not found");
+  if (row.acknowledgedAt) return { acknowledgedAt: row.acknowledgedAt };
   const now = new Date();
-  const filter = row.dedupeKey ? { dedupeKey: row.dedupeKey, acknowledgedAt: null } : { _id: row._id };
+  const alertKey = row.dedupeKey?.startsWith(ESCALATION_PREFIX)
+    ? row.dedupeKey.slice(ESCALATION_PREFIX.length)
+    : row.dedupeKey;
+  const filter = alertKey
+    ? { dedupeKey: { $in: [alertKey, `${ESCALATION_PREFIX}${alertKey}`] }, acknowledgedAt: null }
+    : { _id: row._id, acknowledgedAt: null };
   await Notification.updateMany(filter as never, {
     $set: { acknowledgedAt: now, acknowledgedBy: new Types.ObjectId(String(actor.id)), read: true },
   });

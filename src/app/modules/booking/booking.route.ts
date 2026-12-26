@@ -96,6 +96,31 @@ router
     BookingController.getCountyReportFields,
   );
 
+// POST, not GET: a hand-picked selection can be long. Reads only.
+router
+  .route("/history/county-report-count")
+  .post(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    requireDispatcherAction("export", "/trips"),
+    BookingController.getCountyReportCount,
+  );
+router
+  .route("/history/county-report-check")
+  .post(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    requireDispatcherAction("view", "/funding-source-setup"),
+    validateRequest(BookingValidations.countyReportCheckZodSchema),
+    BookingController.checkCountyReportColumns,
+  );
+// One service day: count per status and its trips (daily summary / unresolved alerts).
+router
+  .route("/day-summary")
+  .get(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    checkDispatcherRoute("/bookings"),
+    BookingController.getDaySummary,
+  );
+
 // GET /api/v1/booking/history/export?type=excel|csv|pdf — file download
 // POST /api/v1/booking/history/export — file download with JSON body
 // GET /api/v1/booking/history/excel — same handler (legacy path)
@@ -217,6 +242,15 @@ router
     requireDispatcherAction("create", "/bookings"),
     validateRequest(BookingValidations.seriesExtendZodSchema),
     BookingController.extendBookingSeries,
+  );
+// How a call to the rider went (audit trail only).
+router
+  .route("/:id/call-log")
+  .post(
+    auth(USER_ROLES.DISPATCHER, USER_ROLES.SUPER_ADMIN),
+    requireDispatcherAction("edit", "/bookings"),
+    validateRequest(BookingValidations.callLogZodSchema),
+    BookingController.logRiderCall,
   );
 // Will Call: the rider (or staff for them) asks for the return ride.
 router

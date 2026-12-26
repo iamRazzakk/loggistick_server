@@ -193,6 +193,36 @@ const reportCounty = async (countyId: unknown): Promise<ReportCounty> => {
   return county;
 };
 
+/** Only trips a funding source is billed for go in its report. */
+const onlyReportable = (filter: Record<string, unknown>) => {
+  filter.$and = [
+    ...((filter.$and as unknown[]) ?? []),
+    { bookingStatus: { $in: COUNTY_REPORT_STATUSES }, isApproved: { $ne: "rejected" } },
+  ];
+  return filter;
+};
+
+/**
+ * GET /booking/history/county-report-count: how many of the filtered trips the
+ * report will hold (QA 25 Dec 2026: the dialog promised 5, the file had 3).
+ * Same filter as the export, so the numbers can't drift apart.
+ */
+export const getCountyReportCount = async (user: JwtPayload, query: Record<string, any>) => {
+  const county = await reportCounty(query.countyId);
+  const scope = await getDataScope(user);
+  assertRecordInScope(scope, county._id, "Funding source not found");
+  const filterOf = async () => {
+    const filter = await buildTripHistoryFilter(query);
+    applyAssignedFilter(filter, query.unassign);
+    return addScopeToFilter(filter, scope);
+  };
+  const [filtered, included] = await Promise.all([
+    Booking.countDocuments(await filterOf()),
+    Booking.countDocuments(onlyReportable(await filterOf())),
+  ]);
+  return { filtered, included };
+};
+
 /** GET /booking/history/county-report-fields?countyId= */
 export const getCountyReportFields = async (user: JwtPayload, countyId: unknown) => {
   const county = await reportCounty(countyId);
@@ -220,12 +250,7 @@ export const buildTripHistoryFile = async (
   addScopeToFilter(bookingFilter, scopeFromQuery(query));
   // The Funding Source's own report: billable trips only, its own columns.
   const county = isTrue(query.countyReport) ? await reportCounty(query.countyId) : null;
-  if (county) {
-    bookingFilter.$and = [
-      ...((bookingFilter.$and as unknown[]) ?? []),
-      { bookingStatus: { $in: COUNTY_REPORT_STATUSES }, isApproved: { $ne: "rejected" } },
-    ];
-  }
+  if (county) onlyReportable(bookingFilter);
   const bookings = await Booking.find(bookingFilter)
     .select(role === USER_ROLES.SUPER_ADMIN ? "+adminStatus" : "")
     .sort(toTripSort(query.sort))

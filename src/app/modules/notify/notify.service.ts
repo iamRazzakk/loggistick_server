@@ -66,6 +66,8 @@ export type NotifyContext = {
   only?: Audience[];
   /** Only these channels (e.g. a broadcast already pushed, now email/SMS). */
   channels?: Channel[];
+  /** Dashboard page for "Open", when the notice is about no single record. */
+  link?: string;
   /** Resend / test: ignore the legacy list (send every channel). */
   includeLegacy?: boolean;
 };
@@ -296,7 +298,7 @@ export const notify = async (key: string, ctx: NotifyContext = {}): Promise<Noti
           entityType,
           entityId,
           countyId,
-          vars: { ...vars, riderName: name, details: bd },
+          vars: { ...vars, riderName: name, details: ev.callScript ? renderTemplate(ev.callScript, pv) : bd },
           dedupeKey: `rider.unreachable:${baseKey}`,
           // QA 12/22: same actor as the trip notice, so the person who did the
           // action gets no second live toast ("Call the rider"); the bell row stays.
@@ -335,6 +337,7 @@ export const notify = async (key: string, ctx: NotifyContext = {}): Promise<Noti
         actor,
         actorId,
         dedupe: baseKey,
+        ...(ctx.link ? { link: ctx.link } : {}),
         ...(b?.bookingStatus ? { bookingStatus: String(b.bookingStatus) } : {}),
       });
     }
@@ -450,13 +453,14 @@ export const dispatchJob = async (
     /** `actorId` on live staff events (default null: e.g. a test send shows its toast). */
     actorId?: string | null;
     dedupe: string;
+    link?: string;
     /** Trip status at send time, for app versions that read it from the push. */
     bookingStatus?: string;
   },
 ) => {
   try {
     if (job.channel === "dashboard") {
-      const link = meta.entityType && meta.entityId ? dashboardLink(meta.entityType as NotificationEntityType, meta.entityId) : "/notifications";
+      const link = meta.link ? meta.link : meta.entityType && meta.entityId ? dashboardLink(meta.entityType as NotificationEntityType, meta.entityId) : "/notifications";
       const fanOut: StaffFanOutJob = {
         deliveryId: String(deliveryId),
         event: ev.key,

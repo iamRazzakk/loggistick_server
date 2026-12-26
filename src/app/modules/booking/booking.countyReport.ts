@@ -7,6 +7,7 @@
 import { ExportCell } from "../../../shared/tabularExport";
 import { displayName } from "../../../util/formatText";
 import { formatTripNumber } from "../../../util/tripNumber";
+import { formatInstant, formatTripStamp } from "../../../util/tripStamp";
 import type { TripHistoryBooking } from "./booking.export";
 
 /** Trips a county is billed for: finished, cancelled or no-show. */
@@ -28,23 +29,8 @@ const usDay = (day?: string) => {
   return m ? `${m[2]}/${m[3]}/${m[1]}` : "";
 };
 
-const inZone = (instant: Date, timeZone: string) =>
-  Number.isNaN(instant.getTime())
-    ? ""
-    : new Intl.DateTimeFormat("en-US", {
-        timeZone,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "numeric",
-        minute: "2-digit",
-      })
-        .format(instant)
-        .replace(/\u202f/g, " ");
-
-/** Trip stamps are written on the server's clock ("yyyy-MM-dd HH:mm:ss"). */
 const stamp = (value: string | undefined, ctx: CountyReportContext) =>
-  value ? inZone(new Date(value.replace(" ", "T")), ctx.timeZone) : "";
+  formatTripStamp(value, ctx.timeZone);
 
 const place = (address?: string, point?: number[]) =>
   address?.trim() ||
@@ -69,8 +55,11 @@ const FIELDS: { label: string; names: string[]; pick: Pick }[] = [
     pick: (b) => displayName(b.userId),
   },
   {
+    // QA 25 Dec 2026: only a column that asks for the authorization. A member /
+    // passenger ID is a different number LOGISS does not hold yet; such a
+    // column stays empty and is flagged, never filled with this one.
     label: "Authorization ID",
-    names: ["passengerid", "authorization", "authorizationnumber", "authid", "riderid", "clientid", "memberid"],
+    names: ["authorization", "authorizationnumber", "authid", "authorizationno"],
     pick: (b, ctx) => ctx.authorizationIds.get(riderId(b)) ?? "",
   },
   {
@@ -146,7 +135,7 @@ const FIELDS: { label: string; names: string[]; pick: Pick }[] = [
   },
   {
     label: "Cancelled",
-    names: ["canceled", "cancel", "cancelflag", "cancellation", "cancellationflag"],
+    names: ["canceled", "iscancelled", "cancellationindicator", "cancel", "cancelflag", "cancellation", "cancellationflag"],
     pick: (b) => yesNo(b.bookingStatus === "cancelled"),
   },
   {
@@ -163,7 +152,7 @@ const FIELDS: { label: string; names: string[]; pick: Pick }[] = [
   {
     label: "Booking Date/Time",
     names: ["bookingdate", "bookingtime", "bookedat", "bookeddate", "createdat", "datebooked"],
-    pick: (b, ctx) => (b.createdAt ? inZone(new Date(b.createdAt), ctx.timeZone) : ""),
+    pick: (b, ctx) => formatInstant(b.createdAt, ctx.timeZone),
   },
   {
     label: "County Cost",
@@ -197,6 +186,9 @@ const fieldFor = (name: string) => {
       : undefined)
   );
 };
+
+/** Every column name the report can fill, for the setup page. */
+export const COUNTY_REPORT_COLUMN_NAMES = FIELDS.map((f) => f.label);
 
 /** What the client's December 2026 report lists as required for the county. */
 export const DEFAULT_COUNTY_COLUMNS = [

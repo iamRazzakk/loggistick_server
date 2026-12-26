@@ -15,6 +15,7 @@ import { NotificationDelivery } from "./notify.model";
 import { getNotifySettings } from "./notify.settings";
 import { BookingForNotice } from "./notify.vars";
 import { EscalationJob, TripTimerJob, WillCallJob, pickupInstant, tripRev } from "./notify.scheduler";
+import { ESCALATION_PREFIX } from "./notify.catalog";
 
 const bookingModel = async () => (await import("../booking")).Booking;
 
@@ -140,7 +141,7 @@ export const processEscalation = async (job: EscalationJob) => {
     entityType: job.entityType as never,
     entityId: job.entityId,
     vars: { name: job.label, minutes: job.minutes, details: job.details ?? "" },
-    dedupeKey: `system.escalation:${job.dedupeKey}`,
+    dedupeKey: `${ESCALATION_PREFIX}${job.dedupeKey}`,
   });
 };
 
@@ -166,6 +167,7 @@ export const dailySummary = async (day = businessToday()) => {
       date: format(new Date(`${day}T12:00:00`), "MM/dd/yyyy"),
       details: `${total} trip(s) today. ${parts.join(", ") || "No trips."} Failed notifications (24 h): ${failed}.`,
     },
+    link: `/day-summary?date=${day}`,
     dedupeKey: `ops.daily_summary:${day}`,
   });
 };
@@ -182,6 +184,9 @@ export const unresolvedTrips = async (day = businessToday()) => {
   return notify("ops.unresolved_trips", {
     entityType: "system",
     vars: { date: format(new Date(`${day}T12:00:00`), "MM/dd/yyyy"), count: due.length, details: list + (due.length > 10 ? "..." : "") },
+    // The trips named in the alert, with their status then, so the page can
+    // show what changed since.
+    link: `/day-summary?date=${day}&trips=${due.slice(0, 50).map((b) => `${b._id}.${b.bookingStatus ?? ""}`).join(",")}`,
     dedupeKey: `ops.unresolved_trips:${day}`,
   });
 };

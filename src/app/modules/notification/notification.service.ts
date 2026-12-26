@@ -85,7 +85,8 @@ const getNotificationsFromDB = async (
     safeQuery,
   )
     .paginate()
-    .populate(["sender"], {
+    .populate(["sender", "acknowledgedBy"], {
+      acknowledgedBy: "firstName lastName",
       // Was the string "{firstName: 1, ...}", which is not a valid projection.
       sender: "firstName middleName lastName profile",
     })

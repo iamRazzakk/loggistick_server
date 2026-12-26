@@ -65,6 +65,17 @@ describe("county report", () => {
     expect(JSON.stringify(countyReportTable([trip], { columns }, ctx))).not.toContain("do not share");
   });
 
+  it("a member / passenger ID column is never filled with the authorization number (QA 25 Dec 2026)", () => {
+    const columns = ["Passenger Member ID", "Passenger ID", "Member ID", "Authorization ID"];
+    expect(countyReportColumns(columns).map((c) => c.known)).toEqual([false, false, false, true]);
+    expect(Object.values(countyReportTable([trip], { columns }, ctx).rows[0])).toEqual(["", "", "", "CH-1001"]);
+  });
+
+  it("trip times are read as UTC", () => {
+    const row = countyReportTable([trip], { columns: ["Actual Arrival"] }, ctx).rows[0];
+    expect(Object.values(row)).toEqual(["12/28/2026, 9:05 AM"]);
+  });
+
   it("space code", () => {
     expect(["Walker", "Cane", "Wheelchair", "Stretcher", undefined].map(spaceCode)).toEqual([
       "AMB", "AMB", "WCH", "STR", "",

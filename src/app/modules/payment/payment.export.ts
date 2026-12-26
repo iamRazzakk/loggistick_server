@@ -1,5 +1,7 @@
 import { ExportCell, ExportColumn } from "../../../shared/tabularExport";
 import { displayName } from "../../../util/formatText";
+import { formatTripNumber } from "../../../util/tripNumber";
+import { formatInstant } from "../../../util/tripStamp";
 
 type PaymentUser = {
   email?: string;
@@ -62,6 +64,12 @@ const COLUMNS: PaymentColumn[] = [
     pick: (payment) => displayName(payment.userId),
   },
   {
+    header: "Trip Number",
+    key: "tripNumber",
+    width: 18,
+    pick: (payment) => formatTripNumber(payment.bookingId),
+  },
+  {
     header: "Booking Id",
     key: "bookingId",
     width: 28,
@@ -72,7 +80,8 @@ const COLUMNS: PaymentColumn[] = [
     key: "createdAt",
     width: 22,
     pick: (payment) =>
-      payment.createdAt ? new Date(payment.createdAt).toLocaleString() : "",
+      // Same clock as the Transactions page, with its zone (QA 25 Dec 2026).
+      formatInstant(payment.createdAt, undefined, true),
   },
 ];
 
